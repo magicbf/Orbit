@@ -9,7 +9,7 @@ import {
   type CreateAccountResponse,
   type SessionResponse,
 } from '@orbit/protocol';
-import { consumeTotp, createDevice, isUsernameRetired } from '../accounts';
+import { consumeTotp, createDevice, isUsernameRetired, validateDeviceKeys, type ValidatedDeviceKeys } from '../accounts';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
 import { ipPrefix } from '../ratelimit';
@@ -45,16 +45,12 @@ function validateConfirm(
   body: ConfirmAccountRequest,
   username: string,
   identityKey: Bytes,
-): { listSignature: Bytes; backup: Bytes } {
-  const spk = body.signedPreKey;
-  const signedPreKey = b64in(spk.publicKey, 32);
-  const signedPreKeySignature = b64in(spk.signature, 64);
-  const seen = new Set<number>();
-  for (const k of body.oneTimePreKeys) {
-    b64in(k.publicKey, 32);
-    if (seen.has(k.id)) throw new ApiError('invalid_request');
-    seen.add(k.id);
-  }
+): { listSignature: Bytes; backup: Bytes; deviceKeys: ValidatedDeviceKeys } {
+  const deviceKeys = validateDeviceKeys({
+    signedPreKey: body.signedPreKey,
+    oneTimePreKeys: body.oneTimePreKeys,
+  });
+  const spk = deviceKeys.signedPreKey as NonNullable<ValidatedDeviceKeys['signedPreKey']>;
   const list = body.signedDeviceList;
   const listSignature = b64in(list.signature, 64);
   const backup = b64in(body.backup);
@@ -71,7 +67,12 @@ function validateConfirm(
     throw new ApiError('invalid_request');
   }
   checkSignature(() =>
-    verifyPreKeyBundle({ identityKey, signedPreKeyId: spk.id, signedPreKey, signedPreKeySignature }),
+    verifyPreKeyBundle({
+      identityKey,
+      signedPreKeyId: spk.id,
+      signedPreKey: spk.publicKey,
+      signedPreKeySignature: spk.signature,
+    }),
   );
   checkSignature(() => {
     verifyDeviceList(
@@ -80,7 +81,7 @@ function validateConfirm(
       1,
     );
   });
-  return { listSignature, backup };
+  return { listSignature, backup, deviceKeys };
 }
 
 export async function registerSignupRoutes(app: FastifyInstance): Promise<void> {
@@ -213,7 +214,7 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
       // Nothing above or in this call has changed anything yet. A request that is malformed or
       // badly signed is rejected here, so it neither consumes the code nor touches the account.
       const identityKey = new Uint8Array(account.identity_key);
-      const { listSignature, backup } = validateConfirm(body, username as string, identityKey);
+      const { listSignature, backup, deviceKeys } = validateConfirm(body, username as string, identityKey);
 
       const now = ctx.now();
       const session = await withTx(ctx.pool, async (tx) => {
@@ -228,10 +229,7 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
           [account.id, Buffer.from(listSignature), Buffer.from(backup), now],
         );
         if (activated.rowCount !== 1) return null;
-        return createDevice(tx, ctx, account.id, {
-          signedPreKey: body.signedPreKey,
-          oneTimePreKeys: body.oneTimePreKeys,
-        });
+        return createDevice(tx, ctx, account.id, deviceKeys);
       });
       if (session === null) return fail();
       return { token: session.token, deviceId: session.deviceId };

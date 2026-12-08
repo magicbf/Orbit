@@ -1,5 +1,5 @@
 import { randomBytes, sha256, toBase64Url, type Bytes } from '@orbit/crypto';
-import type { OneTimePreKeyWire, SignedPreKeyWire } from '@orbit/protocol';
+import { LIMITS, type OneTimePreKeyWire, type SignedPreKeyWire } from '@orbit/protocol';
 import type { AppContext } from './context';
 import type { Pool, Queryable } from './db';
 import { ApiError } from './errors';
@@ -7,8 +7,66 @@ import { retiredNameHmac, type ServerKeys } from './secrets';
 import { matchTotp } from './totp';
 import { b64in } from './wire';
 
-/** `devices.signed_prekey_id` is a 32-bit signed column. */
-const SIGNED_PREKEY_ID_COLUMN_MAX = 2_147_483_647;
+const U32_MAX = 4_294_967_295;
+
+export interface DecodedSignedPreKey {
+  id: number;
+  publicKey: Bytes;
+  signature: Bytes;
+}
+
+export interface DecodedOneTimePreKey {
+  id: number;
+  publicKey: Bytes;
+}
+
+declare const validatedBrand: unique symbol;
+
+/** Prekeys that passed `validateDeviceKeys`; the only input `createDevice` accepts. */
+export interface ValidatedDeviceKeys {
+  readonly [validatedBrand]: true;
+  signedPreKey?: DecodedSignedPreKey;
+  oneTimePreKeys: DecodedOneTimePreKey[];
+}
+
+function isIntIn(n: unknown, min: number, max: number): n is number {
+  return typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+}
+
+/**
+ * The one place a device's prekeys are checked, with no side effects. Throws
+ * `ApiError('invalid_request')` for a key or signature that does not decode to exactly 32 or
+ * 64 bytes, a signed prekey id outside 0..2^32-1, a one-time id outside 1..2^32-1, a repeated
+ * one-time id, or more than 100 one-time prekeys. Run it before the transaction (and before
+ * consuming a TOTP step); `createDevice` accepts only its result.
+ */
+export function validateDeviceKeys(
+  keys: { signedPreKey?: SignedPreKeyWire; oneTimePreKeys?: OneTimePreKeyWire[] } = {},
+): ValidatedDeviceKeys {
+  const wireOneTime = keys.oneTimePreKeys ?? [];
+  if (wireOneTime.length > LIMITS.maxOneTimePreKeysPerRequest) throw new ApiError('invalid_request');
+
+  let signedPreKey: DecodedSignedPreKey | undefined;
+  if (keys.signedPreKey !== undefined) {
+    const spk = keys.signedPreKey;
+    if (!isIntIn(spk.id, 0, U32_MAX)) throw new ApiError('invalid_request');
+    signedPreKey = {
+      id: spk.id,
+      publicKey: b64in(spk.publicKey, LIMITS.keyBytes),
+      signature: b64in(spk.signature, LIMITS.signatureBytes),
+    };
+  }
+
+  const seen = new Set<number>();
+  const oneTimePreKeys = wireOneTime.map((k): DecodedOneTimePreKey => {
+    if (!isIntIn(k.id, 1, U32_MAX) || seen.has(k.id)) throw new ApiError('invalid_request');
+    seen.add(k.id);
+    return { id: k.id, publicKey: b64in(k.publicKey, LIMITS.keyBytes) };
+  });
+
+  const out = { oneTimePreKeys, ...(signedPreKey === undefined ? {} : { signedPreKey }) };
+  return out as ValidatedDeviceKeys;
+}
 
 /** Deletes pending accounts whose `pending_expires_at` has been reached; returns how many. */
 export async function sweepExpiredPending(pool: Pool, nowMs: number): Promise<number> {
@@ -51,23 +109,17 @@ export async function consumeTotp(
 /**
  * Creates the account's next device with an optional signed prekey and one-time prekeys,
  * and returns its id with a fresh session token (base64url, shown once; only its SHA-256 is
- * stored). The id comes from an atomic increment of `next_device_id`, so concurrent callers
- * never share one. Run it inside the caller's transaction.
+ * stored). `keys` must come from `validateDeviceKeys`, so nothing structural can fail inside
+ * the caller's transaction. The id comes from an atomic increment of `next_device_id`, so
+ * concurrent callers never share one. Run it inside the caller's transaction.
  */
 export async function createDevice(
   q: Queryable,
   ctx: AppContext,
   accountId: string,
-  keys: { signedPreKey?: SignedPreKeyWire; oneTimePreKeys?: OneTimePreKeyWire[] } = {},
+  keys: ValidatedDeviceKeys = validateDeviceKeys(),
 ): Promise<{ deviceId: number; token: string }> {
-  const { signedPreKey, oneTimePreKeys = [] } = keys;
-  if (signedPreKey !== undefined && signedPreKey.id > SIGNED_PREKEY_ID_COLUMN_MAX) {
-    throw new ApiError('invalid_request');
-  }
-  const spkPublic = signedPreKey && b64in(signedPreKey.publicKey, 32);
-  const spkSignature = signedPreKey && b64in(signedPreKey.signature, 64);
-  const otkIds = oneTimePreKeys.map((k) => k.id);
-  const otkKeys = oneTimePreKeys.map((k) => Buffer.from(b64in(k.publicKey, 32)));
+  const { signedPreKey, oneTimePreKeys } = keys;
 
   const alloc = await q.query(
     'UPDATE accounts SET next_device_id = next_device_id + 1 WHERE id = $1 RETURNING next_device_id - 1 AS device_id',
@@ -85,8 +137,8 @@ export async function createDevice(
       deviceId,
       Buffer.from(sha256(token)),
       signedPreKey?.id ?? null,
-      spkPublic ? Buffer.from(spkPublic) : null,
-      spkSignature ? Buffer.from(spkSignature) : null,
+      signedPreKey ? Buffer.from(signedPreKey.publicKey) : null,
+      signedPreKey ? Buffer.from(signedPreKey.signature) : null,
       ctx.now(),
     ],
   );
@@ -94,7 +146,12 @@ export async function createDevice(
     await q.query(
       `INSERT INTO one_time_prekeys (account_id, device_id, id, public_key)
        SELECT $1, $2, k.id, k.public_key FROM unnest($3::bigint[], $4::bytea[]) AS k(id, public_key)`,
-      [accountId, deviceId, otkIds, otkKeys],
+      [
+        accountId,
+        deviceId,
+        oneTimePreKeys.map((k) => k.id),
+        oneTimePreKeys.map((k) => Buffer.from(k.publicKey)),
+      ],
     );
   }
   return { deviceId, token: toBase64Url(token) };

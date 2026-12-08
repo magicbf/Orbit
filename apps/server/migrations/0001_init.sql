@@ -26,7 +26,7 @@ CREATE TABLE devices (
   account_id uuid REFERENCES accounts ON DELETE CASCADE,
   id int,
   token_hash bytea NOT NULL UNIQUE,
-  signed_prekey_id int,
+  signed_prekey_id bigint,
   signed_prekey bytea,
   signed_prekey_signature bytea,
   created_at bigint NOT NULL,

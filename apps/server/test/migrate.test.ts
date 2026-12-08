@@ -134,6 +134,14 @@ describe('migrations', () => {
       expect(big.rows[0].v).toBe(9007199254740991);
     });
 
+    it('stores signed prekey ids as bigint so every u32 value fits', async () => {
+      const { rows } = await db.pool.query(
+        `select data_type from information_schema.columns
+          where table_name = 'devices' and column_name = 'signed_prekey_id'`,
+      );
+      expect(rows).toEqual([{ data_type: 'bigint' }]);
+    });
+
     it('withTx commits on success and rolls back on throw', async () => {
       const keep = randomUUID();
       await withTx(db.pool, (c) => insertAccount(c, keep, 'tx_keep'));

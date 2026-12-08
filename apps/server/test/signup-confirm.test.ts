@@ -2,6 +2,7 @@ import { Writable } from 'node:stream';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { generateIdentityKeyPair, randomBytes, sha256, toBase64Url } from '@orbit/crypto';
+import { validateDeviceKeys } from '../src/accounts';
 import { buildApp } from '../src/app';
 import { createInlineHasher } from '../src/hasher';
 import { FakeClock } from './helpers/clock';
@@ -385,7 +386,7 @@ describe('POST /v1/accounts/confirm', () => {
       await expectRejected('val_bk_empty', (_f, good) => ({ ...good, backup: '' }), 400, 'invalid_request');
     });
 
-    it('malformed or duplicated key material: 400', async () => {
+    it('malformed or duplicated key material (repeated one-time id included): 400, step not consumed', async () => {
       const [first] = oneTimePreKeysWire(1, 1);
       await expectRejected(
         'val_otk_dup',
@@ -409,15 +410,22 @@ describe('POST /v1/accounts/confirm', () => {
         'invalid_request',
       );
     });
+  });
 
-    it('a signed prekey id the database column cannot hold: 400, not 500', async () => {
-      await expectRejected(
-        'val_spk_big',
-        (f, good) => ({ ...good, signedPreKey: signedPreKeyWire(f, 4294967295) }),
-        400,
-        'invalid_request',
-      );
-    });
+  it('accepts signed prekey ids up to 2^32-1 and stores them exactly', async () => {
+    for (const id of [0, 2147483647, 2147483648, 4294967295]) {
+      await db.pool.query('DELETE FROM accounts');
+      const { app, clock } = await make();
+      const f = as(`big_${id}`);
+      const secret = await begin(app, clock, f);
+      const res = await http(app).post('/v1/accounts/confirm', {
+        ...confirmBody(f, totpCode(secret, clock.now())),
+        signedPreKey: signedPreKeyWire(f, id),
+      });
+      expect(res.status).toBe(200);
+      const { rows } = await db.pool.query('SELECT signed_prekey_id FROM devices');
+      expect(rows).toEqual([{ signed_prekey_id: id }]);
+    }
   });
 
   it('accepts a first device with no one-time prekeys', async () => {
@@ -463,5 +471,57 @@ describe('POST /v1/accounts/confirm', () => {
       expect(res.status).toBe(400);
       expect(res.body).toEqual({ error: 'invalid_request' });
     }
+  });
+});
+
+describe('validateDeviceKeys', () => {
+  const key = (): string => toBase64Url(randomBytes(32));
+  const sig = (): string => toBase64Url(randomBytes(64));
+  const spk = (id = 1) => ({ id, publicKey: key(), signature: sig() });
+  const otk = (id: number) => ({ id, publicKey: key() });
+  const rejects = (keys: Parameters<typeof validateDeviceKeys>[0]) =>
+    expect(() => validateDeviceKeys(keys)).toThrowError(expect.objectContaining({ code: 'invalid_request' }));
+
+  it('decodes valid keys and treats no keys as empty', () => {
+    expect(validateDeviceKeys()).toEqual({ oneTimePreKeys: [] });
+    const s = spk(7);
+    const out = validateDeviceKeys({ signedPreKey: s, oneTimePreKeys: [otk(1), otk(2)] });
+    expect(out.signedPreKey?.id).toBe(7);
+    expect(toBase64Url(out.signedPreKey!.publicKey)).toBe(s.publicKey);
+    expect(toBase64Url(out.signedPreKey!.signature)).toBe(s.signature);
+    expect(out.oneTimePreKeys.map((k) => k.id)).toEqual([1, 2]);
+    expect(validateDeviceKeys({ oneTimePreKeys: [otk(1)] }).signedPreKey).toBeUndefined();
+  });
+
+  it('accepts the id boundaries and exactly 100 one-time prekeys', () => {
+    expect(validateDeviceKeys({ signedPreKey: spk(0) }).signedPreKey?.id).toBe(0);
+    expect(validateDeviceKeys({ signedPreKey: spk(4294967295) }).signedPreKey?.id).toBe(4294967295);
+    expect(validateDeviceKeys({ oneTimePreKeys: [otk(1), otk(4294967295)] }).oneTimePreKeys).toHaveLength(2);
+    const hundred = Array.from({ length: 100 }, (_, i) => otk(i + 1));
+    expect(validateDeviceKeys({ oneTimePreKeys: hundred }).oneTimePreKeys).toHaveLength(100);
+  });
+
+  it('rejects ids out of range', () => {
+    rejects({ signedPreKey: spk(-1) });
+    rejects({ signedPreKey: spk(4294967296) });
+    rejects({ signedPreKey: spk(1.5) });
+    rejects({ oneTimePreKeys: [otk(0)] });
+    rejects({ oneTimePreKeys: [otk(4294967296)] });
+    rejects({ oneTimePreKeys: [otk(-1)] });
+  });
+
+  it('rejects repeated one-time ids and more than 100 prekeys', () => {
+    rejects({ oneTimePreKeys: [otk(5), otk(6), otk(5)] });
+    rejects({ oneTimePreKeys: Array.from({ length: 101 }, (_, i) => otk(i + 1)) });
+  });
+
+  it('rejects keys and signatures that do not decode to the right length', () => {
+    rejects({ signedPreKey: { ...spk(), publicKey: toBase64Url(randomBytes(31)) } });
+    rejects({ signedPreKey: { ...spk(), publicKey: toBase64Url(randomBytes(33)) } });
+    rejects({ signedPreKey: { ...spk(), signature: toBase64Url(randomBytes(63)) } });
+    rejects({ signedPreKey: { ...spk(), publicKey: key() + '=' } });
+    rejects({ signedPreKey: { ...spk(), signature: 'not*base64' } });
+    rejects({ oneTimePreKeys: [{ id: 1, publicKey: toBase64Url(randomBytes(31)) }] });
+    rejects({ oneTimePreKeys: [{ id: 1, publicKey: key() + '=' }] });
   });
 });
