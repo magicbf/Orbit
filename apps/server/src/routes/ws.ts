@@ -1,0 +1,286 @@
+import type { FastifyInstance } from 'fastify';
+import type { WebSocket, RawData } from 'ws';
+import { LIMITS, WS_CLOSE, type WsServerFrame } from '@orbit/protocol';
+import { authenticateToken, safeCode, type DeviceAuth } from '../app';
+import type { DeliveryListener } from '../delivery';
+import { ApiError } from '../errors';
+import { ackEnvelopes, fetchEnvelopes } from '../queue';
+import { ipPrefix } from '../ratelimit';
+import { b64out } from '../wire';
+
+/** Sockets that have connected but not yet authenticated (or closed). */
+const MAX_UNAUTHENTICATED = 256;
+const MAX_UNAUTHENTICATED_PER_PREFIX = 8;
+/** A socket with more than this much unsent data is a slow consumer. */
+const MAX_BUFFERED_BYTES = 1_048_576;
+/** WebSocket status 1011: the server hit an unexpected condition. */
+const INTERNAL_ERROR = 1011;
+
+/** Fixed close reasons: nothing in them depends on the client or on why a check failed. */
+const REASON: Record<number, string> = {
+  [WS_CLOSE.replaced]: 'replaced',
+  [WS_CLOSE.revoked]: 'revoked',
+  [WS_CLOSE.unauthorized]: 'unauthorized',
+  [WS_CLOSE.protocol]: 'protocol',
+  [WS_CLOSE.slowConsumer]: 'slow_consumer',
+  [INTERNAL_ERROR]: 'internal',
+};
+
+type Parsed = { ok: true; value: Record<string, unknown> } | { ok: false };
+
+function parseFrame(data: RawData): Parsed {
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.concat(data as Buffer[]).toString('utf8'));
+  } catch {
+    return { ok: false };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { ok: false };
+  return { ok: true, value: value as Record<string, unknown> };
+}
+
+/** The ids of an `ack` frame: 1 to 100 safe integers of at least 1, or null. */
+function parseAckIds(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > LIMITS.maxAckIds) return null;
+  for (const id of value) {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return null;
+  }
+  return value as number[];
+}
+
+/**
+ * `GET /v1/messages/ws`: the receive side of the relay. Text frames only. The client sends
+ * `{type:'auth', token}` first; the server answers `ready`, then streams `envelope` frames in id
+ * order (never more than `ws.ackWindow` unacknowledged) and one `queue_empty` once the backlog is
+ * drained. `{type:'ack', ids}` deletes delivered envelopes and frees window.
+ */
+export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
+  const { ctx } = app;
+  const { ackWindow, authTimeoutMs, pingIntervalMs } = ctx.config.ws;
+
+  // Unauthenticated socket accounting. A slot is taken in onRequest (before the upgrade) and
+  // released exactly once: when the socket authenticates, or when its TCP connection closes,
+  // whichever comes first (that also covers a failed or abandoned handshake).
+  let unauthenticated = 0;
+  const perPrefix = new Map<string, number>();
+  const releases = new WeakMap<object, () => void>();
+
+  const takeSlot = (prefix: string): (() => void) => {
+    unauthenticated += 1;
+    perPrefix.set(prefix, (perPrefix.get(prefix) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      unauthenticated -= 1;
+      const left = (perPrefix.get(prefix) ?? 1) - 1;
+      if (left <= 0) perPrefix.delete(prefix);
+      else perPrefix.set(prefix, left);
+    };
+  };
+
+  app.get(
+    '/v1/messages/ws',
+    {
+      websocket: true,
+      onRequest: async (req, reply) => {
+        // A plain GET (no upgrade) is an unknown route like any other.
+        if (!req.ws) return reply.code(404).send({ error: 'invalid_request' });
+        const prefix = ipPrefix(req.ip);
+        if (unauthenticated >= MAX_UNAUTHENTICATED || (perPrefix.get(prefix) ?? 0) >= MAX_UNAUTHENTICATED_PER_PREFIX) {
+          throw new ApiError('rate_limited', Math.max(1, Math.ceil(authTimeoutMs / 1000)));
+        }
+        const release = takeSlot(prefix);
+        releases.set(req.raw, release);
+        const tcp = req.raw.socket;
+        if (tcp === undefined || tcp.destroyed) release();
+        else tcp.once('close', release);
+        return undefined;
+      },
+    },
+    (socket, req) => {
+      handleSocket(socket, releases.get(req.raw) ?? (() => {}));
+    },
+  );
+
+  function handleSocket(socket: WebSocket, releaseSlot: () => void): void {
+    let state: 'unauthenticated' | 'authenticating' | 'ready' = 'unauthenticated';
+    let closed = false;
+    let device: DeviceAuth | null = null;
+    let unregister: (() => void) | null = null;
+    let pingTimer: NodeJS.Timeout | null = null;
+    let awaitingPong = false;
+    // Pump state. One pump runs at a time; a trigger during a pump schedules exactly one more.
+    let pumping = false;
+    let again = false;
+    let lastSentId = 0;
+    const inFlight = new Set<number>();
+    let emptyReported = false;
+
+    const cleanup = (): void => {
+      closed = true;
+      clearTimeout(authTimer);
+      if (pingTimer !== null) clearInterval(pingTimer);
+      pingTimer = null;
+      releaseSlot();
+      if (unregister !== null) unregister();
+      unregister = null;
+      inFlight.clear();
+    };
+
+    const closeWith = (code: number): void => {
+      if (closed) return;
+      cleanup();
+      try {
+        socket.close(code, REASON[code] ?? 'internal');
+      } catch {
+        socket.terminate();
+      }
+    };
+
+    const fail = (err: unknown, what: string): void => {
+      if (!closed) app.log.error({ code: safeCode(err) }, what);
+      closeWith(INTERNAL_ERROR);
+    };
+
+    const send = (frame: WsServerFrame): void => {
+      socket.send(JSON.stringify(frame), (err) => {
+        if (err !== undefined && err !== null) socket.terminate();
+      });
+    };
+
+    const authTimer = setTimeout(() => closeWith(WS_CLOSE.unauthorized), authTimeoutMs);
+
+    const pumpOnce = async (dev: DeviceAuth): Promise<void> => {
+      const room = ackWindow - inFlight.size;
+      if (room <= 0 && emptyReported) return;
+      // One more than fits, to learn whether the backlog is drained without another query.
+      const rows = await fetchEnvelopes(ctx.pool, dev.accountId, dev.deviceId, lastSentId, Math.max(room, 0) + 1, ctx.now());
+      if (closed) return;
+      for (const row of rows.slice(0, Math.max(room, 0))) {
+        send({ type: 'envelope', id: row.id, envelope: b64out(row.body) });
+        inFlight.add(row.id);
+        lastSentId = row.id;
+        if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
+          closeWith(WS_CLOSE.slowConsumer);
+          return;
+        }
+      }
+      if (rows.length <= Math.max(room, 0) && !emptyReported) {
+        emptyReported = true;
+        send({ type: 'queue_empty' });
+      }
+    };
+
+    const trigger = (): void => {
+      if (closed || device === null) return;
+      if (pumping) {
+        again = true;
+        return;
+      }
+      pumping = true;
+      const dev = device;
+      void (async () => {
+        try {
+          do {
+            again = false;
+            await pumpOnce(dev);
+          } while (again && !closed);
+        } catch (err) {
+          fail(err, 'websocket delivery failed');
+        } finally {
+          pumping = false;
+        }
+      })();
+    };
+
+    const authenticate = async (token: string): Promise<void> => {
+      let found: DeviceAuth | null;
+      try {
+        found = await authenticateToken(ctx.pool, token);
+      } catch (err) {
+        fail(err, 'websocket authentication failed');
+        return;
+      }
+      if (closed) return;
+      if (found === null) {
+        closeWith(WS_CLOSE.unauthorized);
+        return;
+      }
+      clearTimeout(authTimer);
+      releaseSlot();
+      device = found;
+      state = 'ready';
+      const listener: DeliveryListener = {
+        notify: trigger,
+        close: (reason) => closeWith(reason === 'replaced' ? WS_CLOSE.replaced : WS_CLOSE.revoked),
+      };
+      unregister = ctx.notifier.register(found.accountId, found.deviceId, listener);
+      if (closed) return;
+      send({ type: 'ready' });
+      pingTimer = setInterval(() => {
+        if (awaitingPong) {
+          // The peer did not answer the previous ping: it is gone, a close handshake would hang.
+          cleanup();
+          socket.terminate();
+          return;
+        }
+        awaitingPong = true;
+        try {
+          socket.ping();
+        } catch {
+          cleanup();
+          socket.terminate();
+        }
+      }, pingIntervalMs);
+      trigger();
+    };
+
+    const acknowledge = async (dev: DeviceAuth, ids: number[]): Promise<void> => {
+      // Only what this connection delivered and still holds in flight is deleted: unknown, foreign,
+      // repeated or not-yet-sent ids change nothing.
+      const known = [...new Set(ids)].filter((id) => inFlight.has(id));
+      if (known.length > 0) {
+        try {
+          await ackEnvelopes(ctx.pool, dev.accountId, dev.deviceId, known);
+        } catch (err) {
+          fail(err, 'websocket acknowledgement failed');
+          return;
+        }
+        if (closed) return;
+        for (const id of known) inFlight.delete(id);
+      }
+      trigger();
+    };
+
+    socket.on('pong', () => {
+      awaitingPong = false;
+    });
+
+    socket.on('message', (data: RawData, isBinary: boolean) => {
+      if (closed) return;
+      if (isBinary) return closeWith(WS_CLOSE.protocol);
+      const parsed = parseFrame(data);
+      if (!parsed.ok) return closeWith(WS_CLOSE.protocol);
+      const frame = parsed.value;
+
+      if (state === 'ready' && device !== null) {
+        if (frame['type'] !== 'ack') return closeWith(WS_CLOSE.protocol);
+        const ids = parseAckIds(frame['ids']);
+        if (ids === null) return closeWith(WS_CLOSE.protocol);
+        void acknowledge(device, ids).catch((err: unknown) => fail(err, 'websocket acknowledgement failed'));
+        return;
+      }
+      // An ack before authentication, a second auth while the first is running, or anything else.
+      if (state !== 'unauthenticated' || frame['type'] !== 'auth') return closeWith(WS_CLOSE.protocol);
+      const token = frame['token'];
+      if (typeof token !== 'string') return closeWith(WS_CLOSE.unauthorized);
+      state = 'authenticating';
+      void authenticate(token).catch((err: unknown) => fail(err, 'websocket authentication failed'));
+    });
+
+    socket.on('close', cleanup);
+    // The plugin's error handler also listens; this one keeps cleanup deterministic.
+    socket.on('error', cleanup);
+  }
+}

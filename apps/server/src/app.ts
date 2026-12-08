@@ -1,4 +1,5 @@
 import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
 import Fastify, {
   LogController,
   type FastifyInstance,
@@ -10,6 +11,7 @@ import { sha256 } from '@orbit/crypto';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
 import { sweepExpiredPending } from './accounts';
 import { createContext, type AppContext, type AppDeps } from './context';
+import type { Pool } from './db';
 import { ApiError } from './errors';
 import { BusyError, HasherUnavailableError } from './hasher';
 import { sweepExpiredEnvelopes } from './queue';
@@ -22,6 +24,7 @@ import { registerKeyRoutes } from './routes/keys';
 import { registerMessageRoutes } from './routes/messages';
 import { registerRecoveryRoutes } from './routes/recovery';
 import { registerSignupRoutes } from './routes/signup';
+import { registerWsRoutes } from './routes/ws';
 import { b64in } from './wire';
 
 export type { AppContext, AppDeps } from './context';
@@ -45,8 +48,10 @@ declare module 'fastify' {
 const BODY_LIMIT = 65536;
 const MAX_PARAM_LENGTH = 16384;
 const SWEEP_INTERVAL_MS = 60_000;
+const WS_MAX_PAYLOAD = 8192;
 /** A session token is 32 bytes: 43 unpadded base64url characters. */
 const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
+const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Only short, code-shaped values (SQLSTATE, Node and Fastify codes) are ever logged. */
 const SAFE_CODE = /^[A-Za-z0-9_]{1,64}$/;
 
@@ -69,28 +74,39 @@ function sendError(reply: FastifyReply, code: ErrorCode, retryAfterSeconds?: num
 }
 
 /**
- * preHandler: authenticates `Authorization: Bearer <token>` against the device rows of
- * active accounts by `SHA-256(token)`. Anything else is `ApiError('invalid_credentials')`.
+ * Authenticates a session token (43 base64url characters) against the device rows of active
+ * accounts by `SHA-256(token)`. Anything malformed or unknown is `null`; no case is told apart.
+ */
+export async function authenticateToken(pool: Pool, token: string): Promise<DeviceAuth | null> {
+  if (typeof token !== 'string' || !TOKEN.test(token)) return null;
+  let raw: Uint8Array;
+  try {
+    raw = b64in(token, 32);
+  } catch {
+    return null;
+  }
+  const { rows } = await pool.query(
+    `SELECT d.account_id, d.id, a.username
+       FROM devices d JOIN accounts a ON a.id = d.account_id
+      WHERE d.token_hash = $1 AND a.state = 'active'`,
+    [Buffer.from(sha256(raw))],
+  );
+  const row = rows[0];
+  if (row === undefined) return null;
+  return { accountId: row.account_id, deviceId: row.id, username: row.username };
+}
+
+/**
+ * preHandler: authenticates `Authorization: Bearer <token>` with `authenticateToken`.
+ * Anything else is `ApiError('invalid_credentials')`.
  */
 export async function requireDevice(req: FastifyRequest): Promise<void> {
   const header = req.headers.authorization;
   const match = typeof header === 'string' ? BEARER.exec(header) : null;
   if (match === null) throw new ApiError('invalid_credentials');
-  let token: Uint8Array;
-  try {
-    token = b64in(match[1] as string, 32);
-  } catch {
-    throw new ApiError('invalid_credentials');
-  }
-  const { rows } = await req.server.ctx.pool.query(
-    `SELECT d.account_id, d.id, a.username
-       FROM devices d JOIN accounts a ON a.id = d.account_id
-      WHERE d.token_hash = $1 AND a.state = 'active'`,
-    [Buffer.from(sha256(token))],
-  );
-  const row = rows[0];
-  if (row === undefined) throw new ApiError('invalid_credentials');
-  req.device = { accountId: row.account_id, deviceId: row.id, username: row.username };
+  const device = await authenticateToken(req.server.ctx.pool, match[1] as string);
+  if (device === null) throw new ApiError('invalid_credentials');
+  req.device = device;
 }
 
 /**
@@ -150,6 +166,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     allowedHeaders: ['Authorization', 'Content-Type'],
   });
 
+  // Frames are at most 8 KiB (larger ones fail at the protocol level, 1009). On shutdown every
+  // live socket is terminated, not asked to close: a peer that never answers would hold it open.
+  await app.register(websocket, {
+    options: { maxPayload: WS_MAX_PAYLOAD },
+    preClose(done) {
+      for (const client of this.websocketServer.clients) client.terminate();
+      this.websocketServer.close(() => done());
+    },
+    errorHandler(err, socket) {
+      app.log.error({ code: safeCode(err) }, 'websocket error');
+      socket.terminate();
+    },
+  });
+
   app.addHook('onResponse', async (req, reply) => {
     req.log.info(
       {
@@ -205,6 +235,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await registerKeyRoutes(app);
   await registerBundleRoutes(app);
   await registerMessageRoutes(app);
+  await registerWsRoutes(app);
   await registerBackupRoutes(app);
   await registerAccountRoutes(app);
   await registerRecoveryRoutes(app);
