@@ -22,7 +22,7 @@ import { b64in, b64out } from '../wire';
  * invalid names are counted and answered like unknown ones. ASCII only: Unicode lowercasing
  * maps U+212A KELVIN SIGN to `k`, which would make an invalid name share a key with a real one.
  */
-function nameKey(input: string): string {
+export function nameKey(input: string): string {
   return normalizeUsername(input) ?? input.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
