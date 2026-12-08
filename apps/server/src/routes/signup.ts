@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { CryptoError, verifyDeviceList, verifyPreKeyBundle, type Bytes } from '@orbit/crypto';
+import { verifyDeviceList, verifyPreKeyBundle, type Bytes } from '@orbit/crypto';
 import {
   normalizeUsername,
   schemas,
@@ -9,7 +9,14 @@ import {
   type CreateAccountResponse,
   type SessionResponse,
 } from '@orbit/protocol';
-import { consumeTotp, createDevice, isUsernameRetired, validateDeviceKeys, type ValidatedDeviceKeys } from '../accounts';
+import {
+  checkSignature,
+  consumeTotp,
+  createDevice,
+  isUsernameRetired,
+  validateDeviceKeys,
+  type ValidatedDeviceKeys,
+} from '../accounts';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
 import { ipPrefix } from '../ratelimit';
@@ -23,18 +30,6 @@ const UNIQUE_VIOLATION = '23505';
 const BACKUP_VERSION_BYTE = 0x01;
 const BACKUP_MIN_BYTES = 41;
 const BACKUP_MAX_BYTES = 4 * 1024 * 1024;
-
-/** Runs a crypto check; a failed signature is `bad_signature`, any other crypto error a malformed request. */
-function checkSignature(fn: () => void): void {
-  try {
-    fn();
-  } catch (err) {
-    if (err instanceof CryptoError) {
-      throw new ApiError(err.code === 'bad_signature' ? 'bad_signature' : 'invalid_request');
-    }
-    throw err;
-  }
-}
 
 /**
  * Everything about a confirm request that can be checked without side effects: shapes,

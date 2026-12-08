@@ -153,7 +153,7 @@ describe('app core', () => {
     ['GET', '/v1/devices/secret%'],
   ] as const)('answers a malformed URL %s %s with 400 invalid_request and echoes nothing', async (method, url) => {
     const { app, log } = await make();
-    app.delete('/v1/devices/:id', async () => ({ ok: true }));
+    // DELETE /v1/devices/:id is a real route now; only the GET needs a stand-in.
     app.get('/v1/devices/:id', async () => ({ ok: true }));
     const res = await app.inject({ method, url });
     expect(res.statusCode).toBe(400);

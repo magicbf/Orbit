@@ -1,4 +1,4 @@
-import { randomBytes, sha256, toBase64Url, type Bytes } from '@orbit/crypto';
+import { CryptoError, randomBytes, sha256, toBase64Url, type Bytes } from '@orbit/crypto';
 import { LIMITS, type OneTimePreKeyWire, type SignedPreKeyWire } from '@orbit/protocol';
 import type { AppContext } from './context';
 import type { Pool, Queryable } from './db';
@@ -66,6 +66,27 @@ export function validateDeviceKeys(
 
   const out = { oneTimePreKeys, ...(signedPreKey === undefined ? {} : { signedPreKey }) };
   return out as ValidatedDeviceKeys;
+}
+
+/** Runs a crypto check; a failed signature is `bad_signature`, any other crypto error a malformed request. */
+export function checkSignature(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof CryptoError) {
+      throw new ApiError(err.code === 'bad_signature' ? 'bad_signature' : 'invalid_request');
+    }
+    throw err;
+  }
+}
+
+/** The account's identity public key (the only key the server verifies signatures against). */
+export async function loadIdentityKey(q: Queryable, accountId: string): Promise<Bytes> {
+  const res = await q.query('SELECT identity_key FROM accounts WHERE id = $1', [accountId]);
+  const key: Uint8Array | undefined = res.rows[0]?.identity_key;
+  // requireDevice just proved the account exists; it can only vanish in a concurrent deletion.
+  if (key === undefined) throw new ApiError('invalid_credentials');
+  return new Uint8Array(key);
 }
 
 /** Deletes pending accounts whose `pending_expires_at` has been reached; returns how many. */
