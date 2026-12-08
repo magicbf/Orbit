@@ -18,4 +18,18 @@ export const LIMITS = {
   totpDigits: 6,
   totpPeriodSeconds: 30,
   totpSecretBytes: 20,
+  minEnvelopeBytes: 73,
+  maxEnvelopeBytes: 65536,
+  maxMessagesPerSend: 64,
+  maxAckIds: 100,
+  envelopeTtlMs: 2592000000,
+} as const;
+
+/** WebSocket close codes. */
+export const WS_CLOSE = {
+  replaced: 4000,
+  revoked: 4001,
+  unauthorized: 4002,
+  protocol: 4003,
+  slowConsumer: 4004,
 } as const;

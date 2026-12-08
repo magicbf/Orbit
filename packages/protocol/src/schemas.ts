@@ -24,6 +24,7 @@ const salt = b64(LIMITS.saltBytes);
 const key = b64(LIMITS.keyBytes);
 const signature = b64(LIMITS.signatureBytes);
 const backup = b64Max(LIMITS.maxBackupBytes);
+const envelope = b64Max(LIMITS.maxEnvelopeBytes);
 const code = { type: 'string', pattern: `^[0-9]{${LIMITS.totpDigits}}$` } as const;
 const U32_MAX = 4294967295;
 const id = { type: 'integer', minimum: 0, maximum: U32_MAX } as const;
@@ -149,6 +150,24 @@ export const schemas = {
       signedDeviceList,
       backup,
       backupBaseVersion: version,
+    },
+  },
+  sendMessages: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['deviceListVersion', 'messages'],
+    properties: {
+      deviceListVersion: version,
+      messages: {
+        type: 'array',
+        maxItems: LIMITS.maxMessagesPerSend,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['deviceId', 'envelope'],
+          properties: { deviceId: id, envelope },
+        },
+      },
     },
   },
   deleteAccount: {

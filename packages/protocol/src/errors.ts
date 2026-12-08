@@ -11,6 +11,8 @@ export type ErrorCode =
   | 'bad_signature'
   | 'too_large'
   | 'rate_limited'
+  | 'not_found'
+  | 'queue_full'
   | 'busy'
   | 'internal';
 
@@ -27,6 +29,8 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   bad_signature: 422,
   too_large: 413,
   rate_limited: 429,
+  not_found: 404,
+  queue_full: 429,
   busy: 503,
   internal: 500,
 };

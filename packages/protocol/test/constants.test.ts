@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_STATUS, LIMITS, normalizeUsername, type ErrorCode } from '../src/index';
+import { ERROR_STATUS, LIMITS, WS_CLOSE, normalizeUsername, type ErrorCode } from '../src/index';
 
 describe('normalizeUsername', () => {
   it('lowercases a valid username', () => {
@@ -33,6 +33,11 @@ describe('ERROR_STATUS', () => {
     expect(ERROR_STATUS.rate_limited).toBe(429);
   });
 
+  it('maps the relay codes', () => {
+    expect(ERROR_STATUS.not_found).toBe(404);
+    expect(ERROR_STATUS.queue_full).toBe(429);
+  });
+
   it('has the documented status for every code', () => {
     const expected: Record<ErrorCode, number> = {
       invalid_request: 400,
@@ -49,6 +54,8 @@ describe('ERROR_STATUS', () => {
       rate_limited: 429,
       busy: 503,
       internal: 500,
+      not_found: 404,
+      queue_full: 429,
     };
     expect(ERROR_STATUS).toEqual(expected);
   });
@@ -68,6 +75,23 @@ describe('LIMITS', () => {
       totpDigits: 6,
       totpPeriodSeconds: 30,
       totpSecretBytes: 20,
+      minEnvelopeBytes: 73,
+      maxEnvelopeBytes: 65536,
+      maxMessagesPerSend: 64,
+      maxAckIds: 100,
+      envelopeTtlMs: 2592000000,
+    });
+  });
+});
+
+describe('WS_CLOSE', () => {
+  it('holds the WebSocket close codes', () => {
+    expect(WS_CLOSE).toEqual({
+      replaced: 4000,
+      revoked: 4001,
+      unauthorized: 4002,
+      protocol: 4003,
+      slowConsumer: 4004,
     });
   });
 });

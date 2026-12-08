@@ -164,3 +164,60 @@ describe('other request schemas', () => {
     expect(validate({ backup: b(5592407), baseVersion: 0 })).toBe(false);
   });
 });
+
+describe('schemas.sendMessages', () => {
+  const validate = ajv.compile(schemas.sendMessages);
+  const msg = (deviceId: unknown = 1, envelope: unknown = b(100)) => ({ deviceId, envelope });
+  const request = (messages: unknown[]) => ({ deviceListVersion: 3, messages });
+  const maxEncoded = Math.ceil((65536 * 4) / 3);
+
+  it('accepts an empty messages array', () => {
+    expect(validate(request([]))).toBe(true);
+  });
+
+  it('accepts 64 messages and rejects 65', () => {
+    expect(validate(request(Array.from({ length: 64 }, (_, i) => msg(i))))).toBe(true);
+    expect(validate(request(Array.from({ length: 65 }, (_, i) => msg(i))))).toBe(false);
+  });
+
+  it('rejects a missing deviceListVersion', () => {
+    expect(validate({ messages: [] })).toBe(false);
+  });
+
+  it('rejects a negative or fractional deviceListVersion', () => {
+    expect(validate({ deviceListVersion: -1, messages: [] })).toBe(false);
+    expect(validate({ deviceListVersion: 1.5, messages: [] })).toBe(false);
+  });
+
+  it('rejects an extra field on the request and on a message', () => {
+    expect(validate({ ...request([]), extra: 1 })).toBe(false);
+    expect(validate(request([{ ...msg(), extra: 1 }]))).toBe(false);
+  });
+
+  it('accepts deviceId 0 and 2^32-1 and rejects 2^32', () => {
+    expect(validate(request([msg(0), msg(4294967295)]))).toBe(true);
+    expect(validate(request([msg(4294967296)]))).toBe(false);
+  });
+
+  it('rejects a negative or fractional deviceId', () => {
+    expect(validate(request([msg(-1)]))).toBe(false);
+    expect(validate(request([msg(1.5)]))).toBe(false);
+  });
+
+  it('rejects an envelope with = padding, + or /', () => {
+    expect(validate(request([msg(1, b(98) + '==')]))).toBe(false);
+    expect(validate(request([msg(1, b(99) + '+')]))).toBe(false);
+    expect(validate(request([msg(1, b(99) + '/')]))).toBe(false);
+  });
+
+  it('rejects an envelope over the encoded maximum', () => {
+    expect(validate(request([msg(1, b(maxEncoded))]))).toBe(true);
+    expect(validate(request([msg(1, b(maxEncoded + 1))]))).toBe(false);
+  });
+
+  it('rejects a non-string envelope and a missing field', () => {
+    expect(validate(request([msg(1, 5)]))).toBe(false);
+    expect(validate(request([{ deviceId: 1 }]))).toBe(false);
+    expect(validate(request([{ envelope: b(100) }]))).toBe(false);
+  });
+});

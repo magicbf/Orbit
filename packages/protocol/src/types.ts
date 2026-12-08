@@ -65,3 +65,23 @@ export interface RecoveryFinishRequest {
   backupBaseVersion: number;
 }
 export interface DeleteAccountRequest { authKey: string; code: string }
+
+export interface BundleDeviceWire {
+  deviceId: number;
+  signedPreKey: SignedPreKeyWire;
+  oneTimePreKey?: OneTimePreKeyWire;
+}
+export interface BundleResponse {
+  identityKey: string;
+  deviceList: SignedDeviceListWire;
+  devices: BundleDeviceWire[];
+}
+export interface SendMessagesRequest {
+  deviceListVersion: number;
+  messages: { deviceId: number; envelope: string }[];
+}
+export type WsClientFrame = { type: 'auth'; token: string } | { type: 'ack'; ids: number[] };
+export type WsServerFrame =
+  | { type: 'ready' }
+  | { type: 'envelope'; id: number; envelope: string }
+  | { type: 'queue_empty' };
