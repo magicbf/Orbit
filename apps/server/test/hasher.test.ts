@@ -92,7 +92,8 @@ describe('pool hasher', () => {
     const running = p.hash(randomBytes(32), salt, 3, 64 * MIB);
     const queued = p.hash(randomBytes(32), salt, 1, 8 * MIB);
     p.killWorkersForTest();
-    await expect(running).rejects.toThrow();
+    // A crash is "unavailable" (503 busy), not an unexpected error (500 internal).
+    await expect(running).rejects.toBeInstanceOf(HasherUnavailableError);
     // The queued job runs on the replacement worker.
     expect((await queued).length).toBe(32);
     expect((await p.hash(randomBytes(32), salt, 1, 8 * MIB)).length).toBe(32);
@@ -112,7 +113,7 @@ describe('pool hasher', () => {
       const args = [new Uint8Array(32), new Uint8Array(16), 1, 8 * MIB] as const;
       // Jobs queued while the slot is still dying all reject, never hang.
       const early = [p.hash(...args), p.hash(...args)].map((j) => j.then(() => null, (e: unknown) => e));
-      for (const e of await Promise.all(early)) expect(e).toBeInstanceOf(Error);
+      for (const e of await Promise.all(early)) expect(e).toBeInstanceOf(HasherUnavailableError);
       await vi.waitFor(() => expect(readFileSync(log, 'utf8').length).toBe(3));
       // Once given up on, no more spawns, and hash() fails immediately with a clear error.
       await new Promise((r) => setTimeout(r, 300));

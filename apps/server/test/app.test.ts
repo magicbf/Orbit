@@ -134,6 +134,26 @@ describe('app core', () => {
     }
   });
 
+  it('answers 503 busy, not 500, when the hashing worker dies mid-job', async () => {
+    const { app, log } = await make();
+    const hasher = createPoolHasher({ workers: 1, queueMax: 1 });
+    try {
+      app.post('/t/hash', async () => {
+        const job = hasher.hash(new Uint8Array(32), new Uint8Array(16), 3, 64 * 1024 * 1024);
+        hasher.killWorkersForTest();
+        await job;
+        return { ok: true };
+      });
+      const res = await http(app).post('/t/hash', {});
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({ error: 'busy' });
+      expect(log.text()).not.toContain('internal error');
+      expect(log.text()).not.toContain('exited');
+    } finally {
+      await hasher.close();
+    }
+  });
+
   it.each([
     ['BusyError', () => new BusyError()],
     ['HasherUnavailableError', () => new HasherUnavailableError()],

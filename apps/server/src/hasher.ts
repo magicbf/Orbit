@@ -15,10 +15,14 @@ export class BusyError extends Error {
   }
 }
 
-/** Every hashing worker failed to start; the pool has given up on them. */
+/**
+ * No worker can run the job: every hashing worker failed to start and the pool has given up on
+ * them, or the worker running the job crashed or exited. Answered as `503 busy`; the raw worker
+ * error is not carried along.
+ */
 export class HasherUnavailableError extends Error {
-  constructor() {
-    super('hashing workers failed to start');
+  constructor(message = 'hashing workers failed to start') {
+    super(message);
     this.name = 'HasherUnavailableError';
   }
 }
@@ -100,7 +104,7 @@ export function createPoolHasher(opts: {
       else job.reject(new Error(msg.error ?? 'hash failed'));
       pump();
     });
-    const died = (err: Error): void => {
+    const died = (): void => {
       if (slot.worker !== worker || closed) return;
       const job = slot.job;
       slot.job = null;
@@ -111,13 +115,13 @@ export function createPoolHasher(opts: {
         if (slots.every((s) => s.dead)) rejectQueued();
         return;
       }
-      job?.reject(err);
+      job?.reject(new HasherUnavailableError('hash worker stopped'));
       slot.worker = new Worker(workerUrl);
       attach(slot);
       pump();
     };
     worker.on('error', died);
-    worker.on('exit', (code) => died(new Error(`hash worker exited (${code})`)));
+    worker.on('exit', died);
   };
 
   const slots: Slot[] = Array.from({ length: opts.workers }, spawn);
