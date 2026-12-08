@@ -1,6 +1,7 @@
 import type { Config } from './config';
 import { Credentials } from './credentials';
 import type { Pool } from './db';
+import { InProcessNotifier, type DeliveryNotifier } from './delivery';
 import type { PasswordHasher } from './hasher';
 import { PowService } from './pow';
 import { FailureGuard, SlidingWindowCounter } from './ratelimit';
@@ -26,6 +27,7 @@ export interface AppContext {
   /** Distinct (caller, recipient) send pairs seen this hour; always `max: 1`, used with `sendRecipients`. */
   sendPairs: SlidingWindowCounter;
   sendRecipients: SlidingWindowCounter;
+  notifier: DeliveryNotifier;
 }
 
 export interface AppDeps {
@@ -34,6 +36,7 @@ export interface AppDeps {
   hasher: PasswordHasher;
   now?: () => number;
   logStream?: NodeJS.WritableStream;
+  notifier?: DeliveryNotifier;
 }
 
 const MINUTE_MS = 60_000;
@@ -92,5 +95,6 @@ export function createContext(deps: AppDeps): AppContext {
     sendAccountLimiter: counter(limits.sendsPerAccountPerMinute, MINUTE_MS),
     sendPairs: counter(1, HOUR_MS),
     sendRecipients: counter(limits.sendRecipientsPerAccountPerHour, HOUR_MS),
+    notifier: deps.notifier ?? new InProcessNotifier(),
   };
 }
