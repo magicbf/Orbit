@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { LIMITS, normalizeUsername, schemas, type SendMessagesRequest } from '@orbit/protocol';
-import { requireDevice } from '../app';
+import { requireDevice, safeCode } from '../app';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
 import { insertEnvelope, queueDepth } from '../queue';
@@ -65,13 +65,17 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
       let delivered: { accountId: string; deviceIds: number[] };
       try {
         delivered = await withTx(ctx.pool, async (tx) => {
-          // A share lock on the account row: a device-list update (which locks it exclusively
-          // first, as every account writer does) either committed before this read, so the version
-          // check below sees it, or waits until this send has committed. Lock order is account,
-          // then devices, as everywhere else.
+          // No lock on the account row: sends to one recipient must not hold it, or a steady stream
+          // of them would keep the recipient's own account writers (device removal, device-list
+          // update, login, backup, recovery) waiting for ever. Correctness comes from locking the
+          // device rows and then re-reading the version (below). A device-list update that
+          // committed before our device lock is seen by that re-read; one still in flight holds
+          // FOR SHARE on every device it lists, so our FOR UPDATE waits for it and the re-read then
+          // sees its version; one that starts later serialises after this send. A device removal or
+          // recovery reset deletes device rows, which the same locking statement sees or waits for.
           const acct = await tx.query(
             `SELECT id, device_list_version, device_list_ids
-               FROM accounts WHERE username = $1 AND state = 'active' FOR SHARE`,
+               FROM accounts WHERE username = $1 AND state = 'active'`,
             [username],
           );
           const account = acct.rows[0];
@@ -86,9 +90,10 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
 
           // The deliverable set: listed devices that still exist and have a signed prekey, minus the
           // caller's own device when sending to oneself. FOR UPDATE, in id order, in the same
-          // statement: a removal or a signed-prekey change either committed before this read or
-          // waits for this send, and concurrent sends to one device take turns, so the queue
-          // bound below is checked and filled exactly. The fixed order cannot deadlock.
+          // statement that selects the set, so it reflects the locked rows: a removal or a
+          // signed-prekey change either committed before this read or waits for this send, and
+          // concurrent sends to one device take turns, so the queue bound below is checked and
+          // filled exactly. The fixed order cannot deadlock.
           const own = account.id === caller.accountId ? caller.deviceId : null;
           const devices = await tx.query(
             `SELECT id FROM devices
@@ -98,7 +103,22 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
                 FOR UPDATE`,
             [account.id, account.device_list_ids, own],
           );
-          const wanted: number[] = devices.rows.map((d) => d.id as number).sort((x, y) => x - y);
+          const wanted: number[] = devices.rows.map((d) => d.id as number);
+
+          // Re-read in a fresh statement (so after any wait for the device locks): the list the
+          // set was computed from must still be the current one, and the account still active.
+          const again = await tx.query(
+            `SELECT device_list_version FROM accounts WHERE id = $1 AND state = 'active'`,
+            [account.id],
+          );
+          if (again.rows[0] === undefined) {
+            admit();
+            throw new ApiError('not_found');
+          }
+          if (again.rows[0].device_list_version !== account.device_list_version) {
+            admit();
+            throw new ApiError('stale_device_list');
+          }
 
           // Nothing to deliver to and nothing sent: a no-op.
           if (wanted.length === 0 && targets.length === 0) return { accountId: account.id as string, deviceIds: [] };
@@ -127,7 +147,14 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
         throw err;
       }
 
-      for (const deviceId of delivered.deviceIds) ctx.notifier.notify(delivered.accountId, deviceId);
+      // The send is stored; a failing notifier (the interface is pluggable) must not undo that.
+      for (const deviceId of delivered.deviceIds) {
+        try {
+          ctx.notifier.notify(delivered.accountId, deviceId);
+        } catch (err) {
+          req.log.error({ code: safeCode(err) }, 'delivery notification failed');
+        }
+      }
       return reply.code(204).send();
     },
   );

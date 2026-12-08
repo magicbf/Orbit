@@ -72,7 +72,7 @@ describe('POST /v1/messages/:username', () => {
     await db.drop();
   });
 
-  async function make(cfg: Config = config()) {
+  async function make(cfg: Config = config(), custom?: DeliveryNotifier) {
     const clock = new FakeClock();
     const notifier = new RecordingNotifier(() => db.pool);
     const app = await buildApp({
@@ -80,7 +80,7 @@ describe('POST /v1/messages/:username', () => {
       pool: db.pool,
       hasher: createInlineHasher(),
       now: () => clock.now(),
-      notifier,
+      notifier: custom ?? notifier,
       logStream: new Writable({
         write: (chunk, _e, cb) => {
           logs.push(String(chunk));
@@ -96,8 +96,8 @@ describe('POST /v1/messages/:username', () => {
    * Alice (device 1) and Bob: device 1 and device 2, both with a signed prekey and on the signed
    * list at version 2.
    */
-  async function pair(cfg?: Config, opts: { signDevice2?: boolean } = {}) {
-    const ctx = await make(cfg);
+  async function pair(cfg?: Config, opts: { signDevice2?: boolean; notifier?: DeliveryNotifier } = {}) {
+    const ctx = await make(cfg, opts.notifier);
     const { app, clock, c } = ctx;
     const a = await signUp(app, clock, alice);
     const bo = await signUp(app, clock, bob);
@@ -407,13 +407,14 @@ describe('POST /v1/messages/:username', () => {
       expect(await count()).toBe(0);
     });
 
-    it('a device-list update committed while the send waits for the account row is 409 and stores nothing', async () => {
-      const { c, ta, bobId } = await pair();
-      const lock = await hold('SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE', [bobId]);
+    it('a device-list update committed between the send\'s first read and its device lock is 409 and stores nothing', async () => {
+      const { c, ta, bobId, notifier } = await pair();
+      // The send reads the account (version 2), then waits for device 1; the update commits meanwhile.
+      const lock = await hold('SELECT 1 FROM devices WHERE account_id = $1 AND id = 1 FOR UPDATE', [bobId]);
       const pending = c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta);
       try {
         await waitForBlocked(1);
-        await lock.client.query(`UPDATE accounts SET device_list_version = 3, device_list_ids = '{1}' WHERE id = $1`, [bobId]);
+        await lock.client.query(`UPDATE accounts SET device_list_version = 3, device_list_ids = '{1,2}' WHERE id = $1`, [bobId]);
       } finally {
         await lock.release();
       }
@@ -421,6 +422,7 @@ describe('POST /v1/messages/:username', () => {
       expect(res.status).toBe(409);
       expect(res.body).toEqual({ error: 'stale_device_list' });
       expect(await count()).toBe(0);
+      expect(notifier.calls).toEqual([]);
     });
 
     it('a send arriving after a device-list update to [1] with the old version is 409; the new version delivers to device 1 only', async () => {
@@ -434,20 +436,22 @@ describe('POST /v1/messages/:username', () => {
       expect((await stored()).map((r) => [r.accountId, r.deviceId])).toEqual([[bobId, 1]]);
     });
 
-    it('a device-list update waits for a send that holds the account share lock, and the send commits first', async () => {
+    it('sends take no lock on the recipient account: a held account lock and a waiting writer do not hold them up', async () => {
       const { c, ta, tb1, bobId } = await pair();
-      // A foreign share lock on Bob's account stands in for a send in flight: the update must wait.
-      const lock = await hold('SELECT 1 FROM accounts WHERE id = $1 FOR SHARE', [bobId]);
+      const lock = await hold('SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE', [bobId]);
+      // Bob's own device-list update queues behind the held account lock.
       const update = c.put('/v1/device-list', signedListWire(bob, 3, [1]), tb1);
       try {
         await waitForBlocked(1);
-        // Sends take the same share lock, so they are not held up by it.
+        expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
         expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
       } finally {
         await lock.release();
       }
       expect((await update).status).toBe(200);
-      expect(await count()).toBe(2);
+      expect(await count()).toBe(4);
+      // The update won the list afterwards: the old version is now stale.
+      expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(409);
     });
   });
 
@@ -537,6 +541,27 @@ describe('POST /v1/messages/:username', () => {
       for (const name of [long, long, long.toUpperCase()]) expect((await c.post(`/v1/messages/${name}`, msgs(0, []), ta)).status).toBe(404);
       expect((await c.post('/v1/messages/b0b!', msgs(0, []), ta)).status).toBe(404);
       expect((await c.post('/v1/messages/c0c!', msgs(0, []), ta)).status).toBe(429);
+    });
+  });
+
+  describe('a failing notifier', () => {
+    it('does not turn a stored send into an error and is logged without identifiers', async () => {
+      const thrower: DeliveryNotifier = {
+        register: () => () => {},
+        notify: () => {
+          throw Object.assign(new Error('leaks bob_61'), { code: 'E_NOTIFY' });
+        },
+        close: () => {},
+        closeAccount: () => {},
+      };
+      const { c, ta, bobId } = await pair(undefined, { notifier: thrower });
+      const res = await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta);
+      expect(res.status).toBe(204);
+      expect((await stored()).map((r) => [r.accountId, r.deviceId])).toEqual([[bobId, 1], [bobId, 2]]);
+      const text = logs.join('');
+      expect(text.match(/delivery notification failed/g)).toHaveLength(2);
+      expect(text).toContain('E_NOTIFY');
+      for (const secret of ['leaks', 'bob', bobId]) expect(text.toLowerCase()).not.toContain(secret.toLowerCase());
     });
   });
 
