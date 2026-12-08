@@ -117,7 +117,7 @@ describe('salt lookup and login', () => {
       await db.pool.query('INSERT INTO retired_usernames (name_hmac, retired_at) VALUES ($1, 0)', [
         Buffer.from(retiredNameHmac(keys, 'gone_1')),
       ]);
-      for (const name of ['ghost_1', 'pending_1', 'gone_1', 'a b', 'Not A Name!', 'é']) {
+      for (const name of ['ghost_1', 'pending_1', 'gone_1', 'a b', 'Not A Name!', 'é', 'a\u0000b']) {
         const lower = name.toLowerCase();
         const first = await salt(app, name);
         const second = await salt(app, name);

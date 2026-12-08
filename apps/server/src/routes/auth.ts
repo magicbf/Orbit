@@ -44,8 +44,12 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     async (req): Promise<SaltResponse> => {
       const name = nameKey(req.body.username);
       // Only an active account has a real salt; unknown, pending, retired and syntactically
-      // invalid names all get the fake one, with the same 200.
-      const { rows } = await ctx.pool.query(`SELECT salt FROM accounts WHERE username = $1 AND state = 'active'`, [name]);
+      // invalid names all get the fake one, with the same 200. An invalid name is never sent to
+      // the database: it cannot match a row, and a NUL character in it would be an error there.
+      const { rows } =
+        normalizeUsername(req.body.username) === null
+          ? { rows: [] }
+          : await ctx.pool.query(`SELECT salt FROM accounts WHERE username = $1 AND state = 'active'`, [name]);
       const stored: Uint8Array | undefined = rows[0]?.salt;
       return { salt: b64out(stored === undefined ? fakeSalt(ctx.keys, name) : new Uint8Array(stored)) };
     },
