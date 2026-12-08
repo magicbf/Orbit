@@ -72,9 +72,14 @@ server nodes, message history for new devices.
 - One request addresses one recipient account. Sync copies to the sender's own other devices are a second request to
   the sender's own username (the calling device is excluded from the deliverable set).
 - The server computes the **deliverable set** = devices in the recipient's stored signed list that exist as device
-  rows (minus the calling device when sending to oneself). The request must carry `deviceListVersion` equal to the
+  rows **and have a signed prekey** (minus the calling device when sending to oneself). By construction this equals the
+  `devices` of the bundle (§4.1), so a device listed before it has uploaded its keys can never make a send impossible.
+  A device that uploads its signed prekey between the sender's bundle fetch and its send changes the set, so that send
+  gets `409 stale_device_list` and the client re-fetches. The request must carry `deviceListVersion` equal to the
   stored version and exactly one envelope for every device in the deliverable set. Otherwise
   `409 stale_device_list`, nothing stored; the client re-fetches the bundle and retries.
+- An empty deliverable set (for example sending to yourself from your only device) is a successful no-op: `204`, nothing
+  stored. The `messages` array may therefore be empty, but must still match the set exactly.
 - Envelope bytes are opaque to the server beyond a size window (minimum = the smallest valid seal, 73 bytes;
   maximum 64 KiB, builder may pick a different cap within the 6 MiB-class body limits only if documented) and being
   well-formed base64url. The server never parses, logs or inspects them.
@@ -163,3 +168,5 @@ file layout under `apps/server/src/routes/` and `test/`.
 - The envelope format is the final sealed-sender envelope even though the sender is authenticated for now.
 - `not_found` and `queue_full` are new codes; `404` for unknown, pending and retired usernames alike.
 - No idempotency keys; duplicates are left for the ratchet to reject.
+- (From the builder check) The deliverable set also requires a signed prekey, so it always equals the bundle's devices;
+  an empty deliverable set is a `204` no-op.
