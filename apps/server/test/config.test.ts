@@ -1,5 +1,5 @@
 import { cpus } from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { toBase64Url } from '@orbit/crypto';
 import { ConfigError, loadConfig } from '../src/config';
 
@@ -65,6 +65,34 @@ describe('loadConfig', () => {
     ['difficulty 300', { ...base, ORBIT_POW_DIFFICULTY_BITS: '300' }],
   ])('throws ConfigError for %s', (_name, env) => {
     expect(() => loadConfig(env)).toThrow(ConfigError);
+  });
+
+  it('reports a malformed master key as such when libsodium is initialised', () => {
+    expect(() => loadConfig({ ...base, ORBIT_MASTER_KEY: '!!!not base64!!!' })).toThrow(
+      'ORBIT_MASTER_KEY must be base64url',
+    );
+  });
+
+  it('names uninitialised libsodium instead of blaming the key', async () => {
+    vi.resetModules();
+    const fresh = await import('../src/config');
+    const freshCrypto = await import('@orbit/crypto');
+    // toBase64Url needs libsodium too, so use a literal: 32 bytes of 0x07 in base64url.
+    const literal = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc';
+    let err: unknown;
+    try {
+      fresh.loadConfig({ ...base, ORBIT_MASTER_KEY: literal });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(fresh.ConfigError);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(/not initialised/);
+    expect(msg).toMatch(/initCrypto/);
+    expect(msg).not.toMatch(/base64url/);
+    // Once initialised, the same key loads.
+    await freshCrypto.initCrypto();
+    expect(fresh.loadConfig({ ...base, ORBIT_MASTER_KEY: literal }).masterKey).toEqual(new Uint8Array(32).fill(7));
   });
 
   it('does not echo the master key in the error message', () => {

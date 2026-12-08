@@ -1,5 +1,5 @@
 import { cpus } from 'node:os';
-import { fromBase64Url } from '@orbit/crypto';
+import { CryptoError, fromBase64Url } from '@orbit/crypto';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -45,7 +45,10 @@ function parseMasterKey(raw: string | undefined): Uint8Array {
   let key: Uint8Array;
   try {
     key = fromBase64Url(raw);
-  } catch {
+  } catch (e) {
+    if (e instanceof CryptoError && e.code === 'not_initialized') {
+      throw new ConfigError('libsodium (@orbit/crypto) is not initialised; await initCrypto() before loadConfig()');
+    }
     throw new ConfigError('ORBIT_MASTER_KEY must be base64url');
   }
   if (key.length !== 32) throw new ConfigError('ORBIT_MASTER_KEY must decode to 32 bytes');
