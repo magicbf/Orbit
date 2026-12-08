@@ -25,7 +25,9 @@ const key = b64(LIMITS.keyBytes);
 const signature = b64(LIMITS.signatureBytes);
 const backup = b64Max(LIMITS.maxBackupBytes);
 const code = { type: 'string', pattern: `^[0-9]{${LIMITS.totpDigits}}$` } as const;
-const id = { type: 'integer', minimum: 0 } as const;
+const U32_MAX = 4294967295;
+const id = { type: 'integer', minimum: 0, maximum: U32_MAX } as const;
+const oneTimeId = { type: 'integer', minimum: 1, maximum: U32_MAX } as const;
 const version = { type: 'integer', minimum: 0 } as const;
 const username = { type: 'string', maxLength: 255 } as const;
 
@@ -43,7 +45,7 @@ const oneTimePreKeys = {
     type: 'object',
     additionalProperties: false,
     required: ['id', 'publicKey'],
-    properties: { id, publicKey: key },
+    properties: { id: oneTimeId, publicKey: key },
   },
 } as const;
 

@@ -75,7 +75,7 @@ describe('schemas.login', () => {
 describe('schemas.putKeys', () => {
   const validate = ajv.compile(schemas.putKeys);
   const prekeys = (n: number) =>
-    Array.from({ length: n }, (_, id) => ({ id, publicKey: key }));
+    Array.from({ length: n }, (_, i) => ({ id: i + 1, publicKey: key }));
 
   it('accepts an empty object', () => {
     expect(validate({})).toBe(true);
@@ -89,6 +89,36 @@ describe('schemas.putKeys', () => {
   it('accepts a signed prekey with an 86 character signature', () => {
     expect(validate({ signedPreKey: { id: 1, publicKey: key, signature: sig } })).toBe(true);
     expect(validate({ signedPreKey: { id: 1, publicKey: key, signature: b(85) } })).toBe(false);
+  });
+});
+
+describe('id bounds', () => {
+  const putKeys = ajv.compile(schemas.putKeys);
+  const putDeviceList = ajv.compile(schemas.putDeviceList);
+  const oneTime = (id: number) => ({ oneTimePreKeys: [{ id, publicKey: key }] });
+  const signed = (id: number) => ({ signedPreKey: { id, publicKey: key, signature: sig } });
+
+  it.each([1, 4294967295])('accepts one-time prekey id %d', (id) => {
+    expect(putKeys(oneTime(id))).toBe(true);
+  });
+
+  it.each([0, -1, 4294967296, 1e30])('rejects one-time prekey id %d', (id) => {
+    expect(putKeys(oneTime(id))).toBe(false);
+  });
+
+  it.each([0, 4294967295])('accepts signed prekey id %d', (id) => {
+    expect(putKeys(signed(id))).toBe(true);
+  });
+
+  it.each([-1, 4294967296, 1e30])('rejects signed prekey id %d', (id) => {
+    expect(putKeys(signed(id))).toBe(false);
+  });
+
+  it('bounds deviceIds items to u32', () => {
+    const list = (deviceIds: number[]) => ({ username: 'alice', version: 1, deviceIds, signature: sig });
+    expect(putDeviceList(list([0, 4294967295]))).toBe(true);
+    expect(putDeviceList(list([4294967296]))).toBe(false);
+    expect(putDeviceList(list([-1]))).toBe(false);
   });
 });
 
