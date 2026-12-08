@@ -17,6 +17,15 @@ export interface AppContext {
   failures: FailureGuard;
   signupLimiter: SlidingWindowCounter;
   saltLimiter: SlidingWindowCounter;
+  bundleAccountLimiter: SlidingWindowCounter;
+  bundleIpLimiter: SlidingWindowCounter;
+  /** Distinct (caller, target) bundle pairs seen this hour; always `max: 1`, used with `bundleTargets`. */
+  bundlePairs: SlidingWindowCounter;
+  bundleTargets: SlidingWindowCounter;
+  sendAccountLimiter: SlidingWindowCounter;
+  /** Distinct (caller, recipient) send pairs seen this hour; always `max: 1`, used with `sendRecipients`. */
+  sendPairs: SlidingWindowCounter;
+  sendRecipients: SlidingWindowCounter;
 }
 
 export interface AppDeps {
@@ -37,6 +46,8 @@ export function createContext(deps: AppDeps): AppContext {
   const now = deps.now ?? Date.now;
   const keys = deriveServerKeys(config.masterKey);
   const { limits } = config;
+  const counter = (max: number, windowMs: number): SlidingWindowCounter =>
+    new SlidingWindowCounter({ max, windowMs, maxKeys: MAX_KEYS, now });
   return {
     config,
     pool,
@@ -74,5 +85,12 @@ export function createContext(deps: AppDeps): AppContext {
       maxKeys: MAX_KEYS,
       now,
     }),
+    bundleAccountLimiter: counter(limits.bundlesPerAccountPerHour, HOUR_MS),
+    bundleIpLimiter: counter(limits.bundlesPerIpPerHour, HOUR_MS),
+    bundlePairs: counter(1, HOUR_MS),
+    bundleTargets: counter(limits.bundleTargetsPerAccountPerHour, HOUR_MS),
+    sendAccountLimiter: counter(limits.sendsPerAccountPerMinute, MINUTE_MS),
+    sendPairs: counter(1, HOUR_MS),
+    sendRecipients: counter(limits.sendRecipientsPerAccountPerHour, HOUR_MS),
   };
 }

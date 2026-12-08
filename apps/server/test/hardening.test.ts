@@ -40,6 +40,7 @@ const DOCUMENTED_4XX = new Set(
 const generous = () =>
   testConfig({
     limits: {
+      ...testConfig().limits,
       signupPerHour: 1_000_000,
       failuresPerUsernamePerHour: 1_000_000,
       failuresPerIpPerHour: 1_000_000,

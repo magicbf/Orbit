@@ -169,6 +169,30 @@ export class SlidingWindowCounter {
   }
 }
 
+/**
+ * Limits how many distinct pairs (for example caller and target username) one account may
+ * touch per window, while letting a pair that is already known through at no cost.
+ *
+ * `pairs` must be built with `max: 1` and the same window as `perAccount`, so a pair counts as
+ * known for exactly as long as the `perAccount` slot it took. A known pair records nothing, so
+ * presenting it again neither extends its window nor spends another slot. Returns 0 when
+ * admitted, else the whole seconds (at least 1) until `perAccount` has room; a refused pair is
+ * not recorded. Check-then-add runs in one synchronous step, so callers must not await between
+ * this call and acting on the result.
+ */
+export function admitDistinct(
+  pairs: SlidingWindowCounter,
+  perAccount: SlidingWindowCounter,
+  accountKey: string,
+  pairKey: string,
+): number {
+  if (pairs.isLimited(pairKey)) return 0;
+  if (perAccount.isLimited(accountKey)) return Math.max(1, perAccount.retryAfterSeconds(accountKey));
+  pairs.add(pairKey);
+  perAccount.add(accountKey);
+  return 0;
+}
+
 export interface FailureGuardConfig {
   perUsername: number;
   perIp: number;

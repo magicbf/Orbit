@@ -26,7 +26,15 @@ export interface Config {
     failuresPerUsernamePerHour: number;
     failuresPerIpPerHour: number;
     saltPerIpPerMinute: number;
+    bundlesPerAccountPerHour: number;
+    bundleTargetsPerAccountPerHour: number;
+    bundlesPerIpPerHour: number;
+    sendsPerAccountPerMinute: number;
+    sendRecipientsPerAccountPerHour: number;
   };
+  /** Most envelopes queued for one device; a send that would exceed it is `queue_full`. */
+  queueMaxPerDevice: number;
+  ws: { ackWindow: number; authTimeoutMs: number; pingIntervalMs: number };
   hash: { opsLimit: number; memLimitBytes: number; workers: number; queueMax: number };
 }
 
@@ -119,6 +127,23 @@ export function loadConfig(env: Env): Config {
       failuresPerUsernamePerHour: intVar(env, 'ORBIT_LIMIT_FAILURES_PER_USERNAME_PER_HOUR', 10, 1, INT_MAX),
       failuresPerIpPerHour: intVar(env, 'ORBIT_LIMIT_FAILURES_PER_IP_PER_HOUR', 30, 1, INT_MAX),
       saltPerIpPerMinute: intVar(env, 'ORBIT_LIMIT_SALT_PER_IP_PER_MINUTE', 60, 1, INT_MAX),
+      bundlesPerAccountPerHour: intVar(env, 'ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR', 60, 1, INT_MAX),
+      bundleTargetsPerAccountPerHour: intVar(env, 'ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR', 30, 1, INT_MAX),
+      bundlesPerIpPerHour: intVar(env, 'ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR', 300, 1, INT_MAX),
+      sendsPerAccountPerMinute: intVar(env, 'ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE', 120, 1, INT_MAX),
+      sendRecipientsPerAccountPerHour: intVar(
+        env,
+        'ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR',
+        50,
+        1,
+        INT_MAX,
+      ),
+    },
+    queueMaxPerDevice: intVar(env, 'ORBIT_QUEUE_MAX_PER_DEVICE', 5000, 1, INT_MAX),
+    ws: {
+      ackWindow: intVar(env, 'ORBIT_WS_ACK_WINDOW', 100, 1, 1000),
+      authTimeoutMs: intVar(env, 'ORBIT_WS_AUTH_TIMEOUT_MS', 5000, 1, INT_MAX),
+      pingIntervalMs: intVar(env, 'ORBIT_WS_PING_INTERVAL_MS', 30000, 1, INT_MAX),
     },
     hash: {
       opsLimit: intVar(env, 'ORBIT_HASH_OPS', 2, 1, 1000),

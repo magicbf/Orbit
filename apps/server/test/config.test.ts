@@ -22,7 +22,14 @@ describe('loadConfig', () => {
       failuresPerUsernamePerHour: 10,
       failuresPerIpPerHour: 30,
       saltPerIpPerMinute: 60,
+      bundlesPerAccountPerHour: 60,
+      bundleTargetsPerAccountPerHour: 30,
+      bundlesPerIpPerHour: 300,
+      sendsPerAccountPerMinute: 120,
+      sendRecipientsPerAccountPerHour: 50,
     });
+    expect(c.queueMaxPerDevice).toBe(5000);
+    expect(c.ws).toEqual({ ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: 30000 });
     expect(c.hash).toEqual({
       opsLimit: 2,
       memLimitBytes: 19922944,
@@ -45,6 +52,50 @@ describe('loadConfig', () => {
     expect(c.powDifficultyBits).toBe(8);
     expect(c.hash.workers).toBe(2);
     expect(c.limits.signupPerHour).toBe(1);
+  });
+
+  it('reads the relay overrides', () => {
+    const c = loadConfig({
+      ...base,
+      ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR: '11',
+      ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR: '12',
+      ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR: '13',
+      ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE: '14',
+      ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR: '15',
+      ORBIT_QUEUE_MAX_PER_DEVICE: '16',
+      ORBIT_WS_ACK_WINDOW: '1000',
+      ORBIT_WS_AUTH_TIMEOUT_MS: '18',
+      ORBIT_WS_PING_INTERVAL_MS: '19',
+    });
+    expect(c.limits.bundlesPerAccountPerHour).toBe(11);
+    expect(c.limits.bundleTargetsPerAccountPerHour).toBe(12);
+    expect(c.limits.bundlesPerIpPerHour).toBe(13);
+    expect(c.limits.sendsPerAccountPerMinute).toBe(14);
+    expect(c.limits.sendRecipientsPerAccountPerHour).toBe(15);
+    expect(c.queueMaxPerDevice).toBe(16);
+    expect(c.ws).toEqual({ ackWindow: 1000, authTimeoutMs: 18, pingIntervalMs: 19 });
+  });
+
+  describe.each([
+    'ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR',
+    'ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR',
+    'ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR',
+    'ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE',
+    'ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR',
+    'ORBIT_QUEUE_MAX_PER_DEVICE',
+    'ORBIT_WS_ACK_WINDOW',
+    'ORBIT_WS_AUTH_TIMEOUT_MS',
+    'ORBIT_WS_PING_INTERVAL_MS',
+  ])('%s', (name) => {
+    it.each(['0', '-1', '1.5', 'abc'])('rejects %j with a ConfigError naming the variable', (raw) => {
+      expect(() => loadConfig({ ...base, [name]: raw })).toThrow(ConfigError);
+      expect(() => loadConfig({ ...base, [name]: raw })).toThrow(name);
+    });
+  });
+
+  it('rejects an ORBIT_WS_ACK_WINDOW above 1000', () => {
+    expect(() => loadConfig({ ...base, ORBIT_WS_ACK_WINDOW: '1001' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...base, ORBIT_WS_ACK_WINDOW: '1001' })).toThrow(/ORBIT_WS_ACK_WINDOW/);
   });
 
   it.each([

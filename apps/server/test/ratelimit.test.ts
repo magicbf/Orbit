@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { FailureGuard, SlidingWindowCounter, ipPrefix, type AttemptTicket } from '../src/ratelimit';
+import { FailureGuard, SlidingWindowCounter, admitDistinct, ipPrefix, type AttemptTicket } from '../src/ratelimit';
+import { FakeClock } from './helpers/clock';
 
 function fakeClock(start = 1_000_000) {
   let t = start;
@@ -383,5 +384,78 @@ describe('FailureGuard', () => {
     for (let i = 0; i < 2000; i++) fail(g, `fake${i}`, `10.${i % 250}.${Math.floor(i / 250)}`);
     expect(wait(g, 'alice', '192.0.2')).toBeGreaterThan(0);
     for (const t of held) t.release();
+  });
+});
+
+describe('admitDistinct', () => {
+  const HOUR = 3_600_000;
+
+  function setup(max = 2) {
+    const clock = new FakeClock();
+    const now = () => clock.now();
+    const pairs = new SlidingWindowCounter({ max: 1, windowMs: HOUR, maxKeys: 100, now });
+    const perAccount = new SlidingWindowCounter({ max, windowMs: HOUR, maxKeys: 100, now });
+    return { clock, pairs, perAccount };
+  }
+
+  it('admits new pairs up to the account limit, then refuses a further new pair without recording it', () => {
+    const { pairs, perAccount } = setup();
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:x')).toBe(0);
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:y')).toBe(0);
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:z')).toBeGreaterThanOrEqual(1);
+    expect(pairs.count('a:z')).toBe(0);
+    expect(perAccount.count('a')).toBe(2);
+  });
+
+  it('reports the wait until the account has room again', () => {
+    const { clock, pairs, perAccount } = setup();
+    admitDistinct(pairs, perAccount, 'a', 'a:x');
+    clock.advance(1000);
+    admitDistinct(pairs, perAccount, 'a', 'a:y');
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:z')).toBe(HOUR / 1000 - 1);
+  });
+
+  it('admits a known pair even while the account is limited, without recording anything', () => {
+    const { pairs, perAccount } = setup();
+    admitDistinct(pairs, perAccount, 'a', 'a:x');
+    admitDistinct(pairs, perAccount, 'a', 'a:y');
+    expect(perAccount.isLimited('a')).toBe(true);
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:x')).toBe(0);
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:y')).toBe(0);
+    expect(perAccount.count('a')).toBe(2);
+  });
+
+  it('does not extend or shorten any window when a pair is presented again', () => {
+    const { clock, pairs, perAccount } = setup();
+    admitDistinct(pairs, perAccount, 'a', 'a:x');
+    clock.advance(HOUR / 2);
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:x')).toBe(0);
+    // One hour after the first admission the pair is new again and takes a fresh account slot.
+    clock.advance(HOUR / 2);
+    expect(pairs.count('a:x')).toBe(0);
+    expect(perAccount.count('a')).toBe(0);
+    admitDistinct(pairs, perAccount, 'a', 'a:y');
+    admitDistinct(pairs, perAccount, 'a', 'a:z');
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:x')).toBeGreaterThanOrEqual(1);
+  });
+
+  it('frees an account slot when the earliest admission leaves the window', () => {
+    const { clock, pairs, perAccount } = setup();
+    admitDistinct(pairs, perAccount, 'a', 'a:x');
+    clock.advance(1000);
+    admitDistinct(pairs, perAccount, 'a', 'a:y');
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:z')).toBeGreaterThanOrEqual(1);
+    clock.advance(HOUR - 1000);
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:z')).toBe(0);
+  });
+
+  it('does not share the account limit between accounts', () => {
+    const { pairs, perAccount } = setup();
+    admitDistinct(pairs, perAccount, 'a', 'a:x');
+    admitDistinct(pairs, perAccount, 'a', 'a:y');
+    expect(admitDistinct(pairs, perAccount, 'a', 'a:z')).toBeGreaterThanOrEqual(1);
+    expect(admitDistinct(pairs, perAccount, 'b', 'b:x')).toBe(0);
+    expect(admitDistinct(pairs, perAccount, 'b', 'b:y')).toBe(0);
+    expect(admitDistinct(pairs, perAccount, 'b', 'b:z')).toBeGreaterThanOrEqual(1);
   });
 });
