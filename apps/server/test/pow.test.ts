@@ -130,7 +130,10 @@ describe('PowService.redeem', () => {
     const { pow } = setup();
     for (let i = 0; i < 20; i++) {
       const { challenge } = pow.issue();
-      pow.redeem(challenge, 0xffff_ffff);
+      // A nonce that does not solve this challenge; a fixed one would solve it by chance, 1 in 2^BITS.
+      let wrong = 0;
+      while (verifyPow(fromBase64Url(challenge), BITS, wrong)) wrong += 1;
+      pow.redeem(challenge, wrong);
       pow.redeem(challenge.slice(1), 0);
     }
     expect(pow.spentSize()).toBe(0);
