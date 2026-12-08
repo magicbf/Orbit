@@ -349,6 +349,35 @@ whenever contacts, groups or settings change. The server cannot read it.
     Integrity, and reproducible builds with published hashes
   - the web app is documented as the lower-assurance client, because the
     server delivers its code on every visit
+- **Responsive web: the web app is the first release on every device**
+  (owner's decision). Native iOS and Android apps come later, so the website
+  must be fully usable on phones, tablets and desktops. Mockups are in
+  `docs/design/web-responsive.png` and `docs/design/web-desktop.png`.
+  - **Phone (under 700 px):**
+    - one screen at a time
+    - the chat list has a bottom tab bar (Chats, Requests, Contacts, Settings)
+    - a conversation opens full screen with a back arrow
+    - contact details open as a full-screen sheet
+    - the composer stays above the on-screen keyboard
+  - **Tablet (700–1200 px):** rail, chat list and conversation side by side;
+    contact details slide in from the right.
+  - **Desktop (over 1200 px):** rail, chat list, conversation, and contact
+    details all visible.
+  - **On every size:**
+    - touch targets of at least 44 px
+    - respects safe areas (notches, home indicator)
+    - works in portrait and landscape
+    - no horizontal scrolling down to 320 px wide
+    - supports system text size and reduced motion
+  - **Installable as a Progressive Web App:** a manifest and icons, so users
+    can add Orbit to their home screen and it opens full screen like an app.
+    The service worker caches only the app's own static files, never messages.
+  - **Supported browsers:** the current and previous major versions of Safari
+    (iOS and macOS), Chrome (Android and desktop), Firefox and Edge.
+  - **Notifications on the web use Web Push,** with the same content-free
+    "New message" signal. On iPhone and iPad, Apple only allows web push for a
+    site added to the home screen (iOS 16.4 or later). The app explains this
+    and offers to install itself.
 - **Look:** see 5.12, Visual direction.
 
 ### 5.9 Deployment
@@ -453,7 +482,10 @@ wordmark. The wordmark may get custom letter-spacing or a subtle ring detail.
 - **`client-core`:** two or three simulated clients talking through a real
   server, covering 1:1 chats, groups, membership changes, linking, recovery,
   disappearing messages and safety-number changes.
-- **Web:** end-to-end Playwright tests with two browsers chatting.
+- **Web:** end-to-end Playwright tests with two browsers chatting. They run
+  at three viewport sizes, a phone (390×844 with touch, using Playwright's
+  iPhone and Pixel device profiles), a tablet (1180×820) and a desktop
+  (1440×900), in Chromium and WebKit.
 - **Mobile:** the app builds for Android here, with a smoke test on an emulator
   if one is available. iOS is built on the owner's Mac.
 
@@ -469,6 +501,11 @@ wordmark. The wordmark may get custom letter-spacing or a subtle ring detail.
 - No voice or video calls.
 - Notifications are generic ("New message") in the first release. Previews
   come later as a setting.
+- **Web first.** The first release is a responsive web app that works on
+  phones, tablets and desktops, installable as a PWA. The native iOS and
+  Android apps (§5.8 mobile) and their APNs and FCM push come after it.
+- Web design: the mockups for sign-in, chats, account creation, and the
+  phone and tablet layouts were approved by the owner.
 - Approach A: one TypeScript codebase.
 - Visual direction: light theme, galaxy purple, elegant and simple. The logo is
   a detailed gradient mark with an envelope orbiting a planet or galaxy core on

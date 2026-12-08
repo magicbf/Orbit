@@ -17,7 +17,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-08-orbit-design.md`. This plan implements §5.1 (layout), §5.2 (cryptography), and the crypto parts of §5.3–5.7.
 
-**Plan series:** 01 crypto core (this plan) → 02 server → 03 client-core → 04 web app and brand → 05 mobile app → 06 push and deployment. Each plan produces working, tested software on its own.
+**Plan series (web first):** 01 crypto core (this plan) → 02 server → 03 client-core → 04 responsive web app (PWA, brand, Web Push, deployment). Later: 05 native iOS and Android apps → 06 APNs and FCM push. Each plan produces working, tested software on its own.
 
 ## Global Constraints
 
