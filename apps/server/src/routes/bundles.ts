@@ -1,0 +1,110 @@
+import type { FastifyInstance } from 'fastify';
+import { normalizeUsername, type BundleDeviceWire, type BundleResponse } from '@orbit/protocol';
+import { requireDevice } from '../app';
+import { withTx } from '../db';
+import { ApiError } from '../errors';
+import { admitDistinct, ipPrefix } from '../ratelimit';
+import { b64out } from '../wire';
+import { nameKey } from './auth';
+
+/**
+ * Takes the oldest one-time prekey of a device that no other transaction holds, in one
+ * statement. `FOR UPDATE SKIP LOCKED` makes concurrent fetches pass over a row that another
+ * fetch is deleting instead of waiting for it or reading it too, so each key goes to exactly one
+ * bundle; a device with nothing left yields no row.
+ */
+const TAKE_ONE_TIME_PREKEY = `
+  DELETE FROM one_time_prekeys
+   WHERE ctid = (SELECT ctid FROM one_time_prekeys
+                  WHERE account_id = $1 AND device_id = $2
+                  ORDER BY id
+                  LIMIT 1
+                  FOR UPDATE SKIP LOCKED)
+  RETURNING id, public_key`;
+
+export async function registerBundleRoutes(app: FastifyInstance): Promise<void> {
+  const { ctx } = app;
+
+  app.get<{ Params: { username: string } }>(
+    '/v1/bundles/:username',
+    { onRequest: requireDevice },
+    async (req): Promise<BundleResponse> => {
+      const caller = req.device;
+      const raw = req.params.username;
+
+      // The limiters come first and see every request, whatever the name: an invalid, unknown,
+      // pending or retired name costs the caller exactly what a real one does. A request that is
+      // turned away records nothing more, and an already seen name is not a new target.
+      const ipKey = ipPrefix(req.ip);
+      if (ctx.bundleAccountLimiter.isLimited(caller.accountId)) {
+        throw new ApiError('rate_limited', ctx.bundleAccountLimiter.retryAfterSeconds(caller.accountId));
+      }
+      if (ctx.bundleIpLimiter.isLimited(ipKey)) {
+        throw new ApiError('rate_limited', ctx.bundleIpLimiter.retryAfterSeconds(ipKey));
+      }
+      const wait = admitDistinct(
+        ctx.bundlePairs,
+        ctx.bundleTargets,
+        caller.accountId,
+        `${caller.accountId}:${nameKey(raw)}`,
+      );
+      if (wait > 0) throw new ApiError('rate_limited', wait);
+      ctx.bundleAccountLimiter.add(caller.accountId);
+      ctx.bundleIpLimiter.add(ipKey);
+
+      // An invalid name is never sent to the database (it cannot match, and a NUL character
+      // would be an error there); it gets the same 404 as a name nobody holds.
+      const username = normalizeUsername(raw);
+      if (username === null) throw new ApiError('not_found');
+
+      // Read-only on account and device rows apart from taking prekeys, so no account lock.
+      return withTx(ctx.pool, async (tx) => {
+        const acct = await tx.query(
+          `SELECT id, identity_key, device_list_version, device_list_ids, device_list_signature
+             FROM accounts WHERE username = $1 AND state = 'active'`,
+          [username],
+        );
+        const account = acct.rows[0];
+        if (account === undefined || account.device_list_signature === null) throw new ApiError('not_found');
+
+        // Only devices on the signed list, with a signed prekey, and not the caller's own.
+        const own = account.id === caller.accountId ? caller.deviceId : null;
+        const devices = await tx.query(
+          `SELECT id, signed_prekey_id, signed_prekey, signed_prekey_signature
+             FROM devices
+            WHERE account_id = $1 AND id = ANY($2::int[]) AND signed_prekey IS NOT NULL
+              AND id IS DISTINCT FROM $3::int
+            ORDER BY id`,
+          [account.id, account.device_list_ids, own],
+        );
+
+        const out: BundleDeviceWire[] = [];
+        for (const d of devices.rows) {
+          const taken = await tx.query(TAKE_ONE_TIME_PREKEY, [account.id, d.id]);
+          const otp = taken.rows[0];
+          const wire: BundleDeviceWire = {
+            deviceId: d.id,
+            signedPreKey: {
+              id: d.signed_prekey_id,
+              publicKey: b64out(new Uint8Array(d.signed_prekey)),
+              signature: b64out(new Uint8Array(d.signed_prekey_signature)),
+            },
+          };
+          if (otp !== undefined) wire.oneTimePreKey = { id: otp.id, publicKey: b64out(new Uint8Array(otp.public_key)) };
+          out.push(wire);
+        }
+
+        return {
+          identityKey: b64out(new Uint8Array(account.identity_key)),
+          deviceList: {
+            username,
+            version: account.device_list_version,
+            deviceIds: account.device_list_ids,
+            signature: b64out(new Uint8Array(account.device_list_signature)),
+          },
+          devices: out,
+        };
+      });
+    },
+  );
+}

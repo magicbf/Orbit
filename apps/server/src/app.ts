@@ -16,6 +16,7 @@ import { sweepExpiredEnvelopes } from './queue';
 import { registerAccountRoutes } from './routes/account';
 import { registerAuthRoutes } from './routes/auth';
 import { registerBackupRoutes } from './routes/backup';
+import { registerBundleRoutes } from './routes/bundles';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerKeyRoutes } from './routes/keys';
 import { registerRecoveryRoutes } from './routes/recovery';
@@ -41,6 +42,7 @@ declare module 'fastify' {
 }
 
 const BODY_LIMIT = 65536;
+const MAX_PARAM_LENGTH = 16384;
 const SWEEP_INTERVAL_MS = 60_000;
 /** A session token is 32 bytes: 43 unpadded base64url characters. */
 const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
@@ -105,6 +107,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     trustProxy: trustHops(deps.config.trustProxy),
     bodyLimit: BODY_LIMIT,
+    // Path parameters up to the longest request line Node accepts (16 KiB of headers) reach their
+    // handlers: a long username is a 404 like any other name nobody holds, not a routing error.
+    routerOptions: { maxParamLength: MAX_PARAM_LENGTH },
     // Request ids are generated here, never taken from a client header.
     requestIdHeader: false,
     // The built-in request/response lines carry the URL (with query string) and the
@@ -197,6 +202,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await registerAuthRoutes(app);
   await registerDeviceRoutes(app);
   await registerKeyRoutes(app);
+  await registerBundleRoutes(app);
   await registerBackupRoutes(app);
   await registerAccountRoutes(app);
   await registerRecoveryRoutes(app);
