@@ -11,7 +11,6 @@ import { backupWire, login, makeFixture, signUp, type Fixture } from './helpers/
 import { http } from './helpers/http';
 import { createTestDatabase, type TestDatabase } from './helpers/testdb';
 
-const quiet = (): Writable => new Writable({ write: (_c, _e, cb) => cb() });
 const STEP_MS = 30_000;
 const b = toBase64Url;
 
@@ -19,12 +18,14 @@ describe('password change and recovery-code regeneration', () => {
   let db: TestDatabase;
   let alice: Fixture;
   const apps: FastifyInstance[] = [];
+  let logs: string[] = [];
 
   beforeAll(async () => {
     db = await createTestDatabase();
     alice = { ...(await makeFixture()), username: 'Alice_14' };
   });
   beforeEach(async () => {
+    logs = [];
     await db.pool.query('DELETE FROM accounts');
   });
   afterEach(async () => {
@@ -41,7 +42,12 @@ describe('password change and recovery-code regeneration', () => {
       pool: db.pool,
       hasher: createInlineHasher(),
       now: () => clock.now(),
-      logStream: quiet(),
+      logStream: new Writable({
+        write: (chunk, _e, cb) => {
+          logs.push(String(chunk));
+          cb();
+        },
+      }),
     });
     apps.push(app);
     return { app, clock };
@@ -375,6 +381,46 @@ describe('password change and recovery-code regeneration', () => {
       );
       expect(huge.status).toBe(413);
       expect(huge.body).toEqual({ error: 'too_large' });
+    });
+  });
+
+  describe('logging', () => {
+    it('never logs bodies, keys, salts, backups or the token for password and recovery requests', async () => {
+      const { app, clock } = await make();
+      const { token } = await signUp(app, clock, alice);
+      const c = http(app);
+      const np = newPassword();
+      const nr = deriveRecoveryKeys(generateRecoveryCode());
+      const wrongKey = randomBytes(32);
+      const newBackup = backupWire({ ...alice, backupKey: nr.backupKey });
+      const secrets = [
+        token,
+        b(alice.authKey),
+        b(wrongKey),
+        b(np.salt),
+        b(np.authKey),
+        b(nr.recoveryAuthKey),
+        newBackup,
+      ];
+      const password = (currentAuthKey: Uint8Array) => ({
+        currentAuthKey: b(currentAuthKey),
+        newSalt: b(np.salt),
+        newAuthKey: b(np.authKey),
+      });
+      const recovery = (currentAuthKey: Uint8Array, baseVersion: number) => ({
+        currentAuthKey: b(currentAuthKey),
+        newRecoveryAuthKey: b(nr.recoveryAuthKey),
+        backup: newBackup,
+        baseVersion,
+      });
+      expect((await c.put('/v1/password', password(wrongKey), token)).status).toBe(401);
+      expect((await c.put('/v1/recovery', recovery(wrongKey, 1), token)).status).toBe(401);
+      expect((await c.put('/v1/recovery', recovery(alice.authKey, 1), token)).status).toBe(200);
+      expect((await c.put('/v1/recovery', recovery(alice.authKey, 1), token)).status).toBe(409);
+      expect((await c.put('/v1/password', password(alice.authKey), token)).status).toBe(204);
+      const text = logs.join('');
+      expect(text).toContain('/v1/password');
+      for (const secret of secrets) expect(text).not.toContain(secret);
     });
   });
 });

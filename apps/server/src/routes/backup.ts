@@ -1,26 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import { LIMITS, schemas, type BackupResponse, type PutBackupRequest, type VersionResponse } from '@orbit/protocol';
-import type { Bytes } from '@orbit/crypto';
+import { schemas, type BackupResponse, type PutBackupRequest, type VersionResponse } from '@orbit/protocol';
+import { decodeBackup } from '../accounts';
 import { requireDevice } from '../app';
 import { ApiError } from '../errors';
-import { b64in, b64out } from '../wire';
+import { b64out } from '../wire';
 
 /** 6 MiB: a 4 MiB box is 5 592 406 base64url characters, plus the JSON around it. */
 export const BACKUP_BODY_LIMIT = 6_291_456;
-const BACKUP_VERSION_BYTE = 0x01;
-
-/** The box starts `0x01` and is 41 bytes to 4 MiB long; anything else is `invalid_request`. */
-export function decodeBackup(wire: string): Bytes {
-  const box = b64in(wire);
-  if (
-    box[0] !== BACKUP_VERSION_BYTE ||
-    box.length < LIMITS.minBackupBytes ||
-    box.length > LIMITS.maxBackupBytes
-  ) {
-    throw new ApiError('invalid_request');
-  }
-  return box;
-}
 
 /**
  * Versions are bigint columns that stay below 2^53, so a larger one cannot be current. Rejecting

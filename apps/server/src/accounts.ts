@@ -22,6 +22,21 @@ export interface DecodedOneTimePreKey {
 
 declare const validatedBrand: unique symbol;
 
+const BACKUP_VERSION_BYTE = 0x01;
+
+/** The box starts `0x01` and is 41 bytes to 4 MiB long; anything else is `invalid_request`. */
+export function decodeBackup(wire: string): Bytes {
+  const box = b64in(wire);
+  if (
+    box[0] !== BACKUP_VERSION_BYTE ||
+    box.length < LIMITS.minBackupBytes ||
+    box.length > LIMITS.maxBackupBytes
+  ) {
+    throw new ApiError('invalid_request');
+  }
+  return box;
+}
+
 /** Prekeys that passed `validateDeviceKeys`; the only input `createDevice` accepts. */
 export interface ValidatedDeviceKeys {
   readonly [validatedBrand]: true;

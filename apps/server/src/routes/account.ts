@@ -7,12 +7,13 @@ import {
   type VersionResponse,
 } from '@orbit/protocol';
 import type { Bytes } from '@orbit/crypto';
+import { decodeBackup } from '../accounts';
 import { requireDevice } from '../app';
 import { ApiError } from '../errors';
 import { ipPrefix } from '../ratelimit';
 import { recoveryVerifier } from '../secrets';
 import { b64in } from '../wire';
-import { BACKUP_BODY_LIMIT, checkBaseVersion, decodeBackup } from './backup';
+import { BACKUP_BODY_LIMIT, checkBaseVersion } from './backup';
 
 export async function registerAccountRoutes(app: FastifyInstance): Promise<void> {
   const { ctx } = app;
@@ -104,6 +105,9 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
       checkBaseVersion(req.body.baseVersion);
 
       return withCurrentKey(req, currentAuthKey, async () => {
+        // No CAS on the password verifier: recovery touches only recovery_verifier/backup/backup_version and a
+        // password change only salt/password_verifier/kdf_*, so any interleaving equals the serial order
+        // "recovery, then password change".
         // One statement, so verifier and backup change together or not at all: when the backup
         // compare-and-set matches no row, the verifier is untouched.
         const cas = await ctx.pool.query(

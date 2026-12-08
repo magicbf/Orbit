@@ -13,6 +13,7 @@ import {
   checkSignature,
   consumeTotp,
   createDevice,
+  decodeBackup,
   isUsernameRetired,
   validateDeviceKeys,
   type ValidatedDeviceKeys,
@@ -26,10 +27,6 @@ import { b64in } from '../wire';
 
 /** Postgres SQLSTATE for a unique-constraint violation. */
 const UNIQUE_VIOLATION = '23505';
-
-const BACKUP_VERSION_BYTE = 0x01;
-const BACKUP_MIN_BYTES = 41;
-const BACKUP_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * Everything about a confirm request that can be checked without side effects: shapes,
@@ -48,14 +45,7 @@ function validateConfirm(
   const spk = deviceKeys.signedPreKey as NonNullable<ValidatedDeviceKeys['signedPreKey']>;
   const list = body.signedDeviceList;
   const listSignature = b64in(list.signature, 64);
-  const backup = b64in(body.backup);
-  if (
-    backup[0] !== BACKUP_VERSION_BYTE ||
-    backup.length < BACKUP_MIN_BYTES ||
-    backup.length > BACKUP_MAX_BYTES
-  ) {
-    throw new ApiError('invalid_request');
-  }
+  const backup = decodeBackup(body.backup);
 
   // The first list is version 1 and names exactly device 1, for this account's own name.
   if (list.username !== username || list.version !== 1 || list.deviceIds.length !== 1 || list.deviceIds[0] !== 1) {
