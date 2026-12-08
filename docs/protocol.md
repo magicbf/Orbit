@@ -1,0 +1,492 @@
+# Orbit protocol reference (`@orbit/crypto`, plan 01)
+
+This is the reference for auditors and for the implementers of plans 02–05. It describes the code in
+`packages/crypto/src` as it is. Where this document and the code disagree, the code wins and this document has a
+bug.
+
+Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations
+
+## 1. Conventions
+
+| Item | Rule |
+|---|---|
+| Version byte | Every binary structure starts with `0x01`. A first byte other than `0x01` throws `bad_version`. The order of the version, length and other checks differs between formats; §4 gives it for each. |
+| Integers | Big-endian: `u8`, `u16be`, `u32be`, `u64be`. `u64be` carries only 0 … 2^53−1. Reading a larger value throws `bad_length`. |
+| `‖` | Byte concatenation. Lengths are in bytes. |
+| Strings | UTF-8. Labels are ASCII and appear in the byte stream without a length prefix or terminator. |
+| Usernames | 1–255 UTF-8 bytes, well formed. A string with lone surrogates is rejected (`bad_length`) instead of being encoded as U+FFFD. |
+| AEAD | XChaCha20-Poly1305-IETF. `box = nonce(24, random) ‖ ciphertext ‖ tag(16)`, so a box is at least 40 bytes. Any failure throws `decrypt_failed`. |
+| HKDF | RFC 5869 over HMAC-SHA-256. An empty salt means 32 zero bytes. Written `HKDF(ikm, salt, info, L)`. |
+| Signatures | Ed25519, detached, 64 bytes. The signing private key is libsodium's 64-byte secret key (`seed ‖ public`). |
+| DH | X25519. An all-zero shared secret or a point libsodium rejects throws `weak_key`. |
+| Randomness | Only `randombytes_buf`. |
+| State | Inputs are never mutated. State-advancing calls return `{ state, … }` or `{ session, … }`. They work on a copy, so the caller's state is unchanged when they throw. |
+| Encodings | base64url without padding (`toBase64Url`) and lowercase hex. |
+
+## 2. Domain-separation labels
+
+All of these are used exactly as written.
+
+| Use | String | Where |
+|---|---|---|
+| X3DH HKDF info | `Orbit_X3DH_v1` | x3dh.ts |
+| Root ratchet HKDF info | `Orbit_Ratchet_v1` | ratchet.ts |
+| Message-key HKDF info | `Orbit_MessageKeys_v1` | ratchet.ts |
+| Sender-key message-key HKDF info | `Orbit_SenderKey_v1` | senderkeys.ts |
+| Seal HKDF info | `Orbit_Seal_v1:` + context | sealed.ts |
+| Sealed-sender seal context | `sealed_sender`, so the info is `Orbit_Seal_v1:sealed_sender` | sealed.ts |
+| Recovery auth key HKDF info | `Orbit_RecoveryAuth_v1` | secrets.ts |
+| Backup key HKDF info | `Orbit_BackupKey_v1` | secrets.ts |
+| Delivery token HKDF info | `Orbit_DeliveryToken_v1` | secrets.ts |
+| Backup AEAD associated data | `Orbit_Backup_v1` | secrets.ts |
+| Profile AEAD associated data | `Orbit_Profile_v1` | secrets.ts |
+| Attachment AEAD associated data | `Orbit_Attachment_v1` | attachment.ts |
+| Signed-prekey signature prefix | `Orbit_SignedPreKey_v1` | identity.ts |
+| Device-list signature prefix | `Orbit_DeviceList_v1` | devicelist.ts |
+
+Other fixed domain-separation bytes:
+
+| Use | Bytes |
+|---|---|
+| X3DH IKM prefix | `0xFF` × 32 |
+| Chain KDF message-key input | `0x01` |
+| Chain KDF next-chain-key input | `0x02` |
+| Safety fingerprint version prefix | `0x00 0x00` |
+
+## 3. Constants
+
+| Name | Value | Exported | Meaning |
+|---|---|---|---|
+| `MAX_SKIP` | 1000 | yes | Most message keys one message may skip in a ratchet or sender-key chain |
+| `MAX_STORED_SKIPPED` | 2000 | yes | Most skipped keys kept per ratchet or sender-key state. The oldest is dropped first. |
+| previous remote ratchet keys | 32 | no | Remote ratchet keys remembered for duplicate detection (`RatchetState.previousRemoteDh`) |
+| `MessageType` | `{ Normal: 1, PreKey: 2, SenderKey: 3 }` | yes | Message type carried in the sealed-sender envelope |
+| `MAX_GROUP_MEMBERS` | 256 | yes | Spec limit. Not enforced here; client-core enforces it. |
+| `MAX_ATTACHMENT_BYTES` | 104 857 600 (100 MiB) | yes | Largest attachment plaintext |
+| `PASSWORD_KDF` | `{ opsLimit: 3, memLimitBytes: 67108864, saltBytes: 16 }` | yes | Argon2id13 with opslimit 3, 64 MiB, a 16-byte salt and a 32-byte output |
+| `RECOVERY_ALPHABET` | `0123456789ABCDEFGHJKMNPQRSTVWXYZ` | yes | Crockford base32 |
+| recovery code length | 24 characters (120 bits) | no | Shown as 6 groups of 4 joined by `-` |
+| device-list size | 1–64 ids | no | |
+| username length | 1–255 UTF-8 bytes | no | Sealed sender, safety numbers, device lists |
+| safety-number hash iterations | 5200 | no | |
+| attachment padding | min 541, ratio 1.05 | no | §4.12 |
+| `groupId` length | 16 | no | |
+| delivery token length | 16 | no | |
+| PoW difficulty | 0–256 bits | no | |
+
+## 4. Wire formats and constructions
+
+### 4.1 Identity keys (identity.ts)
+
+- The identity is an Ed25519 key pair made from a random 32-byte seed. The **identity key** on the wire is its
+  32-byte public key, written `IK`.
+- The DH identity key is the birational map of the Ed25519 key (`crypto_sign_ed25519_{pk,sk}_to_curve25519`).
+- A backup or restore uses the 64-byte libsodium secret key. `identityFromPrivateKey` rebuilds the key pair from the
+  seed (the first 32 bytes). If the embedded public key differs, it throws `weak_key`.
+
+### 4.2 Signed prekey signature
+
+```
+signed message = "Orbit_SignedPreKey_v1" (21) ‖ u32be(signedPreKeyId) ‖ SPK public (32)
+signature      = Ed25519(identity signing key, signed message)       (64)
+```
+
+This is a signature input, not a stored structure, so it has no version byte. `createdAt` is local metadata and
+isn't signed.
+
+`PreKeyBundle` is a JS object; plan 02 defines how it travels. Its fields are `identityKey` (32), `signedPreKeyId`
+(u32), `signedPreKey` (32), `signedPreKeySignature` (64), and optionally `oneTimePreKeyId` and `oneTimePreKey` (32),
+which come as a pair. One-time prekey ids are 1 … 2^32−1, because 0 means "none" on the wire.
+
+### 4.3 X3DH (x3dh.ts)
+
+Here A is the initiator and B the responder. `IK·dh` is the X25519 form of an identity key, and `EK_A` is A's
+ephemeral key, which is discarded after use.
+
+```
+DH1 = X25519(IK_A·dh, SPK_B)    DH2 = X25519(EK_A, IK_B·dh)
+DH3 = X25519(EK_A, SPK_B)       DH4 = X25519(EK_A, OPK_B)   (only with a one-time prekey)
+SK  = HKDF(ikm = 0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 [‖ DH4], salt = 0×32, info = "Orbit_X3DH_v1", L = 32)
+AD  = IK_A (32, Ed25519) ‖ IK_B (32, Ed25519)               (64)
+```
+
+The initiator verifies the bundle before it does any DH.
+
+### 4.4 Double Ratchet (ratchet.ts)
+
+```
+KDF_RK(rk, dhOut) = HKDF(ikm = dhOut, salt = rk, info = "Orbit_Ratchet_v1", L = 64) → rk' = [0,32), ck = [32,64)
+KDF_CK(ck)        = mk = HMAC-SHA256(ck, 0x01), ck' = HMAC-SHA256(ck, 0x02)
+AEAD key          = HKDF(ikm = mk, salt = empty, info = "Orbit_MessageKeys_v1", L = 32)
+```
+
+- **Initiator:** makes a fresh `dhSelf`, then `(rk, CKs) = KDF_RK(SK, X25519(dhSelf, SPK_B))`, and sets
+  `dhRemote = SPK_B`.
+- **Responder:** sets `rk = SK` and uses `dhSelf = SPK_B`. It has no chains until it receives a message, so sending
+  first throws `not_initialized`.
+
+**Ratchet message**, 41-byte header plus a box (at least 81 bytes):
+
+```
+0      1   version 0x01
+1     32   dh   sender's current ratchet public key
+33     4   pn   u32be, length of the sender's previous sending chain
+37     4   n    u32be, message number in the current chain
+41     …   AEAD box (nonce 24 ‖ ct ‖ tag 16), AD = session AD (64) ‖ header (41)
+```
+
+Decryption works in this order, on a copy of the state:
+1. Parse the message: `bad_version`, then `bad_length` if it's shorter than 41 bytes.
+2. Look for a stored skipped key matching `(dh, n)`. If one matches, decrypt with it and delete it.
+3. If `dh` is the current `dhRemote` and `n < nr`, throw `duplicate_message`.
+4. If `dh` is one of the last 32 previous remote keys, throw `duplicate_message`.
+5. Otherwise, skip the current receiving chain up to `pn`, then do a DH ratchet step. The step does X25519 with the
+   header's `dh`, so a hostile key throws `weak_key`.
+6. Skip up to `n`. Any skip of more than `MAX_SKIP` throws `too_many_skipped`. Skipped keys are stored, capped at
+   `MAX_STORED_SKIPPED` with the oldest dropped first.
+7. Derive the key and decrypt with the AEAD (`decrypt_failed`).
+
+On sending, once the message with `n = 2^32−1` has been sent, the next `ratchetEncrypt` throws `too_many_skipped`.
+
+### 4.5 Sessions and message types (session.ts)
+
+The message type isn't in the body. It travels in the sealed-sender envelope (§4.9).
+
+**Type 1, Normal:** the body is a ratchet message (§4.4).
+
+**Type 2, PreKey:** a 73-byte header, then a ratchet message.
+
+```
+0      1   version 0x01
+1     32   IK_A   initiator's Ed25519 identity key
+33    32   EK_A   initiator's X3DH ephemeral key (the session's "base key")
+65     4   signedPreKeyId     u32be
+69     4   oneTimePreKeyId    u32be, 0 = none
+73     …   ratchet message
+```
+
+- The initiator sends every message as type 2 until it receives any message on the session. `sessionDecrypt` then
+  clears `pending`. `pending` also stores `identityKey` (IK_A), because `sessionEncrypt` takes no identity
+  argument (ruling R3).
+- `createInitiatorSession` rejects a bundle `oneTimePreKeyId` that is 0 or not a u32 with `bad_length` (R4).
+- `decryptPreKeyMessage(ours, lookup, body, existing?)` has two paths.
+  - If `existing.baseKey == EK_A`, the inner message is decrypted with `existing`, so a replay throws
+    `duplicate_message`. On this path the body's `IK_A` and prekey ids aren't authenticated. `IK_A` must equal
+    `existing.remoteIdentityKey`, or the call throws `decrypt_failed` (R4). `usedOneTimePreKeyId` is always 0.
+  - Otherwise it looks up the signed prekey and, if the id isn't 0, the one-time prekey. A missing one throws
+    `unknown_prekey`. It then runs `x3dhRespond`, initialises the responder ratchet and decrypts. It returns a new
+    session and `usedOneTimePreKeyId` (the body's id).
+- The caller deletes the used one-time prekey only after a successful decrypt. The caller also decides whether a new
+  session replaces an existing one.
+
+**Serialized session.** `serializeSession` writes JSON with byte fields in base64url. The JSON holds private keys
+in the clear, so the client must encrypt it at rest.
+
+```
+{ version: 1, remoteIdentityKey, baseKey,
+  ratchet: { rootKey, sendChainKey|null, recvChainKey|null, dhSelf: { publicKey, privateKey }, dhRemote|null,
+             ns, nr, pn, skipped: [{ dh, n, mk }], ad, previousRemoteDh: [..] },
+  pending: null | { signedPreKeyId, oneTimePreKeyId, ephemeralPublic, identityKey } }
+```
+
+`deserializeSession` enforces these bounds:
+- `version` must be 1, otherwise `bad_version`.
+- Every key is 32 bytes.
+- `ns`, `nr` and `pn` are at most 2^32. Skipped `n` and the prekey ids are at most 2^32−1.
+- `skipped` holds at most 2000 entries.
+
+Anything else that is malformed throws `bad_length`. `previousRemoteDh` length and `ad` length aren't bounded (§7).
+
+### 4.6 Sender-key distribution (senderkeys.ts), 73 bytes
+
+```
+0      1   version 0x01
+1      4   keyId       u32be (random)
+5      4   iteration   u32be, next iteration the sender will use
+9     32   chainKey    chain key for that iteration
+41    32   signingPublic   Ed25519
+```
+
+Send it only over pairwise sessions. A receiver can decrypt messages from `iteration` onward. `createSenderKey`
+picks a random `keyId`, a random chain key, a fresh Ed25519 key pair and `iteration = 0`. An imported state has
+`signingPrivate = null` and can only receive.
+
+### 4.7 Sender-key message (type 3)
+
+The message is at least 113 bytes: a 9-byte header, a box of at least 40 bytes, and a 64-byte signature.
+
+```
+0      1   version 0x01
+1      4   keyId       u32be
+5      4   iteration   u32be
+9      …   AEAD box, key = HKDF(mk, empty, "Orbit_SenderKey_v1", 32) with (mk, ck') = KDF_CK(ck);
+           AD = groupId (16) ‖ header (9)
+end-64 64  Ed25519 signature over bytes [0, end-64)
+```
+
+Decryption checks in this order:
+1. `groupId` isn't 16 bytes → `bad_length`.
+2. The message is under 113 bytes → `bad_length`.
+3. The version byte → `bad_version`.
+4. `keyId` doesn't match the state's → `wrong_sender_key`.
+5. The signature → `bad_signature`.
+6. `iteration` is below the state's: use the stored skipped key, or throw `duplicate_message`.
+7. The gap is over `MAX_SKIP` → `too_many_skipped`. Skipped keys are capped at `MAX_STORED_SKIPPED`.
+8. The AEAD → `decrypt_failed`.
+
+Encryption checks these:
+- `groupId` must be 16 bytes (`bad_length`).
+- The state needs `signingPrivate` (`not_initialized`).
+- `iteration ≥ 2^32−1` throws `too_many_skipped`, so the last iteration value is never used.
+
+### 4.8 Seal (sealed.ts)
+
+```
+seal(R = recipient X25519 public key, pt, context):
+  E      = fresh X25519 key pair
+  key    = HKDF(ikm = X25519(E, R), salt = E.pub ‖ R, info = "Orbit_Seal_v1:" + context, L = 32)
+  output = 0x01 ‖ E.pub (32) ‖ AEAD box(key, pt, AD = E.pub ‖ R)       (at least 73 bytes)
+```
+
+`openSeal` checks in this order:
+1. The recipient keys aren't 32 bytes → `bad_length`.
+2. The input is under 73 bytes → `decrypt_failed`, so a truncated envelope reveals no structure.
+3. The version byte → `bad_version`.
+4. A weak `E.pub` → `decrypt_failed`.
+5. The AEAD → `decrypt_failed`.
+
+### 4.9 Sealed-sender envelope
+
+This is `seal(identityDhPublic(recipient IK), inner, "sealed_sender")` with:
+
+```
+0      1   version 0x01
+1      1   L = username length, 1..255
+2      L   sender username, UTF-8
+2+L    4   senderDeviceId  u32be
+6+L    1   type  1 | 2 | 3   (MessageType)
+7+L    …   body  (§4.4, §4.5 or §4.7)
+```
+
+- **`sealSender`** throws `bad_length` for a malformed username (wrong length, lone surrogates, or a leading
+  U+FEFF), a type outside 1–3, a `deviceId` that isn't a u32, or a recipient key that isn't 32 bytes.
+- **`openSealedSender`** returns `bad_version` for an inner version that isn't 1 or a type outside 1–3. It returns
+  `bad_length` for `L = 0`, malformed UTF-8, or a short read.
+- The claimed sender isn't authenticated (§7).
+
+### 4.10 Safety numbers and QR payload (safety.ts)
+
+```
+fp(user, IK):  h = SHA-512(0x00 0x00 ‖ IK (32) ‖ utf8(user));  repeat 5199×: h = SHA-512(h ‖ IK);  fp = h[0,32)
+digits(fp):    for c in 0..5: (fp[5c, 5c+5) as a 40-bit big-endian integer) mod 100000, as 5 zero-padded digits
+               → 30 digits
+safetyNumber = the two 30-digit strings sorted lexicographically, then concatenated (60 digits);
+               it is the same on both sides
+format       = 12 groups of 5 digits separated by single spaces
+QR payload   = 0x01 ‖ fp(local) ‖ fp(remote)                         (65 bytes, from the generating side's view)
+```
+
+`verifySafetyQr(scanned, local…, remote…)` is true only when `scanned[1,33) = fp(remote)` and
+`scanned[33,65) = fp(local)`. It compares with `sodium.memcmp`. Malformed scanned bytes give `false`, but malformed
+local or remote inputs throw `bad_length` (R5). The username decoder keeps a leading BOM.
+
+### 4.11 Recovery code, password key, backup, profile (secrets.ts)
+
+- **Recovery code:** 24 characters, each `RECOVERY_ALPHABET[randomByte & 31]` (no bias), displayed as six groups of
+  four joined by `-`.
+- **Normalisation:** uppercase, remove whitespace and `-`, then map `O→0`, `I→1` and `L→1`. The result must be 24
+  characters from the alphabet, or it throws `invalid_recovery_code`.
+- **Keys:** with `ikm = utf8(normalised code)`, `recoveryAuthKey = HKDF(ikm, empty, "Orbit_RecoveryAuth_v1", 32)`
+  and `backupKey = HKDF(ikm, empty, "Orbit_BackupKey_v1", 32)`.
+- **Password auth key:** `Argon2id13(utf8(NFKC(password)), salt16, ops 3, mem 64 MiB, 32)`. A salt that isn't 16
+  bytes, or a password that isn't well-formed text, throws `bad_length`.
+- **Profile key:** 32 random bytes. The **delivery token** is `HKDF(profileKey, empty, "Orbit_DeliveryToken_v1", 16)`.
+
+**Backup and profile box** (ruling R6), at least 41 bytes:
+
+```
+0      1   version 0x01
+1      …   AEAD box (nonce 24 ‖ ct ‖ tag 16), AD = "Orbit_Backup_v1" (backup) | "Orbit_Profile_v1" (profile)
+```
+
+Decryption checks in this order: a key that isn't 32 bytes → `bad_length`; an empty box → `decrypt_failed`; the
+version byte → `bad_version`; the AEAD → `decrypt_failed`. The version byte isn't part of the AD.
+
+### 4.12 Device list (devicelist.ts)
+
+```
+encoding  = 0x01 ‖ u8 L ‖ username (L) ‖ u64be version ‖ u16be count ‖ count × u32be deviceId (ascending)
+signature = Ed25519(identity signing key, "Orbit_DeviceList_v1" ‖ encoding)
+```
+
+- **Rules** (R7): the username follows §1. `version` and `minVersion` are safe integers ≥ 0. There are 1–64 ids,
+  each a u32 (0 is allowed), with no duplicates. Breaking any of these throws `bad_length`. The caller's order of
+  ids doesn't matter, because the code sorts them before encoding.
+- **`SignedDeviceList`** is a `{ list, signature }` JS object. No decode function exists.
+- **`verifyDeviceList`** checks in this order: an identity key that isn't 32 bytes → `bad_length`; `minVersion` and
+  the list shape → `bad_length`; a signature that isn't 64 bytes or doesn't verify → `bad_signature`;
+  `version < minVersion` → `stale_device_list`. It returns a fresh sorted copy.
+
+### 4.13 Attachment (attachment.ts), ruling R8
+
+```
+padded     = u32be(len) ‖ plaintext ‖ zero bytes up to paddedSize(len + 4)
+paddedSize(n) = 541 if n ≤ 541, else the smallest floor(1.05^k) ≥ n
+key        = 32 random bytes
+ciphertext = 0x01 ‖ AEAD box(key, padded, AD = "Orbit_Attachment_v1")
+digest     = SHA-256(ciphertext)          (covers the version byte)
+```
+
+- **Encryption:** a plaintext over `MAX_ATTACHMENT_BYTES` throws `too_large` before anything is allocated.
+- **Decryption** checks in this order:
+  1. A key that isn't 32 bytes → `bad_length`.
+  2. The digest, compared with `memcmp`. Any mismatch, including a different length, → `digest_mismatch`.
+  3. An empty ciphertext → `decrypt_failed`.
+  4. The version byte → `bad_version`.
+  5. The AEAD → `decrypt_failed`.
+  6. A padded body under 4 bytes, or a length prefix larger than the body → `bad_length`.
+- The padding bytes aren't checked, because the AEAD authenticates them.
+
+### 4.14 Sign-up proof of work (pow.ts), ruling R9
+
+`solvePow` returns the smallest `nonce ≥ 0` with
+`leadingZeroBits(SHA-256(challenge ‖ u64be(nonce))) ≥ difficultyBits`.
+
+- `difficultyBits` must be an integer from 0 to 256, and `challenge` must not be empty. Otherwise both functions
+  throw `bad_length`.
+- `verifyPow` returns `false` for a nonce that isn't a safe integer ≥ 0.
+
+## 5. Public API
+
+`index.ts` re-exports every module (`export *`).
+
+| Module | Function | Purpose |
+|---|---|---|
+| errors | `CryptoError` | `Error` with a `code: CryptoErrorCode` field. The message never contains key material. |
+| sodium | `initCrypto()` | Awaits libsodium; idempotent |
+| | `sodium()` | The ready libsodium instance, or `not_initialized` |
+| bytes | `concat(...parts)` | Concatenate byte arrays |
+| | `equal(a, b)` | Constant-time compare; different lengths give false |
+| | `u8`, `u16be`, `u32be`, `u64be` | Encode an integer. Out of range → `bad_length`. `u64be` takes 0 … 2^53−1. |
+| | `utf8`, `fromUtf8` | UTF-8 encode and decode. The decode is lenient: it substitutes U+FFFD. |
+| | `toBase64Url`, `fromBase64Url` | base64url without padding |
+| | `toHex`, `fromHex` | Hex |
+| | `ByteReader` | `u8 u16 u32 u64 bytes(n) rest() end()`. A short read or trailing bytes → `bad_length`. |
+| primitives | `randomBytes(n)` | CSPRNG |
+| | `sha256`, `sha512` | Hashes |
+| | `hmacSha256(key, data)` | HMAC with a key of any length |
+| | `hkdf(ikm, salt, info, L)` | RFC 5869. `L` must be 0–8160, otherwise `bad_length`. |
+| | `x25519KeyPair()`, `x25519PublicFromPrivate(priv)` | X25519 keys |
+| | `x25519(priv, pub)` | DH. Weak or invalid input → `weak_key`. |
+| | `ed25519KeyPair()`, `ed25519KeyPairFromSeed(seed32)` | Ed25519 keys |
+| | `sign(priv64, msg)`, `verify(pub, msg, sig)` | Detached signatures. `verify` never throws. |
+| | `aeadEncrypt(key32, pt, ad)`, `aeadDecrypt(key32, box, ad)` | XChaCha20-Poly1305 box (§1) |
+| | `argon2id(pw, salt16, ops, mem, len)` | Argon2id13 |
+| identity | `generateIdentityKeyPair()` | A new identity (§4.1) |
+| | `identityFromPrivateKey(priv64)` | Restore an identity from the 64-byte signing private key |
+| | `identityDhPublic(IK)` | The X25519 form of an Ed25519 identity key |
+| | `generateSignedPreKey(identity, id, now?)` | X25519 signed prekey with its signature (§4.2) |
+| | `generateOneTimePreKeys(startId ≥ 1, count)` | One-time prekeys with ids `startId` … `startId+count−1` |
+| | `verifyPreKeyBundle(bundle)` | Check lengths and the signature (`bad_length`, `bad_signature`) |
+| x3dh | `x3dhInitiate(ours, bundle)` | Initiator side: `{ sharedSecret, associatedData, ephemeralPublic, signedPreKeyId, oneTimePreKeyId? }` |
+| | `x3dhRespond(ours, spk, opk?, theirIK, theirEK)` | Responder side: `{ sharedSecret, associatedData }` |
+| ratchet | `initRatchetAsInitiator(SK, theirSPK, ad)` | Initiator ratchet state |
+| | `initRatchetAsResponder(SK, ourSPK, ad)` | Responder ratchet state |
+| | `ratchetEncrypt(state, pt)` | Returns `{ state, message }` |
+| | `ratchetDecrypt(state, message)` | Returns `{ state, plaintext }` |
+| | `kdfChain(ck)` | Returns `{ mk, nextCk }` (§4.4) |
+| session | `createInitiatorSession(ours, bundle)` | A session with `pending` set |
+| | `sessionEncrypt(session, pt)` | Returns `{ session, type: 1 \| 2, body }` |
+| | `decryptPreKeyMessage(ours, lookup, body, existing?)` | Returns `{ session, plaintext, remoteIdentityKey, usedOneTimePreKeyId }` (§4.5) |
+| | `sessionDecrypt(session, body)` | Decrypts a type 1 message and clears `pending` |
+| | `serializeSession(s)`, `deserializeSession(json)` | JSON persistence (§4.5) |
+| senderkeys | `createSenderKey()` | A new sending state |
+| | `encodeSenderKeyDistribution(state)`, `importSenderKeyDistribution(bytes)` | Distribution message (§4.6) |
+| | `senderKeyEncrypt(state, groupId, pt)` | Returns `{ state, message }` (§4.7) |
+| | `senderKeyDecrypt(state, groupId, message)` | Returns `{ state, plaintext }` |
+| sealed | `seal(recipientDhPub, pt, context)`, `openSeal(recipientDhKeyPair, box, context)` | Anonymous public-key encryption (§4.8) |
+| | `sealSender(recipientIK, content)`, `openSealedSender(ours, envelope)` | Sealed-sender envelope (§4.9) |
+| safety | `safetyNumber(localUser, localIK, remoteUser, remoteIK)` | 60 digits |
+| | `formatSafetyNumber(n)` | 12 groups of 5 digits. The input must be 60 digits, otherwise `bad_length`. |
+| | `safetyQrPayload(...)`, `verifySafetyQr(scanned, ...)` | QR payload (§4.10) |
+| secrets | `generateRecoveryCode()`, `normalizeRecoveryCode(input)` | Recovery code (§4.11) |
+| | `deriveRecoveryKeys(code)` | Returns `{ recoveryAuthKey, backupKey }` |
+| | `derivePasswordAuthKey(password, salt16)` | Argon2id password key |
+| | `encryptBackup`, `decryptBackup` | Backup box |
+| | `generateProfileKey()`, `deriveDeliveryToken(profileKey)` | Profile key and delivery token |
+| | `encryptProfile`, `decryptProfile` | Profile box |
+| devicelist | `encodeDeviceList(list)` | Canonical encoding (§4.12) |
+| | `signDeviceList(identity, list)` | Returns `{ list (ids sorted), signature }` |
+| | `verifyDeviceList(IK, signed, minVersion)` | Returns a verified `DeviceList` |
+| attachment | `paddedSize(n)` | Bucket size |
+| | `encryptAttachment(pt)` | Returns `{ ciphertext, key, digest }` |
+| | `decryptAttachment(ct, key, digest)` | Returns the plaintext |
+| pow | `solvePow(challenge, bits)`, `verifyPow(challenge, bits, nonce)` | Proof of work (§4.14) |
+| | `leadingZeroBits(hash)` | Leading zero bits of a hash |
+
+Exported types: `Bytes`, `CryptoErrorCode`, `KeyPair`, `IdentityKeyPair`, `SignedPreKey`, `OneTimePreKey`,
+`PreKeyBundle`, `X3dhInitResult`, `RatchetState`, `SkippedKey`, `Session`, `PendingPreKey`, `PreKeyLookup`,
+`SenderKeyState`, `SealedSenderContent`, `DeviceList`, `SignedDeviceList`.
+
+## 6. Error codes
+
+| Code | Thrown when |
+|---|---|
+| `not_initialized` | `sodium()` runs before `initCrypto()`; a ratchet or session tries to send with no sending chain yet (the responder before its first receive); `senderKeyEncrypt` runs on an imported, receive-only state |
+| `decrypt_failed` | Any AEAD failure, or a box under 40 bytes; a seal envelope under 73 bytes or with a weak ephemeral key; an empty backup, profile or attachment box; a ratchet header naming the peer's signed prekey before the initiator has a receiving chain; a PreKey body on the existing-session path whose `IK_A` differs from the session's |
+| `bad_signature` | `verifyPreKeyBundle`; `senderKeyDecrypt`; `verifyDeviceList` (also when the signature isn't 64 bytes) |
+| `bad_version` | The first byte isn't `0x01` (ratchet message, PreKey body, sender-key distribution or message, seal, sealed-sender inner, backup, profile or attachment box); a sealed-sender inner type outside 1–3; a serialized session with `version ≠ 1` |
+| `bad_length` | Wrong key, signature, salt or `groupId` lengths; short reads or trailing bytes; integers out of range (ids, versions, `u*be`, `hkdf` L, `paddedSize`, PoW parameters); a malformed username or password; one-time prekey id 0 in a bundle; a malformed serialized session; an attachment length prefix larger than its body; `formatSafetyNumber` input that isn't 60 digits; an exhausted PoW nonce space |
+| `too_many_skipped` | A ratchet or sender-key message would skip more than `MAX_SKIP` keys; the send counter is exhausted (ratchet `n` past 2^32−1, sender-key iteration at 2^32−1) |
+| `duplicate_message` | Ratchet: `n < nr` on the current chain with no stored key, or a header key among the last 32 previous remote keys. Sender key: an iteration below the state's with no stored key. |
+| `unknown_prekey` | `PreKeyLookup` returns `undefined` for the signed prekey, or for a non-zero one-time prekey id |
+| `wrong_sender_key` | A sender-key message's `keyId` differs from the state's, for example after a rotation |
+| `invalid_recovery_code` | The normalised code isn't 24 characters from the alphabet |
+| `digest_mismatch` | `decryptAttachment` digest check fails |
+| `too_large` | `encryptAttachment` plaintext is over 100 MiB |
+| `stale_device_list` | `verifyDeviceList` finds a version below `minVersion` |
+| `weak_key` | X25519 gives an all-zero secret, or libsodium rejects its input, including a wrong-length key passed straight to `x25519` (X3DH, session creation, `decryptPreKeyMessage`, `ratchetDecrypt` on a hostile header key, `seal`/`sealSender`); Ed25519-to-X25519 conversion fails; `identityFromPrivateKey` gets a mismatched public half |
+
+## 7. Known limitations
+
+These are for auditors and for the implementers of plans 02–03.
+
+1. **No post-quantum key agreement.** It is deferred per spec §2. Every structure carries a version byte, so PQXDH
+   (ML-KEM) can be added as version 2.
+2. **Attachments are encrypted in memory, not streamed.** Up to 100 MiB plus padding sits in memory at once.
+3. **The sealed-sender claimed sender is not authenticated by the seal.** Anyone who knows a recipient's identity key
+   can seal any `(username, deviceId)`. The recipient must trust the claim only after the inner session decrypt has
+   succeeded, and only if that session's `remoteIdentityKey` is the claimed user's identity key. For type 3, trust
+   comes from the sender-key signature of a state received over an authenticated pairwise session.
+4. **`ratchetDecrypt` can throw `weak_key`.** A hostile header DH key fails the X25519 in the DH ratchet step, so
+   `sessionDecrypt` and `decryptPreKeyMessage` can throw it too. Treat it like `decrypt_failed`. The state is
+   unchanged.
+5. **Replay protection for a first message without a one-time prekey depends on the caller.** Such a message can be
+   decrypted again as a fresh session. client-core must check every retained session whose `baseKey` equals the
+   message's `EK_A` and pass it as `existing`. A one-time prekey stops replay once the caller deletes it.
+6. **`PreKeyLookup` implementations must be pure getters.** Consuming a one-time prekey is the caller's job, after a
+   successful decrypt and only when `usedOneTimePreKeyId ≠ 0`. A lookup that consumes would let a forged message
+   burn prekeys.
+7. **Keep several old sender-key states per sender.** Signal keeps up to 5. Group messages that are in flight during
+   a rotation still need the old state. Choose the state by `keyId`: bytes 1–4 of the message, or try each and skip
+   `wrong_sender_key`.
+8. **Key material isn't zeroed in memory.** This is a JS limitation: buffers are garbage-collected, and copies come
+   from the immutable-state design.
+9. **Serialized sessions and `SenderKeyState`s hold private keys in the clear.** Client storage must encrypt them.
+   `deserializeSession` doesn't bound `previousRemoteDh` (32 in practice) or the length of `ad` (64 in practice),
+   and doesn't check the ratchet fields for consistency with each other.
+10. **The backup, profile and attachment boxes don't put the version byte in the AD.** It is only checked. A future
+    version 2 must bind it.
+11. **Untyped runtime input isn't validated.** `null` or missing fields (for example from parsed JSON) reach the
+    functions as a `TypeError`, not a `CryptoError`. `fromBase64Url` and `fromHex` throw libsodium's raw `Error` on
+    malformed text. Some low-level primitives throw raw libsodium errors on wrong-length keys: `sign`,
+    `x25519PublicFromPrivate`, `ed25519KeyPairFromSeed`, `aeadEncrypt` and `argon2id`. The higher-level functions
+    check lengths first.
+12. **These behaviours are parked for the final fix wave:**
+    - `openSealedSender` silently strips a leading U+FEFF from the username. A hostile sender's `EF BB BF 61` reads
+      as `a`. `sealSender` rejects such names.
+    - `normalizeRecoveryCode` uppercases with Unicode rules before it checks for ASCII, so `ß→SS` and dotless
+      `ı→I→1` are accepted.
+    - `senderKeyDecrypt` accepts iteration `0xFFFFFFFF`.
+    - No known-answer vectors pin the HKDF labels, ADs or a 60-digit safety number yet.
+13. **`MAX_GROUP_MEMBERS` isn't enforced here.** client-core enforces it.
