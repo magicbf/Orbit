@@ -244,6 +244,9 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
 
           // Every device goes (and with it its token and one-time prekeys, by cascade); the
           // new one takes the id the counter hands out, which is never reused.
+          // Locked in id order first (a plain DELETE locks in physical order, which could deadlock
+          // with a send that locks the same rows by id).
+          await tx.query('SELECT id FROM devices WHERE account_id = $1 ORDER BY id FOR UPDATE', [account.id]);
           await tx.query('DELETE FROM devices WHERE account_id = $1', [account.id]);
           const device = await createDevice(tx, ctx, account.id, deviceKeys);
           await tx.query(

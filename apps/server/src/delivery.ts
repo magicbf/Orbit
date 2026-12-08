@@ -5,6 +5,10 @@ export interface DeliveryListener {
   close(reason: CloseReason): void;
 }
 
+/**
+ * Implementations must never throw from `notify`, `close` or `closeAccount`: callers invoke them
+ * after the transaction has committed and rely on that (a throw there could not undo anything).
+ */
 export interface DeliveryNotifier {
   /**
    * Registers the single listener for a device; an existing listener is closed with

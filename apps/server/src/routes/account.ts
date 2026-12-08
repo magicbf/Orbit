@@ -178,7 +178,10 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
             `INSERT INTO retired_usernames (name_hmac, retired_at) VALUES ($1, $2) ON CONFLICT (name_hmac) DO NOTHING`,
             [Buffer.from(retiredNameHmac(ctx.keys, username)), now],
           );
-          // Devices, their tokens and one-time prekeys go by cascade.
+          // Devices, their tokens and one-time prekeys go by cascade. The device rows are locked in id
+          // order first: the cascade would lock them in physical order, which could deadlock with a
+          // send that locks the same rows by id.
+          await tx.query('SELECT id FROM devices WHERE account_id = $1 ORDER BY id FOR UPDATE', [accountId]);
           await tx.query('DELETE FROM accounts WHERE id = $1', [accountId]);
         });
       });

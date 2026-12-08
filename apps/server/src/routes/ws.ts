@@ -11,8 +11,15 @@ import { b64out } from '../wire';
 /** Sockets that have connected but not yet authenticated (or closed). */
 const MAX_UNAUTHENTICATED = 256;
 const MAX_UNAUTHENTICATED_PER_PREFIX = 8;
-/** A socket with more than this much unsent data is a slow consumer. */
-const MAX_BUFFERED_BYTES = 1_048_576;
+/**
+ * High-water mark of a socket's outbound buffer: the pump stops writing once `bufferedAmount`
+ * exceeds it (so at most this plus the one envelope that crossed it is buffered) and resumes when
+ * everything written so far has been flushed. A socket whose buffer has not drained for one ping
+ * interval is a slow consumer and is closed.
+ */
+const HIGH_WATER_BYTES = 1_048_576;
+/** Envelopes fetched (and held in memory) per query: about one high-water mark of maximum-size ones. */
+const FETCH_BATCH = 16;
 /** WebSocket status 1011: the server hit an unexpected condition. */
 const INTERNAL_ERROR = 1011;
 
@@ -116,12 +123,22 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
     let lastSentId = 0;
     const inFlight = new Set<number>();
     let emptyReported = false;
+    // Back-pressure. Every frame written gets a sequence number; callbacks arrive in order.
+    // `waitingDrain` is set while the buffer is above the high-water mark: the pump writes nothing
+    // until the frame that crossed it has been flushed, which triggers exactly one pump.
+    let sentSeq = 0;
+    let flushedSeq = 0;
+    let drainUntil = 0;
+    let waitingDrain = false;
+    let stallTimer: NodeJS.Timeout | null = null;
 
     const cleanup = (): void => {
       closed = true;
       clearTimeout(authTimer);
       if (pingTimer !== null) clearInterval(pingTimer);
       pingTimer = null;
+      if (stallTimer !== null) clearTimeout(stallTimer);
+      stallTimer = null;
       // The unauthenticated slot is deliberately not released here: a socket that is still
       // closing (the peer has not completed the close handshake) is still a socket. It is
       // released on authentication, or when the TCP connection is really gone.
@@ -145,38 +162,66 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
       closeWith(INTERNAL_ERROR);
     };
 
+    const endDrainWait = (): void => {
+      if (stallTimer !== null) clearTimeout(stallTimer);
+      stallTimer = null;
+      waitingDrain = false;
+      trigger();
+    };
+
     const send = (frame: WsServerFrame): void => {
+      sentSeq += 1;
+      const seq = sentSeq;
       socket.send(JSON.stringify(frame), (err) => {
-        if (err !== undefined && err !== null) socket.terminate();
+        if (err !== undefined && err !== null) {
+          socket.terminate();
+          return;
+        }
+        flushedSeq = seq;
+        if (waitingDrain && !closed && flushedSeq >= drainUntil) endDrainWait();
       });
+    };
+
+    /** Called when the buffer is above the high-water mark after the last frame written. */
+    const beginDrainWait = (): void => {
+      if (waitingDrain) return;
+      waitingDrain = true;
+      drainUntil = sentSeq;
+      stallTimer = setTimeout(() => closeWith(WS_CLOSE.slowConsumer), pingIntervalMs);
     };
 
     const authTimer = setTimeout(() => closeWith(WS_CLOSE.unauthorized), authTimeoutMs);
 
-    const pumpOnce = async (dev: DeviceAuth): Promise<void> => {
-      const room = ackWindow - inFlight.size;
-      if (room <= 0 && emptyReported) return;
+    /** Sends one batch; resolves true when another batch can follow at once (more is queued and window is left). */
+    const pumpOnce = async (dev: DeviceAuth): Promise<boolean> => {
+      if (waitingDrain) return false;
+      const room = Math.max(ackWindow - inFlight.size, 0);
+      if (room === 0 && emptyReported) return false;
+      const batch = Math.min(room, FETCH_BATCH);
       // One more than fits, to learn whether the backlog is drained without another query.
       // Invariant: the `id > lastSentId` cursor never skips an envelope because one device's
       // envelope ids commit in id order. Sends lock the device rows FOR UPDATE before inserting
       // (routes/messages.ts), so concurrent sends to a device take turns; any new insert path
       // must keep that, or an envelope with a lower id committing late would be missed until the
       // next connection.
-      const rows = await fetchEnvelopes(ctx.pool, dev.accountId, dev.deviceId, lastSentId, Math.max(room, 0) + 1, ctx.now());
-      if (closed) return;
-      for (const row of rows.slice(0, Math.max(room, 0))) {
+      const rows = await fetchEnvelopes(ctx.pool, dev.accountId, dev.deviceId, lastSentId, batch + 1, ctx.now());
+      if (closed || waitingDrain) return false;
+      for (const row of rows.slice(0, batch)) {
         send({ type: 'envelope', id: row.id, envelope: b64out(row.body) });
         inFlight.add(row.id);
         lastSentId = row.id;
-        if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
-          closeWith(WS_CLOSE.slowConsumer);
-          return;
+        if (socket.bufferedAmount > HIGH_WATER_BYTES) {
+          // Stop here; the flush of this frame resumes the pump. Unsent rows are fetched again then.
+          if (flushedSeq < sentSeq) beginDrainWait();
+          return false;
         }
       }
-      if (rows.length <= Math.max(room, 0) && !emptyReported) {
+      if (rows.length > batch) return batch < room;
+      if (!emptyReported) {
         emptyReported = true;
         send({ type: 'queue_empty' });
       }
+      return false;
     };
 
     const trigger = (): void => {
@@ -189,10 +234,11 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
       const dev = device;
       void (async () => {
         try {
+          let more: boolean;
           do {
             again = false;
-            await pumpOnce(dev);
-          } while (again && !closed);
+            more = await pumpOnce(dev);
+          } while ((again || more) && !closed);
         } catch (err) {
           fail(err, 'websocket delivery failed');
         } finally {
@@ -223,7 +269,21 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
         close: (reason) => closeWith(reason === 'replaced' ? WS_CLOSE.replaced : WS_CLOSE.revoked),
       };
       unregister = ctx.notifier.register(found.accountId, found.deviceId, listener);
+      // A revocation that committed between the token check and the registration reached nobody
+      // (there was no listener to close yet). Registered now, any later revocation closes this
+      // socket through the notifier; this second check covers the gap before it.
+      let still: DeviceAuth | null;
+      try {
+        still = await authenticateToken(ctx.pool, token);
+      } catch (err) {
+        fail(err, 'websocket authentication failed');
+        return;
+      }
       if (closed) return;
+      if (still === null || still.accountId !== found.accountId || still.deviceId !== found.deviceId) {
+        closeWith(WS_CLOSE.revoked);
+        return;
+      }
       send({ type: 'ready' });
       pingTimer = setInterval(() => {
         if (awaitingPong) {

@@ -9,6 +9,8 @@ import { b64in } from '../wire';
 import { nameKey } from './auth';
 import { BACKUP_BODY_LIMIT } from './backup';
 
+/** SQLSTATE of a deadlock the database resolved by aborting this transaction. */
+const DEADLOCK_DETECTED = '40P01';
 /** SQLSTATE of a foreign-key violation. */
 const FOREIGN_KEY_VIOLATION = '23503';
 
@@ -93,7 +95,9 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
           // statement that selects the set, so it reflects the locked rows: a removal or a
           // signed-prekey change either committed before this read or waits for this send, and
           // concurrent sends to one device take turns, so the queue bound below is checked and
-          // filled exactly. The fixed order cannot deadlock.
+          // filled exactly. Id order cannot deadlock against another locker of several device rows
+          // as long as every such locker also takes them in id order (the device-list update, the
+          // recovery reset and the account deletion do); a 40P01 is mapped to 409 below regardless.
           const own = account.id === caller.accountId ? caller.deviceId : null;
           const devices = await tx.query(
             `SELECT id FROM devices
@@ -144,6 +148,10 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
         // check and the insert, but if it ever happened it is the same answer as any other
         // stale device set, never a 500.
         if ((err as { code?: unknown } | null)?.code === FOREIGN_KEY_VIOLATION) throw new ApiError('stale_device_list');
+        // Defence in depth: a deadlock with some other writer of device rows rolled this send back
+        // and stored nothing. To the client it is the same as any lost race: fetch the list again
+        // and retry, never a 500.
+        if ((err as { code?: unknown } | null)?.code === DEADLOCK_DETECTED) throw new ApiError('stale_device_list');
         throw err;
       }
 

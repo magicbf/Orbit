@@ -785,8 +785,10 @@ codes beyond `invalid_credentials` (a bad token on a Bearer route) and `internal
 With 18 routes from plan 02 (§8.2) the server has 21. `:username` is matched case-insensitively on its ASCII
 letters (`Bob` finds `bob`). Any value that is not a valid username (`^[A-Za-z0-9_]{3,32}$`), including one thousands
 of characters long or with a NUL, is the same `404 not_found` as a name nobody holds. Fastify's `maxParamLength` is
-raised to 16 384 so that such names reach the handler and are counted by the limiters; a longer path parameter is
-rejected before routing (`400 invalid_request`) and counts against nothing.
+raised to 16 384 so that such names reach the handler and are counted by the limiters. Node's own limit on the request
+line and headers (16 KiB) is the real ceiling over HTTP: a request beyond it is rejected by the HTTP server itself with
+`431` (its own body, not the uniform `{error}`) before any routing, for every route alike, and counts against nothing.
+An `app.inject` call has no such limit; a path parameter over 16 384 characters there is `400 invalid_request`.
 
 ### 9.2 Prekey bundles
 
@@ -851,7 +853,10 @@ device-list update or a signed-prekey change either committed before that read, 
 waits for the send. The send takes no lock on the account row, so a stream of sends cannot starve the recipient's own
 writes. Because concurrent sends to one device take turns on its row, the queue bound below is checked and filled
 exactly, and one device's envelope ids commit in id order (§9.5 relies on that). A foreign-key violation, which the
-locks should make impossible, is `409 stale_device_list`, never a `500`.
+locks should make impossible, is `409 stale_device_list`, never a `500`. Id order only prevents deadlocks if every
+writer that locks several device rows takes them in id order, so the device-list update, the recovery reset and the
+account deletion do too. A deadlock the database still detects (`40P01`) rolls the send back and is also
+`409 stale_device_list`: the client fetches the list again and retries.
 
 **Queue bound.** If any target device already holds `ORBIT_QUEUE_MAX_PER_DEVICE` envelopes (default 5 000; expired
 rows that the sweeper has not yet deleted still count), the whole send is `429 queue_full`, nothing is stored, and no
@@ -916,7 +921,7 @@ peer has not completed the close handshake therefore still counts; the handshake
 | 4001 | revoked | The device was removed, the account's devices were reset by recovery, or the account was deleted (§9.6). |
 | 4002 | unauthorized | No auth frame within the timeout, an unknown or malformed token, or a first auth frame without a string `token`. |
 | 4003 | protocol | Invalid JSON or a JSON value that is not an object, a binary frame, an unknown `type`, any frame other than `ack` after `ready` (including a second `auth`), a first frame that is not `auth`, a second `auth` while the first is being checked, an `ack` with `ids` that is not an array of 1 to 100 safe integers of at least 1. |
-| 4004 | slow consumer | The socket's `bufferedAmount` exceeded 1 048 576 bytes. |
+| 4004 | slow consumer | The socket's outbound buffer stayed above 1 048 576 bytes for a whole ping interval (see back-pressure below). |
 | 1009 | (protocol level) | A frame over 8 192 bytes (the `ws` library's `maxPayload`). The plugin's error handler then terminates the socket, so a client may see 1009 or 1006. |
 | 1011 | internal error | A database error while authenticating, delivering or acknowledging. The socket closes and the envelopes are delivered again on reconnect. |
 | 1006 | (no close frame) | Never sent by the server: it is what a client reports when the server terminated the connection. This happens when a ping goes unanswered, when a write to the socket fails, possibly on a frame over the size limit, and on server shutdown, which terminates every socket instead of asking it to close. |
@@ -943,7 +948,15 @@ acknowledge again whatever arrives again. Acks may name ids in any order; if the
 
 **Keep-alive and back-pressure.** The server pings every 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`); a socket that has
 not answered the previous ping when the next one is due is terminated, so a silent peer is gone within two intervals.
-A socket with more than 1 048 576 bytes buffered is closed with 4004: the server checks after each envelope it sends, so it stops sending and closes the socket once the cap is crossed (the last envelope can overshoot it).
+1 048 576 bytes is a high-water mark for the socket's outbound buffer, not a limit that closes: the server reads
+envelopes in batches of at most 16 and checks `bufferedAmount` after each one it writes. Once it is above the mark the
+server writes nothing more until everything written so far has been flushed to the network, then pumps again (once;
+acknowledgements and notifications that arrive meanwhile are still read and applied, they just do not start a second
+pump). So a client that reads and acknowledges, however large its backlog, is never closed for this. If the buffer has
+not drained for one ping interval the socket is a slow consumer and closes with 4004. A buffer holds at most the mark
+plus the one envelope that crossed it (the last envelope can overshoot). Once the server has started closing a socket,
+frames from the client, an `ack` included, are dropped; the envelopes it named are delivered again on the next
+connection. A socket that has also stopped answering pings is terminated by the ping rule first or soon after.
 
 ### 9.6 Revocation
 
@@ -968,7 +981,7 @@ deleted); `DELETE /v1/account` closes every socket of the account. The last two 
 | WebSocket ping interval | 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`) |
 | Unauthenticated sockets | 256 in total, 8 per IP prefix; excess is `429 rate_limited` before the upgrade |
 | Inbound frame | 8 192 bytes; 100 ids per `ack` |
-| Outbound buffer | 1 048 576 bytes |
+| Outbound buffer | high-water mark 1 048 576 bytes: sending pauses above it; 4004 if it has not drained for one ping interval |
 | Close handshake timeout | 5 000 ms (not configurable from the environment) |
 
 The limiters are the same in-memory sliding-window counters as §8.7 (at most 10 000 keys each, with the eviction of
@@ -1026,10 +1039,10 @@ envelopes or bodies, and close reasons are fixed words.
    cannot be compared across servers.
 7. **A device that never reconnects loses its envelopes after 30 days.** Expiry is not signalled to sender or
    recipient.
-8. **A socket can survive a revocation that races its authentication.** A socket checks its token, then registers
-   with the notifier. A revocation that commits and closes sockets between those two steps finds nothing to close, and
-   the socket stays open. It can receive nothing (the queue went by cascade and device ids are not reused) and its
-   acks delete nothing, but it holds a connection until the peer disconnects.
+8. **Revocation racing authentication is closed by a second check, in one process.** A socket checks its token,
+   registers with the notifier, checks the token again and only then sends `ready`; if the device is gone by then
+   it closes with 4001. A revocation committing after the registration closes the socket through the notifier. The
+   residual is the instant between a revocation's commit and its notifier call, as for every revocation (§9.6).
 9. **Shutdown and ping timeouts terminate sockets without a close frame**; clients see 1006 and reconnect. An
    oversized frame also ends in 1009 or 1006 (§9.5).
 10. **Expired envelopes count toward the queue bound until the sweeper deletes them** (at most a minute after expiry).

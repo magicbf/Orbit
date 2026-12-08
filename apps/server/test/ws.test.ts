@@ -211,6 +211,26 @@ describe('GET /v1/messages/ws', () => {
       expect(s.closed).toBeNull();
     });
 
+    it('drains a backlog of maximum-size envelopes for a client that reads and acknowledges', async () => {
+      const e = await setup(config({ ws: { ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: 1000 } }));
+      const all = await queue(e, 150, LIMITS.maxEnvelopeBytes);
+      const s = await openSocket(e.app, { token: e.tb });
+      s.ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        const frame = JSON.parse(String(data));
+        if (frame.type !== 'envelope') return;
+        // Acknowledge as it arrives, like a real client.
+        s.ws.send(ackFrame([frame.id]));
+      });
+      await s.waitFor((x) => x.frames.some((f) => f.type === 'queue_empty'), 30_000);
+      await waitFor(async () => (await depth(e)) === 0, 10_000, 'queue to drain');
+      expect(s.closed).toBeNull();
+      const ids = s.envelopes().map((f) => f.id);
+      expect(ids).toEqual(all.map(([id]) => id));
+      expect(new Set(ids).size).toBe(150);
+      expect(s.envelopes().every((f, i) => f.envelope === b(all[i]![1]))).toBe(true);
+    });
+
     it('never has more than the window in flight, in ascending order, without repeats', async () => {
       const e = await setup();
       const all = await queue(e, 150);
@@ -349,6 +369,35 @@ describe('GET /v1/messages/ws', () => {
       expect(e.notifier.live.size).toBe(1);
     });
 
+    it('closes with 4001 when the device is revoked between the token check and the registration', async () => {
+      let hits = 0;
+      const racing = new Proxy(db.pool, {
+        get(target, prop, receiver) {
+          if (prop === 'query') {
+            return async (text: unknown, ...rest: unknown[]) => {
+              const result = await (target.query as (...a: unknown[]) => Promise<unknown>)(text, ...rest);
+              // The first token lookup of the socket succeeds; the device is then removed, as a
+              // concurrent revocation would, before the socket registers with the notifier.
+              if (typeof text === 'string' && text.includes('token_hash')) {
+                hits += 1;
+                if (hits === 1) await target.query('DELETE FROM devices WHERE token_hash IS NOT NULL AND account_id = (SELECT id FROM accounts WHERE username = $1)', ['bob_71']);
+              }
+              return result;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const e = await setup(config(), racing);
+      hits = 0;
+      const s = await openSocket(e.app, { token: e.tb });
+      expect(await s.waitForClose()).toEqual({ code: WS_CLOSE.revoked, reason: 'revoked' });
+      expect(s.frames).toEqual([]);
+      expect(hits).toBe(2);
+      await waitFor(() => e.notifier.live.size === 0, 5000, 'unregister');
+    });
+
     it('closes with 4001 when the notifier revokes the device or the account', async () => {
       const e = await setup();
       const s1 = await connect(e);
@@ -428,7 +477,7 @@ describe('GET /v1/messages/ws', () => {
     });
 
     it('keeps counting a closing unauthenticated socket until it is really gone', async () => {
-      const e = await setup(config({ ws: { ackWindow: 100, authTimeoutMs: 20_000, pingIntervalMs: 200, closeTimeoutMs: 1000 } }));
+      const e = await setup(config({ ws: { ackWindow: 100, authTimeoutMs: 20_000, pingIntervalMs: 200, closeTimeoutMs: 3000 } }));
       // Eight clients that send garbage and then never read, so they never answer the close frame.
       const stubborn: TestSocket[] = [];
       for (let i = 0; i < 8; i += 1) {
@@ -447,14 +496,14 @@ describe('GET /v1/messages/ws', () => {
       await refused.waitForClose();
       expect(refused.status).toBe(429);
       // The close timeout destroys them, and then the slots are free again.
-      await waitFor(() => e.app.websocketServer.clients.size === 0, 5000, 'close timeout');
+      await waitFor(() => e.app.websocketServer.clients.size === 0, 8000, 'close timeout');
       await waitFor(async () => {
         const probe = await openSocket(e.app);
         await probe.opened;
         const accepted = probe.status === null && probe.closed === null;
         await probe.close();
         return accepted;
-      }, 5000, 'slots to be released');
+      }, 8000, 'slots to be released');
       for (const s of stubborn) await s.close();
     });
 
@@ -489,14 +538,31 @@ describe('GET /v1/messages/ws', () => {
       expect(polite.closed).toBeNull();
     });
 
-    it('closes a socket that never reads with 4004 and stays healthy', async () => {
-      const e = await setup();
+    it('pauses at the high-water mark and closes a socket that never drains with 4004, within bounded memory', async () => {
+      const PING_MS = 1000;
+      const e = await setup(config({ ws: { ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: PING_MS } }));
+      // Far more than any kernel socket buffer plus the 1 MiB high-water mark can hold.
       await queue(e, 100, LIMITS.maxEnvelopeBytes);
       const s = await openSocket(e.app, { token: e.tb });
       await s.opened;
       s.pauseReading();
       await waitFor(() => e.notifier.live.size === 1, 5000, 'registration');
-      await waitFor(() => e.notifier.live.size === 0, 10_000, 'slow consumer to be dropped');
+      const server = [...e.app.websocketServer.clients][0]!;
+      // Back-pressure: the buffer never grows past the high-water mark plus the envelope that crossed it.
+      let peak = 0;
+      const sampler = setInterval(() => (peak = Math.max(peak, server.bufferedAmount)), 5);
+      const started = Date.now();
+      try {
+        await waitFor(() => e.notifier.live.size === 0, 10_000, 'slow consumer to be dropped');
+      } finally {
+        clearInterval(sampler);
+      }
+      // The buffer filled during the first interval; the stall is detected one ping interval later
+      // (the missed-pong rule would only fire at two). Generous slack for scheduling.
+      expect(Date.now() - started).toBeLessThan(2 * PING_MS + 1500);
+      peak = Math.max(peak, server.bufferedAmount);
+      const envelopeFrame = Math.ceil((LIMITS.maxEnvelopeBytes * 4) / 3) + 100;
+      expect(peak).toBeLessThanOrEqual(1_048_576 + envelopeFrame);
       expect((await e.c.get('/v1/health')).status).toBe(200);
       s.resumeReading();
       expect((await s.waitForClose(10_000)).code).toBe(WS_CLOSE.slowConsumer);

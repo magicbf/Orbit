@@ -104,8 +104,10 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
         // Every id must be one of this account's devices. The share locks keep a concurrent
         // DELETE of a listed device waiting until this commits, so the check cannot go stale.
         // A throw rolls the update back, so a rejected list never burns its version.
+        // ORDER BY id: every multi-row locker of device rows takes them in id order (sends do), so
+        // two of them can never wait on each other.
         const rows = await tx.query(
-          'SELECT id FROM devices WHERE account_id = $1 AND id = ANY($2::int[]) FOR SHARE',
+          'SELECT id FROM devices WHERE account_id = $1 AND id = ANY($2::int[]) ORDER BY id FOR SHARE',
           [accountId, deviceIds],
         );
         if (rows.rows.length !== deviceIds.length) throw new ApiError('unknown_device');

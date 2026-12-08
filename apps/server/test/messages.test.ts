@@ -393,6 +393,26 @@ describe('POST /v1/messages/:username', () => {
       expect(notifier.calls).toEqual([]);
     });
 
+    it('a send that loses a deadlock on device rows is 409 and stores nothing, never a 500', async () => {
+      const { c, ta, bobId, notifier } = await pair();
+      // The other writer holds device 2; the send locks device 1 and waits for 2. The other writer
+      // then asks for device 1: a cycle. The send has waited longest, so its deadlock check (after
+      // deadlock_timeout) finds the cycle and aborts the send, not the other writer.
+      const lock = await hold('SELECT 1 FROM devices WHERE account_id = $1 AND id = 2 FOR UPDATE', [bobId]);
+      const pending = c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta);
+      try {
+        await waitForBlocked(1);
+        await lock.client.query('SELECT 1 FROM devices WHERE account_id = $1 AND id = 1 FOR UPDATE', [bobId]);
+      } finally {
+        await lock.release();
+      }
+      const res = await pending;
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({ error: 'stale_device_list' });
+      expect(await count()).toBe(0);
+      expect(notifier.calls).toEqual([]);
+    });
+
     it('a signed prekey removed while the send waits for its row lock is 409 and stores nothing', async () => {
       const { c, ta, bobId } = await pair();
       const lock = await hold('SELECT 1 FROM devices WHERE account_id = $1 AND id = 2 FOR UPDATE', [bobId]);
