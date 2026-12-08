@@ -1,10 +1,11 @@
-# Orbit protocol reference (`@orbit/crypto`, plan 01)
+# Orbit protocol reference (`@orbit/crypto` plan 01, HTTP API plan 02)
 
-This is the reference for auditors and for the implementers of plans 02–05. It describes the code in
-`packages/crypto/src` as it is. Where this document and the code disagree, the code wins and this document has a
-bug.
+This is the reference for auditors and for the implementers of plans 02–05. Sections 1–7 describe the code in
+`packages/crypto/src` as it is. Section 8 describes the HTTP layer of `apps/server` and `packages/protocol` (plan 02).
+Where this document and the code disagree, the code wins and this document has a bug.
 
-Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations
+Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations ·
+8 HTTP API (plan 02)
 
 ## 1. Conventions
 
@@ -490,3 +491,252 @@ These are for auditors and for the implementers of plans 02–03.
     - `senderKeyDecrypt` accepts iteration `0xFFFFFFFF`.
     - No known-answer vectors pin the HKDF labels, ADs or a 60-digit safety number yet.
 13. **`MAX_GROUP_MEMBERS` isn't enforced here.** client-core enforces it.
+
+## 8. HTTP API (plan 02)
+
+The server is `apps/server` (Fastify and plain `pg`). The wire types, JSON Schemas, limits and error codes are in
+`packages/protocol` (`schemas`, `LIMITS`, `ERROR_STATUS`). Everything in §1 still applies to the values the client
+signs and hashes. This section gives the HTTP rules around them.
+
+### 8.1 Conventions
+
+| Item | Rule |
+|---|---|
+| Transport | JSON over HTTPS, all paths under `/v1`. Only `application/json` bodies are accepted. Other media types, malformed JSON and a body that is empty where one is required are `400 invalid_request`. |
+| Binary values | base64url without padding, in the canonical spelling (trailing bits zero). Padding, `+` or `/`, a wrong length and a non-canonical spelling are `400 invalid_request`. Fixed sizes: salt 16 bytes (22 characters), keys 32 (43), signatures 64 (86). |
+| Validation | Strict: no unknown fields (`additionalProperties: false`), no type coercion, no defaults. Numbers are JSON integers. |
+| Usernames | `^[A-Za-z0-9_]{3,32}$`, then ASCII-lowercased. Only the lowercase form is stored, signed in device lists and compared. Routes that must not reveal which names exist (`salt`, `login`, `accounts/confirm`, `recovery/start`, `recovery/finish`) treat any other string as an unknown account, not a `400`. `POST /v1/accounts` answers `400`. |
+| Authentication | `Authorization: Bearer <token>`: 32 random bytes, 43 base64url characters, stored only as SHA-256. No cookies. A missing, malformed or unknown token is `401 invalid_credentials`. Tokens never expire. |
+| Authenticator code | Exactly six ASCII digits as a JSON string (`"007890"`). Anything else is `400`. |
+| Errors | `{ "error": "<code>" }` with the status from §8.3. Messages never echo input. `429` carries `Retry-After` (whole seconds). |
+| Success | `204` with no body when there is no data, otherwise `200` with JSON. |
+| Unknown routes | `404 {"error":"invalid_request"}`. A URL that cannot be parsed (for example malformed percent-encoding) is `400 invalid_request`. Neither echoes the path. |
+| Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them. Over the limit is `413 too_large`. |
+| Client address | The socket address, or, only when `ORBIT_TRUST_PROXY` is `1` or `true`, the leftmost `X-Forwarded-For` entry (Fastify `trustProxy: true` trusts every hop). Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
+| Time | Milliseconds since the epoch from the server clock. |
+| CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type`. |
+| Logs | One line per request: `requestId`, method, route template, status, latency. Never an address, username, token, header, query string or body. |
+
+### 8.2 Routes
+
+18 routes. "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
+Errors lists the codes the route can answer beyond the ones every route can: `invalid_request` for a body that
+fails validation, `too_large` over the body limit, and `internal` for a server fault (garbage input never causes
+one). A route marked hashing can also answer `busy` (§8.7), and a route marked limited can answer `rate_limited`.
+
+| Method and path | Auth | Request | Response | Errors |
+|---|---|---|---|---|
+| `GET /v1/health` | none | none | `200 {ok: true}` | none |
+| `GET /v1/signup/challenge` | none | none | `200 SignupChallengeResponse` (`challenge`, `difficultyBits`, `expiresAt`) | none |
+| `POST /v1/accounts` | none | `CreateAccountRequest` (`username`, `salt`, `authKey`, `recoveryAuthKey`, `identityKey`, `pow {challenge, nonce}`) | `200 {totp: {secret, otpauthUri}}` | `invalid_pow` 400, `username_unavailable` 409, `rate_limited`, `busy` |
+| `POST /v1/accounts/confirm` | none | `ConfirmAccountRequest` (`username`, `authKey`, `code`, `signedPreKey`, `oneTimePreKeys`, `signedDeviceList`, `backup`) | `200 {token, deviceId}` (`deviceId` is 1) | `invalid_credentials` (unknown, active or expired name, wrong `authKey` or code), `bad_signature` 422, `rate_limited`, `busy` |
+| `POST /v1/auth/salt` | none | `{username}` | `200 {salt}`: the stored salt of an active account, otherwise the fake salt | `rate_limited` (60 a minute per IP prefix) |
+| `POST /v1/login` | none | `{username, authKey, code}` | `200 {token, deviceId}` | `invalid_credentials` (every failure alike), `too_many_devices` 409, `rate_limited`, `busy` |
+| `GET /v1/devices` | Bearer | none | `200 {devices: [{id, createdAt}], deviceList: SignedDeviceListWire or null, deviceListVersion}` | `invalid_credentials` |
+| `DELETE /v1/devices/:id` | Bearer | `:id` is a canonical decimal in 0 … 2^32−1 | `204`, also when the account has no such device | `invalid_credentials`, `invalid_request` (bad id) |
+| `PUT /v1/device-list` | Bearer | `SignedDeviceListWire` (`username`, `version`, `deviceIds`, `signature`) | `200 {version}` | `invalid_credentials`, `bad_signature` 422 (also a `username` that is not the account's), `stale_device_list` 409, `unknown_device` 422 |
+| `PUT /v1/keys` | Bearer | `{signedPreKey?, oneTimePreKeys?}` for the calling device | `200 {oneTimePreKeys: n}`, the stored count | `invalid_credentials`, `bad_signature` 422, `duplicate_prekey` 409; `invalid_request` also when the device would hold more than 200 |
+| `GET /v1/keys/count` | Bearer | none | `200 {oneTimePreKeys: n}` | `invalid_credentials` |
+| `PUT /v1/backup` | Bearer | `{backup, baseVersion}` | `200 {version}` | `invalid_credentials`, `version_conflict` 409; 6 MiB limit |
+| `GET /v1/backup` | Bearer | none | `200 {backup, version}` | `invalid_credentials` |
+| `PUT /v1/password` | Bearer | `{currentAuthKey, newSalt, newAuthKey}` | `204` | `invalid_credentials` (wrong `currentAuthKey`), `rate_limited`, `busy` |
+| `PUT /v1/recovery` | Bearer | `{currentAuthKey, newRecoveryAuthKey, backup, baseVersion}` | `200 {version}` | `invalid_credentials`, `version_conflict` 409, `rate_limited`, `busy`; 6 MiB limit |
+| `POST /v1/recovery/start` | none | `{username, recoveryAuthKey}` | `200 {totp: {secret, otpauthUri}, backup, backupVersion, deviceListVersion}` | `invalid_credentials` (every failure alike), `rate_limited` |
+| `POST /v1/recovery/finish` | none | `RecoveryFinishRequest` (`username`, `recoveryAuthKey`, `newSalt`, `newAuthKey`, `code`, `signedPreKey`, `oneTimePreKeys`, `signedDeviceList`, `backup`, `backupBaseVersion`) | `200 {token, deviceId}` | `invalid_credentials`, `bad_signature` 422, `stale_device_list` 409, `version_conflict` 409, `rate_limited`, `busy`; 6 MiB limit |
+| `DELETE /v1/account` | Bearer | `{authKey, code}` | `204` | `invalid_credentials`, `rate_limited`, `busy` |
+
+Notes on single routes:
+
+- `version_conflict` and `stale_device_list` carry no current version, only the code. The client re-reads
+  `GET /v1/backup` or `GET /v1/devices`.
+- `PUT /v1/keys`: a signed prekey is `{id, publicKey, signature}` with `id` in 0 … 2^32−1, and its signature is
+  checked against the account's identity key (§4.2). It replaces the device's current one. One-time prekeys are at
+  most 100 per request and 200 stored per device, with ids in 1 … 2^32−1, unique per device.
+- `PUT /v1/backup`, `PUT /v1/recovery`: the box must start `0x01` and be 41 bytes to 4 MiB (4 194 304). The server
+  cannot decrypt it. `baseVersion` must equal the stored version; the stored version then increases by one.
+  `PUT /v1/recovery` replaces the recovery verifier and the backup in one statement.
+- `PUT /v1/password`: the current `authKey` is required, so a stolen token alone cannot change the password. No
+  other device is signed out.
+- `POST /v1/accounts`: the `totp.secret` is 20 random bytes in unpadded base32 (32 characters), and `otpauthUri` is
+  `otpauth://totp/Orbit:<username>?secret=<secret>&issuer=Orbit&algorithm=SHA1&digits=6&period=30`. The secret is
+  shown here and by `recovery/start` only. A pending account expires after 3 600 000 ms.
+- `POST /v1/accounts/confirm` is `401` for a name that is unknown, already active, deleted or past its expiry, so a
+  client cannot learn which. It needs `version` 1 and `deviceIds` exactly `[1]` in the list, for the account's own
+  name, a signed prekey signed by the identity key, and a backup.
+- `DELETE /v1/account` retires the name: its `HMAC-SHA-256` under the retired-name subkey goes into
+  `retired_usernames`, and `POST /v1/accounts` answers `409 username_unavailable` for it from then on.
+
+### 8.3 Error codes
+
+Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `invalid_request` | 400 | Body fails the schema, wrong length or encoding, malformed URL, unsupported media type. Also an unknown route, with status 404. |
+| `invalid_credentials` | 401 | Any wrong or unknown username, password, code or recovery key. Also a missing or unknown token. |
+| `invalid_pow` | 400 | Bad, forged, expired or already used challenge, or a wrong nonce. |
+| `username_unavailable` | 409 | Taken, pending or retired. The three cases are indistinguishable. |
+| `version_conflict` | 409 | Backup `baseVersion` (or `backupBaseVersion`) differs from the stored version. |
+| `stale_device_list` | 409 | List version is not the stored version + 1. |
+| `duplicate_prekey` | 409 | A one-time prekey id is already stored for the device. |
+| `too_many_devices` | 409 | The account already has 64 device rows. |
+| `unknown_device` | 422 | A listed device id is not a device of this account. |
+| `bad_signature` | 422 | A prekey or device-list signature does not verify. |
+| `too_large` | 413 | Body over the limit. |
+| `rate_limited` | 429 | A limiter tripped. `Retry-After` is set. |
+| `busy` | 503 | The password-hashing queue is full, or its workers cannot start. |
+| `internal` | 500 | An unexpected server fault. Not caused by malformed input; the hardening tests send garbage to every route and expect none. |
+
+### 8.4 Sign-up challenge
+
+`GET /v1/signup/challenge` returns a stateless, MAC-signed challenge. The server stores nothing when it issues one.
+
+```
+challenge = 0x01 ‖ u64be(expiresAt) ‖ random16 ‖ HMAC-SHA-256(powKey, 0x01 ‖ u64be(expiresAt) ‖ random16)
+```
+
+That is 57 bytes, 76 base64url characters. `powKey` is the PoW subkey (§8.6), `expiresAt` is the server time in ms plus
+300 000. The solver finds an integer `nonce ≥ 0` such that
+`leadingZeroBits(SHA-256(challenge bytes ‖ u64be(nonce))) ≥ difficultyBits` (default 20), as in §4.14, over the 57
+decoded bytes. `POST /v1/accounts` redeems it. Redeeming fails (`invalid_pow`) unless, in this order: the text is
+the canonical encoding of 57 bytes, the MAC verifies, the version byte is `0x01`, `now < expiresAt`, the challenge is
+not in the spent set, and the nonce solves it. A redeemed challenge stays in an in-memory spent set until it expires.
+
+### 8.5 Sequences
+
+**Sign-up.** The client picks a username, a 16-byte salt and a recovery code, derives `authKey`
+(`Argon2id(password, salt)`, §4.11), `recoveryAuthKey` and the backup key, and generates its identity key.
+
+1. `GET /v1/signup/challenge`, solve it.
+2. `POST /v1/accounts`. Checks in order: the per-IP-prefix sign-up limit (every request that reaches the route
+   counts), body shape, challenge, then one server-side password hash (so a taken name costs the same work as a free
+   one), then the insert. The account is `pending`.
+3. The user adds the authenticator secret and reads a code. `POST /v1/accounts/confirm` checks `authKey`, then the
+   code (read-only), then the shapes and signatures, and only then in one transaction consumes the code's step,
+   activates the account, creates device 1 with its prekeys, stores list version 1 `[1]` and backup version 1, and
+   returns the token. A request with a wrong code or a bad signature changes nothing.
+
+**Login (one request).**
+
+1. `POST /v1/auth/salt` gives the 16-byte salt (real or fake, same shape) and the client derives `authKey`.
+2. `POST /v1/login {username, authKey, code}`. In order: the failure guard reserves an attempt (limited is `429`,
+   the same for known and unknown names); one server-side hash runs against the stored verifier, or against a
+   fixed dummy for an unknown, pending, deleted or invalid name; then the code is checked read-only against the
+   decrypted secret; any failure is `401 invalid_credentials`. On success one transaction locks the account row,
+   consumes the TOTP step (a code is accepted only for a step above `last_totp_step`), enforces the 64-device limit
+   and creates the device and token.
+3. The new device has no prekeys and is not in the signed device list. An existing device publishes a new signed
+   list that names it (`PUT /v1/device-list`).
+
+**Recovery.** A user with the recovery code but not the password or the authenticator.
+
+1. `POST /v1/recovery/start {username, recoveryAuthKey}`. If the verifier matches, the server stores a fresh pending
+   TOTP secret (overwriting an earlier one) and returns it with the backup, `backupVersion` and `deviceListVersion`.
+   The client decrypts the backup with the key derived from the recovery code to get the identity key.
+2. `POST /v1/recovery/finish`. The server runs, in this order:
+   1. cheap shape checks (field decoding, versions, the list's username), each a `400` for every account;
+   2. the failure ticket (`429` when limited);
+   3. the recovery-key comparison, run for every username, against a dummy for any name that is not an active
+      account;
+   4. the pending secret (none, for example before any `start`, is `401`);
+   5. a read-only check of the code against the pending secret;
+   6. the heavy decoding (prekeys, backup) and the signature checks on the signed prekey and device list, then the
+      list version (stored + 1), the list's single id (the id the account's counter hands out next) and
+      `backupBaseVersion`;
+   7. the Argon2 hash of the new `authKey`;
+   8. one transaction under the account row lock that re-checks the recovery key and the pending secret, consumes the
+      TOTP step against the pending secret, deletes every device (tokens and prekeys go with them), creates the new
+      device, and stores the new salt and verifier, the promoted TOTP secret, the new list and the new backup
+      (version + 1). A failure anywhere rolls all of it back.
+3. Old tokens, the old password and the old authenticator are dead. The recovery code stays valid; the client should
+   offer `PUT /v1/recovery` to replace it.
+
+**Password change, recovery-code regeneration, account deletion** need a token and also the current `authKey`
+(deletion also needs a fresh code). They share the failure guard keyed by the account's username, and deletion removes
+the account, its devices and prekeys in one transaction.
+
+### 8.6 Server secrets and subkeys
+
+`ORBIT_MASTER_KEY` is 32 bytes (base64url). Subkeys are `HKDF(master, empty salt, info, 32)` (§1).
+
+| Subkey | Info label | Used for |
+|---|---|---|
+| fake-salt key | `Orbit_Server_FakeSalt_v1` | `HMAC-SHA-256(key, utf8(name))[0..16]`: the salt returned for any name without an active account. `name` is the normalised username, or for input that is not a valid username its raw spelling with only ASCII `A–Z` lowercased (a Unicode lowercase would map U+212A to `k` and collide with a real name). |
+| PoW key | `Orbit_Server_PowChallenge_v1` | The MAC on sign-up challenges (§8.4) |
+| retired-name key | `Orbit_Server_RetiredName_v1` | `HMAC-SHA-256(key, utf8(username))`, the only trace of a deleted username |
+| TOTP key | `Orbit_Server_TotpKey_v1` | Encrypts TOTP secrets at rest |
+
+Other stored values:
+
+| Value | Construction |
+|---|---|
+| TOTP secret at rest | XChaCha20-Poly1305 box (§1) under the TOTP key, associated data `Orbit_Server_Totp_v1` ‖ utf8(accountId) |
+| TOTP | RFC 6238: HMAC-SHA-1 (from `node:crypto`), 6 digits, 30 s step, 20-byte secret. Steps `t-1`, `t`, `t+1` are accepted, all three compared in constant time. The step used must be above the account's `last_totp_step`, and the row is updated in the same statement, so one code works once and codes cannot go backwards. |
+| Password verifier | `Argon2id(authKey, kdfSalt)` with a random 16-byte `kdfSalt`, ops 2, 19 922 944 bytes (19 MiB) by default, stored per row with its parameters. It runs in a worker thread. |
+| Recovery verifier | `SHA-256(utf8("Orbit_Server_RecoveryVerifier_v1") ‖ recoveryAuthKey)`, compared by hashing both sides and using `timingSafeEqual` |
+| Session token | 32 random bytes; the database holds `SHA-256(token)` |
+
+### 8.7 Limits
+
+| Item | Value |
+|---|---|
+| Devices per account | 64 (a 65th login is `409 too_many_devices`). Device ids come from a counter and are never reused. |
+| One-time prekeys | 100 per request, 200 stored per device |
+| Backup box | starts `0x01`, 41 bytes to 4 194 304 |
+| Sign-up | 5 per hour per IP prefix. Counted before the body is read, so malformed and oversized requests count. A request that is turned away is not counted again. |
+| Failures | 10 per rolling hour per username key and 30 per rolling hour per IP prefix. The attempt is reserved before hashing, so attempts still in flight count toward the limits. `ticket.fail()` records a failure, anything else releases the reservation. Used by login, sign-up confirm, password change, recovery-code regeneration, recovery start and finish, and account deletion. The username key is the normalised name, or the ASCII-lowercased raw string for an invalid name; it exists for unknown names too. While limited, correct credentials also get `429`. |
+| Salt lookups | 60 per minute per IP prefix, counted for every request that reaches the route |
+| Limiter memory | Each limiter holds at most 10 000 keys (§8.9 on eviction) |
+| Password hashing | Pool of `worker_threads` (default `min(4, cpus)`), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
+| Pending account lifetime | 3 600 000 ms |
+| Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
+
+### 8.8 Device list semantics
+
+- The signed list is the only source of device membership. The server stores and serves it; it holds no key to sign
+  one and cannot add a device to it.
+- `PUT /v1/device-list` accepts a list only when its username is the account's, its signature verifies under the
+  stored identity key, its version is exactly the stored version + 1 (the first list is version 1), and every listed
+  id is a device row of this account. The version check and the write are one compare-and-set, so of two writers
+  with the same version one gets `409`. A rejected list does not use up its version.
+- `DELETE /v1/devices/:id` removes the device row, its token and its prekeys, and nothing else. It works on the
+  caller's own device (that is logout). The signed list is unchanged, so a deleted device can stay named in the list
+  until the owner signs a new one.
+- A login creates a device that has no prekeys and is not in the list until an existing device publishes a list that
+  names it.
+- Device ids repeat across accounts. Every device query is keyed by `(account, id)`.
+
+### 8.9 Known limitations (plan 02)
+
+1. **Per-account lockout can be used against the owner.** The failure counters are keyed by username, so anyone who
+   knows a name can fail on purpose and lock that account out of login, recovery start and finish, password change,
+   recovery-code regeneration and account deletion (all share the counter) for up to an hour per limit window. The
+   per-IP limit and the one-hour window bound it. Devices that are already signed in keep working for everything
+   that does not need the counter (messages in later plans, backup, keys, device list). In-flight attempts count
+   toward the limits, so a burst can trip them before any failure is recorded.
+2. **No master-key rotation.** Changing `ORBIT_MASTER_KEY` changes every fake salt, makes stored TOTP secrets
+   undecryptable and makes every retired username available again. Back the key up; losing it loses all accounts.
+3. **Tokens never expire.** The server keeps no last-seen data. A token ends only when its device is removed, after a
+   recovery reset, or when the account is deleted.
+4. **TOTP step monotonicity rejects a second login in the same step.** A code is accepted only for a step above the
+   last one used, so two sign-ins or a sign-in and a deletion within one 30 s window (or a code from step `t`
+   after one from `t+1`) fail. The client must wait for the next code.
+5. **The username counter map evicts the oldest keys under a flood.** At 10 000 keys a limiter makes room by dropping
+   expired keys, then the oldest key that is not limited, and only then the oldest key. An attacker who fills the
+   map with limited keys (10 failures each for usernames) can push one out.
+6. **`POST /v1/recovery/finish` takes up to 6 MiB without authentication.** The body is read and schema-validated
+   before the failure guard runs, so this is a bandwidth-bounded resource exposure. The same limit applies to
+   `PUT /v1/backup` and `PUT /v1/recovery`, which need a token.
+7. **A deleted device can stay named in the signed list** until the owner re-signs it (§8.8).
+8. **A write racing an account deletion gets `409`, not `401`.** `PUT /v1/backup` and `PUT /v1/device-list` that
+   authenticated just before the account was deleted answer `version_conflict` or `stale_device_list`, where a
+   revoked-token `401` would be tidier. Later requests with that token get `401`.
+9. **Rate limiters are in memory and per process.** A restart resets them, and several instances do not share them.
+   The pending-sign-up sweeper and the spent-challenge set are per process too, so with several instances a solved
+   challenge can be redeemed once on each.
+10. **A pending sign-up holds its username for an hour**, so a name can be reserved briefly without ever being
+    confirmed. The per-IP sign-up limit bounds how many.
+11. **`version_conflict` carries no current version** (design §5.9 describes one); the client re-reads.
+12. **`ORBIT_TRUST_PROXY` trusts the whole `X-Forwarded-For` chain.** The address used for the IP limits is the leftmost
+    entry, which a client can choose unless the proxy in front overwrites the header. Turn it on only behind a proxy
+    that does, otherwise the IP limits (not the per-username ones) can be sidestepped.

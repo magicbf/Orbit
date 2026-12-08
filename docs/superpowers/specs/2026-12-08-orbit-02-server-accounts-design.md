@@ -101,7 +101,8 @@ and `pg`.
 - Usernames: `^[A-Za-z0-9_]{3,32}$`, then ASCII-lowercased. The lowercase form is the only form stored, signed in
   device lists, and used in safety numbers. Anything else is `invalid_request`.
 - Errors: `{ "error": "<code>" }` with a status from the table in §5.10. Messages never echo input.
-- Body limits: 64 KiB by default, 6 MiB for `PUT /v1/backup`.
+- Body limits: 64 KiB by default, 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and
+  `POST /v1/recovery/finish`. (Amended in Task 16: the last two also carry a backup of up to 4 MiB.)
 - Time comes from an injected clock so tests can move it.
 
 ### 5.3 Server secrets
