@@ -153,6 +153,7 @@ describe('sealed sender', () => {
     expect(t({ type: 4 as never })).toBe('bad_length');
     expect(t({ type: 0 as never })).toBe('bad_length');
     expect(codeOf(() => sealSender(new Uint8Array(3), content))).toBe('bad_length');
+    expect(t({ senderUsername: 'ab\ud800c' })).toBe('bad_length'); // lone surrogate
     expect(t({ senderUsername: 'a'.repeat(255) })).toBeUndefined();
   });
 
@@ -169,5 +170,8 @@ describe('sealed sender', () => {
     expect(open(Uint8Array.of(1, 0, 0, 0, 0, 1, 1))).toBe('bad_length'); // empty username
     expect(open(Uint8Array.of(1, 5, 0x61))).toBe('bad_length'); // short read
     expect(open(new Uint8Array(0))).toBe('bad_length');
+    // invalid UTF-8 in the username (lone 0xFF) must not be rewritten to U+FFFD
+    expect(open(concat(Uint8Array.of(1, 1, 0xff, 0, 0, 0, 1, 1), randomBytes(3)))).toBe('bad_length');
+    expect(open(concat(Uint8Array.of(1, 2, 0xc3, 0x28, 0, 0, 0, 1, 1), randomBytes(3)))).toBe('bad_length');
   });
 });

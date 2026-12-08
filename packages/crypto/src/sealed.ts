@@ -1,4 +1,4 @@
-import { ByteReader, concat, fromUtf8, u32be, u8, utf8, type Bytes } from './bytes';
+import { ByteReader, concat, u32be, u8, utf8, type Bytes } from './bytes';
 import { CryptoError } from './errors';
 import { identityDhPublic, type IdentityKeyPair } from './identity';
 import { aeadDecrypt, aeadEncrypt, hkdf, x25519, x25519KeyPair, type KeyPair } from './primitives';
@@ -17,6 +17,17 @@ export interface SealedSenderContent {
   senderDeviceId: number;
   type: 1 | 2 | 3;
   body: Bytes;
+}
+
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+
+/** Strict decode: malformed UTF-8 is an error, never rewritten to U+FFFD. */
+function decodeUsername(b: Bytes): string {
+  try {
+    return STRICT_UTF8.decode(b);
+  } catch {
+    throw new CryptoError('bad_length', 'username is not valid UTF-8');
+  }
 }
 
 function sealKey(shared: Bytes, ephPub: Bytes, recipientPub: Bytes, context: string): Bytes {
@@ -59,6 +70,8 @@ function isMessageType(t: number): t is 1 | 2 | 3 {
 export function sealSender(recipientIdentityKey: Bytes, c: SealedSenderContent): Bytes {
   const name = utf8(c.senderUsername);
   if (name.length < 1 || name.length > MAX_USERNAME_BYTES) throw new CryptoError('bad_length');
+  // Lone surrogates are encoded as U+FFFD by TextEncoder; reject rather than send a different name.
+  if (decodeUsername(name) !== c.senderUsername) throw new CryptoError('bad_length');
   if (!isMessageType(c.type)) throw new CryptoError('bad_length');
   const inner = concat(
     Uint8Array.of(SEALED_SENDER_VERSION),
@@ -77,7 +90,7 @@ export function openSealedSender(ours: IdentityKeyPair, envelope: Bytes): Sealed
   if (r.u8() !== SEALED_SENDER_VERSION) throw new CryptoError('bad_version');
   const nameLen = r.u8();
   if (nameLen < 1) throw new CryptoError('bad_length');
-  const senderUsername = fromUtf8(r.bytes(nameLen));
+  const senderUsername = decodeUsername(r.bytes(nameLen));
   const senderDeviceId = r.u32();
   const type = r.u8();
   if (!isMessageType(type)) throw new CryptoError('bad_version');
