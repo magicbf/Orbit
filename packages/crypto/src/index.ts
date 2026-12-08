@@ -8,5 +8,6 @@ export * from './ratchet';
 export * from './session';
 export * from './senderkeys';
 export * from './sealed';
+export * from './devicelist';
 export * from './safety';
 export * from './secrets';
