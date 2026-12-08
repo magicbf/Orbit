@@ -1,16 +1,87 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { normalizeUsername, schemas, type CreateAccountRequest, type CreateAccountResponse } from '@orbit/protocol';
-import { isUsernameRetired } from '../accounts';
+import { CryptoError, verifyDeviceList, verifyPreKeyBundle, type Bytes } from '@orbit/crypto';
+import {
+  normalizeUsername,
+  schemas,
+  type ConfirmAccountRequest,
+  type CreateAccountRequest,
+  type CreateAccountResponse,
+  type SessionResponse,
+} from '@orbit/protocol';
+import { consumeTotp, createDevice, isUsernameRetired } from '../accounts';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
 import { ipPrefix } from '../ratelimit';
-import { encryptTotpSecret, recoveryVerifier } from '../secrets';
-import { base32Encode, generateTotpSecret, otpauthUri } from '../totp';
+import { decryptTotpSecret, encryptTotpSecret, recoveryVerifier } from '../secrets';
+import { base32Encode, generateTotpSecret, matchTotp, otpauthUri } from '../totp';
 import { b64in } from '../wire';
 
 /** Postgres SQLSTATE for a unique-constraint violation. */
 const UNIQUE_VIOLATION = '23505';
+
+const BACKUP_VERSION_BYTE = 0x01;
+const BACKUP_MIN_BYTES = 41;
+const BACKUP_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Runs a crypto check; a failed signature is `bad_signature`, any other crypto error a malformed request. */
+function checkSignature(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof CryptoError) {
+      throw new ApiError(err.code === 'bad_signature' ? 'bad_signature' : 'invalid_request');
+    }
+    throw err;
+  }
+}
+
+/**
+ * Everything about a confirm request that can be checked without side effects: shapes,
+ * lengths, and both signatures against the account's identity key. Returns the decoded
+ * device-list signature and backup box for storage.
+ */
+function validateConfirm(
+  body: ConfirmAccountRequest,
+  username: string,
+  identityKey: Bytes,
+): { listSignature: Bytes; backup: Bytes } {
+  const spk = body.signedPreKey;
+  const signedPreKey = b64in(spk.publicKey, 32);
+  const signedPreKeySignature = b64in(spk.signature, 64);
+  const seen = new Set<number>();
+  for (const k of body.oneTimePreKeys) {
+    b64in(k.publicKey, 32);
+    if (seen.has(k.id)) throw new ApiError('invalid_request');
+    seen.add(k.id);
+  }
+  const list = body.signedDeviceList;
+  const listSignature = b64in(list.signature, 64);
+  const backup = b64in(body.backup);
+  if (
+    backup[0] !== BACKUP_VERSION_BYTE ||
+    backup.length < BACKUP_MIN_BYTES ||
+    backup.length > BACKUP_MAX_BYTES
+  ) {
+    throw new ApiError('invalid_request');
+  }
+
+  // The first list is version 1 and names exactly device 1, for this account's own name.
+  if (list.username !== username || list.version !== 1 || list.deviceIds.length !== 1 || list.deviceIds[0] !== 1) {
+    throw new ApiError('invalid_request');
+  }
+  checkSignature(() =>
+    verifyPreKeyBundle({ identityKey, signedPreKeyId: spk.id, signedPreKey, signedPreKeySignature }),
+  );
+  checkSignature(() => {
+    verifyDeviceList(
+      identityKey,
+      { list: { username: list.username, version: list.version, deviceIds: list.deviceIds }, signature: listSignature },
+      1,
+    );
+  });
+  return { listSignature, backup };
+}
 
 export async function registerSignupRoutes(app: FastifyInstance): Promise<void> {
   const { ctx } = app;
@@ -87,6 +158,83 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
 
       const secret = base32Encode(totpSecret);
       return { totp: { secret, otpauthUri: otpauthUri(username, secret) } };
+    },
+  );
+  app.post<{ Body: ConfirmAccountRequest }>(
+    '/v1/accounts/confirm',
+    { schema: { body: schemas.confirmAccount } },
+    async (req): Promise<SessionResponse> => {
+      const body = req.body;
+      // An input that is not a valid username is an unknown account, not a 400: the answer
+      // must not reveal which names exist or what shapes are valid.
+      const username = normalizeUsername(body.username);
+      const failKey = username ?? body.username;
+      const prefix = ipPrefix(req.ip);
+
+      const wait = ctx.failures.retryAfter(failKey, prefix);
+      if (wait > 0) throw new ApiError('rate_limited', wait);
+
+      const authKey = b64in(body.authKey, 32);
+      const fail = (): never => {
+        ctx.failures.fail(failKey, prefix);
+        throw new ApiError('invalid_credentials');
+      };
+
+      // Live means pending and not yet expired; the sweeper and sign-up treat `<= now` as expired.
+      const { rows } =
+        username === null
+          ? { rows: [] }
+          : await ctx.pool.query(
+              `SELECT id, identity_key, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
+                 FROM accounts WHERE username = $1 AND state = 'pending' AND pending_expires_at > $2`,
+              [username, ctx.now()],
+            );
+      const account = rows[0];
+
+      // One password hash whether or not the account exists.
+      const passwordOk = await ctx.credentials.check(
+        account === undefined
+          ? null
+          : {
+              password_verifier: new Uint8Array(account.password_verifier),
+              kdf_salt: new Uint8Array(account.kdf_salt),
+              kdf_ops: account.kdf_ops,
+              kdf_mem: account.kdf_mem,
+            },
+        authKey,
+      );
+      if (account === undefined || !passwordOk) return fail();
+
+      // Only after the password: a read-only check of the code, so a wrong code is a 401
+      // whatever else is wrong with the request. The step is consumed later, in the transaction.
+      const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
+      if (matchTotp(totpSecret, body.code, ctx.now()) === null) return fail();
+
+      // Nothing above or in this call has changed anything yet. A request that is malformed or
+      // badly signed is rejected here, so it neither consumes the code nor touches the account.
+      const identityKey = new Uint8Array(account.identity_key);
+      const { listSignature, backup } = validateConfirm(body, username as string, identityKey);
+
+      const now = ctx.now();
+      const session = await withTx(ctx.pool, async (tx) => {
+        // Consuming the code row-locks the account, so a parallel confirm with the same code
+        // waits here and then fails the step comparison.
+        if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
+        const activated = await tx.query(
+          `UPDATE accounts SET state = 'active', pending_expires_at = NULL,
+                  device_list_version = 1, device_list_ids = '{1}', device_list_signature = $2,
+                  backup = $3, backup_version = 1
+            WHERE id = $1 AND state = 'pending' AND pending_expires_at > $4`,
+          [account.id, Buffer.from(listSignature), Buffer.from(backup), now],
+        );
+        if (activated.rowCount !== 1) return null;
+        return createDevice(tx, ctx, account.id, {
+          signedPreKey: body.signedPreKey,
+          oneTimePreKeys: body.oneTimePreKeys,
+        });
+      });
+      if (session === null) return fail();
+      return { token: session.token, deviceId: session.deviceId };
     },
   );
 }

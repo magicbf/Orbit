@@ -17,11 +17,13 @@ import {
   type IdentityKeyPair,
 } from '@orbit/crypto';
 import type {
+  ConfirmAccountRequest,
   CreateAccountRequest,
   OneTimePreKeyWire,
   SignedDeviceListWire,
   SignedPreKeyWire,
 } from '@orbit/protocol';
+import { hotp, totpStep } from '../../src/totp';
 import type { FakeClock } from './clock';
 import { http } from './http';
 
@@ -110,4 +112,59 @@ export async function beginSignup(
     opts,
   );
   return { status: res.status, body: res.body };
+}
+
+const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Decode(text: string): Bytes {
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const ch of text) {
+    buffer = (buffer << 5) | BASE32.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      out.push((buffer >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+/** The authenticator code for the 30 s step containing `nowMs`. */
+export function totpCode(secretBase32: string, nowMs: number): string {
+  return hotp(base32Decode(secretBase32), totpStep(nowMs));
+}
+
+/** A valid confirm request: signed prekey id 1, 20 one-time prekeys, list version 1 `[1]`, a backup. */
+export function confirmBody(f: Fixture, code: string): ConfirmAccountRequest {
+  return {
+    username: f.username,
+    authKey: toBase64Url(f.authKey),
+    code,
+    signedPreKey: signedPreKeyWire(f, 1),
+    oneTimePreKeys: oneTimePreKeysWire(1, 20),
+    signedDeviceList: signedListWire(f, 1, [1]),
+    backup: backupWire(f),
+  };
+}
+
+/** Begins and confirms a sign-up for the fixture; the account ends up active with device 1. */
+export async function signUp(
+  app: FastifyInstance,
+  clock: FakeClock,
+  f: Fixture,
+  opts: { ip?: string } = {},
+): Promise<{ token: string; deviceId: number; totpSecret: string }> {
+  const begun = await beginSignup(app, clock, f, opts);
+  if (begun.status !== 200) throw new Error(`sign-up begin failed with ${begun.status}`);
+  const totpSecret: string = begun.body.totp.secret;
+  const res = await http(app).post(
+    '/v1/accounts/confirm',
+    confirmBody(f, totpCode(totpSecret, clock.now())),
+    undefined,
+    opts,
+  );
+  if (res.status !== 200) throw new Error(`sign-up confirm failed with ${res.status}`);
+  return { token: res.body.token, deviceId: res.body.deviceId, totpSecret };
 }
