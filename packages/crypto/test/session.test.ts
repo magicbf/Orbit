@@ -133,7 +133,7 @@ describe('first message and reply', () => {
 
     const r2 = decryptPreKeyMessage(bob.identity, bob.lookup, m2.body, r1.session);
     expect(fromUtf8(r2.plaintext)).toBe('second');
-    expect(r2.usedOneTimePreKeyId).toBe(101);
+    expect(r2.usedOneTimePreKeyId).toBe(0);
     let bobSession = r2.session;
 
     const reply = send(bobSession, 'reply');
@@ -256,6 +256,19 @@ describe('tampering', () => {
     );
     expect(serializeSession(r1.session)).toBe(before);
     expect(fromUtf8(decryptPreKeyMessage(bob.identity, bob.lookup, m2.body, r1.session).plaintext)).toBe('two');
+  });
+
+  it('reports no one-time prekey on the existing-session path, even with a rewritten opkId', () => {
+    const aliceId = generateIdentityKeyPair();
+    const bob = makeBob();
+    const m1 = send(createInitiatorSession(aliceId, bob.bundle), 'one');
+    const m2 = send(m1.session, 'two');
+    const r1 = decryptPreKeyMessage(bob.identity, bob.lookup, m1.body);
+    const rewritten = m2.body.slice();
+    rewritten.set([0, 0, 0, 102], 69); // another of Bob's one-time prekey ids
+    const r2 = decryptPreKeyMessage(bob.identity, bob.lookup, rewritten, r1.session);
+    expect(fromUtf8(r2.plaintext)).toBe('two');
+    expect(r2.usedOneTimePreKeyId).toBe(0);
   });
 
   it('rejects a prekey message whose identity key differs from the existing session with the same base key', () => {

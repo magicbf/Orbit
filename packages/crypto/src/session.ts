@@ -130,7 +130,9 @@ function parsePreKeyMessage(body: Bytes): PreKeyMessage {
  * Decrypts a PreKey (type 2) message. If `existing` was built from the same base key, the inner message is
  * decrypted with it (so replays fail with `duplicate_message`); otherwise a new responder session is built.
  * The caller deletes the used one-time prekey only after this succeeds, and decides whether a new session
- * replaces `existing`.
+ * replaces `existing`. `usedOneTimePreKeyId` 0 means nothing to delete; on the existing-session path it is always 0,
+ * because the one-time prekey was already consumed when that session was created and the body's prekey ids are not
+ * authenticated there.
  */
 export function decryptPreKeyMessage(
   ours: IdentityKeyPair,
@@ -149,7 +151,7 @@ export function decryptPreKeyMessage(
       session,
       plaintext,
       remoteIdentityKey: session.remoteIdentityKey.slice(),
-      usedOneTimePreKeyId: m.oneTimePreKeyId,
+      usedOneTimePreKeyId: 0,
     };
   }
 
