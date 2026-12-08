@@ -1,0 +1,159 @@
+import { Worker } from 'node:worker_threads';
+import { argon2id, type Bytes } from '@orbit/crypto';
+
+const HASH_LEN = 32;
+
+export interface PasswordHasher {
+  /** Argon2id (v1.3) with a 32-byte output. */
+  hash(secret: Bytes, salt16: Bytes, opsLimit: number, memLimitBytes: number): Promise<Bytes>;
+}
+
+export class BusyError extends Error {
+  constructor() {
+    super('hasher busy');
+    this.name = 'BusyError';
+  }
+}
+
+/** Hashes on the calling thread. For tests only: Argon2id blocks the event loop. */
+export function createInlineHasher(): PasswordHasher {
+  return {
+    hash: (secret, salt16, opsLimit, memLimitBytes) => {
+      try {
+        return Promise.resolve(argon2id(secret, salt16, opsLimit, memLimitBytes, HASH_LEN));
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
+  };
+}
+
+function copy(b: Bytes): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(b.length);
+  out.set(b);
+  return out;
+}
+
+interface Job {
+  id: number;
+  secret: Uint8Array<ArrayBuffer>;
+  salt: Uint8Array<ArrayBuffer>;
+  opsLimit: number;
+  memLimitBytes: number;
+  resolve(out: Bytes): void;
+  reject(err: Error): void;
+}
+
+interface Slot {
+  worker: Worker;
+  job: Job | null;
+}
+
+export interface PoolHasher extends PasswordHasher {
+  close(): Promise<void>;
+  /** Terminates every worker abruptly, as a crash would. For tests only. */
+  killWorkersForTest(): void;
+}
+
+export function createPoolHasher(opts: { workers: number; queueMax: number }): PoolHasher {
+  const workerUrl = new URL('./hasher-worker.mjs', import.meta.url);
+  const queue: Job[] = [];
+  let closed = false;
+  let nextId = 0;
+
+  const spawn = (): Slot => {
+    const slot: Slot = { worker: new Worker(workerUrl), job: null };
+    attach(slot);
+    return slot;
+  };
+
+  const attach = (slot: Slot): void => {
+    const worker = slot.worker;
+    worker.on('message', (msg: { id: number; out?: Uint8Array; error?: string }) => {
+      const job = slot.job;
+      if (slot.worker !== worker || job === null || job.id !== msg.id) return;
+      slot.job = null;
+      if (msg.out !== undefined) job.resolve(new Uint8Array(msg.out));
+      else job.reject(new Error(msg.error ?? 'hash failed'));
+      pump();
+    });
+    const died = (err: Error): void => {
+      if (slot.worker !== worker || closed) return;
+      const job = slot.job;
+      slot.job = null;
+      job?.reject(err);
+      slot.worker = new Worker(workerUrl);
+      attach(slot);
+      pump();
+    };
+    worker.on('error', died);
+    worker.on('exit', (code) => died(new Error(`hash worker exited (${code})`)));
+  };
+
+  const slots: Slot[] = Array.from({ length: opts.workers }, spawn);
+
+  const dispatch = (slot: Slot, job: Job): void => {
+    slot.job = job;
+    slot.worker.postMessage(
+      {
+        id: job.id,
+        secret: job.secret,
+        salt: job.salt,
+        opsLimit: job.opsLimit,
+        memLimitBytes: job.memLimitBytes,
+      },
+      [job.secret.buffer, job.salt.buffer],
+    );
+  };
+
+  const pump = (): void => {
+    for (const slot of slots) {
+      if (closed) return;
+      if (slot.job !== null) continue;
+      const job = queue.shift();
+      if (job === undefined) return;
+      dispatch(slot, job);
+    }
+  };
+
+  return {
+    hash(secret, salt16, opsLimit, memLimitBytes) {
+      if (closed) return Promise.reject(new Error('hasher closed'));
+      return new Promise<Bytes>((resolve, reject) => {
+        const idle = slots.find((s) => s.job === null);
+        if (idle === undefined && queue.length >= opts.queueMax) {
+          reject(new BusyError());
+          return;
+        }
+        // Copies: the buffers are transferred to the worker, the caller's stay intact.
+        const job: Job = {
+          id: nextId++,
+          secret: copy(secret),
+          salt: copy(salt16),
+          opsLimit,
+          memLimitBytes,
+          resolve,
+          reject,
+        };
+        if (idle !== undefined) dispatch(idle, job);
+        else queue.push(job);
+      });
+    },
+
+    async close() {
+      if (closed) return;
+      closed = true;
+      const err = new Error('hasher closed');
+      for (const job of queue.splice(0)) job.reject(err);
+      for (const slot of slots) {
+        slot.job?.reject(err);
+        slot.job = null;
+      }
+      await Promise.all(slots.map((s) => s.worker.terminate()));
+    },
+
+    killWorkersForTest() {
+      for (const slot of slots) void slot.worker.terminate();
+    },
+  };
+}
