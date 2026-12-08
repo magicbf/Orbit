@@ -198,7 +198,7 @@ All counters are in memory (spec §5.3). A restart resets them.
   entry N hops from the right (never the client-chosen leftmost one).
 - **Password hashing never runs on the event loop.** libsodium's Argon2id is synchronous, so a 64 MiB hash would
   stall every other request. Hashing sits behind a `PasswordHasher` interface. Production uses a pool of
-  `worker_threads` (default `min(4, cpus)`), with a bounded queue of 64. A full queue returns `503 busy`. Tests use
+  `worker_threads` (default: available parallelism capped at 4, at least 1), with a bounded queue of 64. A full queue returns `503 busy`. Tests use
   an inline hasher with small parameters, plus one test that exercises the real pool.
 - Server-side verifier parameters are Argon2id with ops 2 and 19 MiB, stored per row (`kdf_ops`, `kdf_mem`) so they
   can be raised later. The `authKey` is already the output of the client's 64 MiB Argon2id, so the server hash only
