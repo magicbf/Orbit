@@ -1,3 +1,5 @@
+import { sha256, toBase64Url, utf8 } from '@orbit/crypto';
+
 /**
  * In-memory rate limiters. Pure: no I/O, no timers, time comes from an injected
  * clock, and expired entries are pruned on access.
@@ -191,6 +193,16 @@ export function admitDistinct(
   pairs.add(pairKey);
   perAccount.add(accountKey);
   return 0;
+}
+
+/**
+ * The key for `admitDistinct`'s pair counter: the account and a fixed-size digest of the target
+ * name (pass the already normalized name key). The name can be as long as a request line, and the
+ * counters hold their keys in memory, so the key must not grow with it; two names share a key
+ * exactly when they are equal strings.
+ */
+export function pairKey(accountId: string, name: string): string {
+  return `${accountId}:${toBase64Url(sha256(utf8(name)))}`;
 }
 
 export interface FailureGuardConfig {

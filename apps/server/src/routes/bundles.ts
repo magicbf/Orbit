@@ -3,7 +3,7 @@ import { normalizeUsername, type BundleDeviceWire, type BundleResponse } from '@
 import { requireDevice } from '../app';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
-import { admitDistinct, ipPrefix } from '../ratelimit';
+import { admitDistinct, ipPrefix, pairKey } from '../ratelimit';
 import { b64out } from '../wire';
 import { nameKey } from './auth';
 
@@ -42,12 +42,8 @@ export async function registerBundleRoutes(app: FastifyInstance): Promise<void> 
       if (ctx.bundleIpLimiter.isLimited(ipKey)) {
         throw new ApiError('rate_limited', ctx.bundleIpLimiter.retryAfterSeconds(ipKey));
       }
-      const wait = admitDistinct(
-        ctx.bundlePairs,
-        ctx.bundleTargets,
-        caller.accountId,
-        `${caller.accountId}:${nameKey(raw)}`,
-      );
+      // Account ids and IP prefixes are fixed-size keys; the name is digested by `pairKey`.
+      const wait = admitDistinct(ctx.bundlePairs, ctx.bundleTargets, caller.accountId, pairKey(caller.accountId, nameKey(raw)));
       if (wait > 0) throw new ApiError('rate_limited', wait);
       ctx.bundleAccountLimiter.add(caller.accountId);
       ctx.bundleIpLimiter.add(ipKey);
@@ -57,7 +53,9 @@ export async function registerBundleRoutes(app: FastifyInstance): Promise<void> 
       const username = normalizeUsername(raw);
       if (username === null) throw new ApiError('not_found');
 
-      // Read-only on account and device rows apart from taking prekeys, so no account lock.
+      // Read-only on account and device rows apart from taking prekeys, so no account lock. The
+      // account and device queries are separate READ COMMITTED statements, yet the answer is
+      // consistent: only devices named by the signed list that was read are returned.
       return withTx(ctx.pool, async (tx) => {
         const acct = await tx.query(
           `SELECT id, identity_key, device_list_version, device_list_ids, device_list_signature

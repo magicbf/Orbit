@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FailureGuard, SlidingWindowCounter, admitDistinct, ipPrefix, type AttemptTicket } from '../src/ratelimit';
+import { FailureGuard, SlidingWindowCounter, admitDistinct, ipPrefix, pairKey, type AttemptTicket } from '../src/ratelimit';
 import { FakeClock } from './helpers/clock';
 
 function fakeClock(start = 1_000_000) {
@@ -457,5 +457,21 @@ describe('admitDistinct', () => {
     expect(admitDistinct(pairs, perAccount, 'b', 'b:x')).toBe(0);
     expect(admitDistinct(pairs, perAccount, 'b', 'b:y')).toBe(0);
     expect(admitDistinct(pairs, perAccount, 'b', 'b:z')).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('pairKey', () => {
+  const id = '3f2b8c1e-0000-4000-8000-000000000000';
+
+  it('has a fixed size however long the name is', () => {
+    expect(pairKey(id, 'a').length).toBe(pairKey(id, 'a'.repeat(16_000)).length);
+    expect(pairKey(id, '').length).toBe(id.length + 1 + 43);
+  });
+
+  it('is equal exactly for equal names of the same account', () => {
+    expect(pairKey(id, 'bob')).toBe(pairKey(id, 'bob'));
+    expect(pairKey(id, 'bob')).not.toBe(pairKey(id, 'bob2'));
+    expect(pairKey(id, 'bob')).not.toBe(pairKey('3f2b8c1e-0000-4000-8000-000000000001', 'bob'));
+    expect(pairKey(id, 'b\u00f6b')).not.toBe(pairKey(id, 'bob'));
   });
 });

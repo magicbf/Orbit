@@ -317,8 +317,28 @@ describe('GET /v1/bundles/:username', () => {
       expect((await c.get('/v1/bundles/b0b!', undefined, ta)).status).toBe(404);
       expect((await c.get('/v1/bundles/x!', undefined, ta)).status).toBe(404);
       expect((await c.get('/v1/bundles/y!', undefined, ta)).status).toBe(429);
-      // A valid name that normalizes to a seen key is the same target.
+      // An already seen target (same ASCII-lowercased spelling) is not a new one.
       expect((await c.get('/v1/bundles/B0B!', undefined, ta)).status).toBe(404);
+    });
+  });
+
+  describe('long names', () => {
+    it('counts a 16 KiB name as one target however often and in whatever case it is fetched', async () => {
+      const { c, ta } = await pair(config({ bundleTargetsPerAccountPerHour: 2 }));
+      const long = 'j'.repeat(16_000);
+      for (const name of [long, long, long.toUpperCase()]) {
+        expect((await c.get(`/v1/bundles/${name}`, undefined, ta)).status).toBe(404);
+      }
+      // One target is used up, so a second new one fits and a third does not.
+      expect((await c.get('/v1/bundles/x!', undefined, ta)).status).toBe(404);
+      expect((await c.get('/v1/bundles/y!', undefined, ta)).status).toBe(429);
+    });
+
+    it('does not break the other routes with a path parameter', async () => {
+      const { c, tb1 } = await pair();
+      const res = await c.del(`/v1/devices/${'9'.repeat(16_000)}`, undefined, tb1);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_request' });
     });
   });
 
