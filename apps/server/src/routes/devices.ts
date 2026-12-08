@@ -6,7 +6,7 @@ import {
   type PutDeviceListResponse,
   type SignedDeviceListWire,
 } from '@orbit/protocol';
-import { checkSignature, loadIdentityKey } from '../accounts';
+import { checkSignature, loadIdentityKey, lockCaller } from '../accounts';
 import { requireDevice } from '../app';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
@@ -50,12 +50,18 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
     const raw = req.params.id;
     if (!DEVICE_ID_PARAM.test(raw) || Number(raw) > U32_MAX) throw new ApiError('invalid_request');
     const id = Number(raw);
-    // A valid id above the column range names no row; skipping the query keeps it a plain 204.
-    // The primary key is (account_id, id): another account's device with this id is never touched.
-    // Its one-time prekeys go with it (ON DELETE CASCADE), and its token is its row.
-    if (id <= INT32_MAX) {
-      await ctx.pool.query('DELETE FROM devices WHERE account_id = $1 AND id = $2', [req.device.accountId, id]);
-    }
+    await withTx(ctx.pool, async (tx) => {
+      // A caller whose own device is gone (removed, or every device replaced by a recovery
+      // reset) deletes nothing: 401. Holding the account lock also orders this deletion with
+      // the other writes that check their caller's device.
+      await lockCaller(tx, req.device);
+      // A valid id above the column range names no row; skipping the query keeps it a plain 204.
+      // The primary key is (account_id, id): another account's device with this id is never touched.
+      // Its one-time prekeys go with it (ON DELETE CASCADE), and its token is its row.
+      if (id <= INT32_MAX) {
+        await tx.query('DELETE FROM devices WHERE account_id = $1 AND id = $2', [req.device.accountId, id]);
+      }
+    });
     return reply.code(204).send();
   });
 
@@ -82,6 +88,8 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
       if (deviceIds.some((id) => id > INT32_MAX)) throw new ApiError('unknown_device');
 
       await withTx(ctx.pool, async (tx) => {
+        // A token revoked since authentication publishes no list.
+        await lockCaller(tx, req.device);
         // The compare-and-set: only the writer that still sees `version - 1` (under the same
         // identity key) wins; a racing writer waits on the row lock, re-checks and matches nothing.
         const cas = await tx.query(

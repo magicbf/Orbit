@@ -24,6 +24,7 @@ import { ipPrefix } from '../ratelimit';
 import { decryptTotpSecret, encryptTotpSecret, recoveryVerifier } from '../secrets';
 import { base32Encode, generateTotpSecret, matchTotp, otpauthUri } from '../totp';
 import { b64in } from '../wire';
+import { nameKey } from './auth';
 
 /** Postgres SQLSTATE for a unique-constraint violation. */
 const UNIQUE_VIOLATION = '23505';
@@ -133,6 +134,10 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
               now,
             ],
           );
+          // Checked again after the insert: an insert that waited on the unique index behind an
+          // account deletion goes through once the deletion commits, and that deletion retired the
+          // name. This new statement sees the committed retirement; the throw rolls the insert back.
+          if (await isUsernameRetired(tx, ctx.keys, username)) throw new ApiError('username_unavailable');
         });
       } catch (err) {
         // A concurrent sign-up for the same name won the unique index.
@@ -154,7 +159,8 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
       // An input that is not a valid username is an unknown account, not a 400: the answer
       // must not reveal which names exist or what shapes are valid.
       const username = normalizeUsername(body.username);
-      const failKey = username ?? body.username;
+      // The same key login uses, so `Bad!` and `bad!` share one counter.
+      const failKey = nameKey(body.username);
       const prefix = ipPrefix(req.ip);
 
       const attempt = ctx.failures.begin(failKey, prefix);
@@ -168,6 +174,8 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
           throw new ApiError('invalid_credentials');
         };
 
+        // The clock is read once, so the expiry check, the code check and the step recorded agree.
+        const now = ctx.now();
         // Live means pending and not yet expired; the sweeper and sign-up treat `<= now` as expired.
         const { rows } =
           username === null
@@ -175,7 +183,7 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
             : await ctx.pool.query(
                 `SELECT id, identity_key, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
                    FROM accounts WHERE username = $1 AND state = 'pending' AND pending_expires_at > $2`,
-                [username, ctx.now()],
+                [username, now],
               );
         const account = rows[0];
 
@@ -196,14 +204,13 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
         // Only after the password: a read-only check of the code, so a wrong code is a 401
         // whatever else is wrong with the request. The step is consumed later, in the transaction.
         const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
-        if (matchTotp(totpSecret, body.code, ctx.now()) === null) return fail();
+        if (matchTotp(totpSecret, body.code, now) === null) return fail();
 
         // Nothing above or in this call has changed anything yet. A request that is malformed or
         // badly signed is rejected here, so it neither consumes the code nor touches the account.
         const identityKey = new Uint8Array(account.identity_key);
         const { listSignature, backup, deviceKeys } = validateConfirm(body, username as string, identityKey);
 
-        const now = ctx.now();
         const session = await withTx(ctx.pool, async (tx) => {
           // Consuming the code row-locks the account, so a parallel confirm with the same code
           // waits here and then fails the step comparison.

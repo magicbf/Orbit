@@ -252,6 +252,23 @@ describe('POST /v1/accounts/confirm', () => {
     expect((await c.post('/v1/accounts/confirm', ghost, undefined, { ip: '198.51.99.1' })).status).toBe(401);
   });
 
+  it('counts an invalid username under its ASCII-lowercased spelling, as login does', async () => {
+    const { app, clock } = await make();
+    const c = http(app);
+    const f = as('ivan_1');
+    const secret = await begin(app, clock, f);
+    const bad = confirmBody(f, wrongCode(secret, clock.now()));
+    for (let i = 0; i < 10; i += 1) {
+      const username = i % 2 === 0 ? 'Bad!' : 'bad!';
+      expect((await c.post('/v1/accounts/confirm', { ...bad, username }, undefined, { ip: `203.0.${i}.1` })).status).toBe(
+        401,
+      );
+    }
+    expect((await c.post('/v1/accounts/confirm', { ...bad, username: 'BAD!' }, undefined, { ip: '203.0.99.1' })).status).toBe(
+      429,
+    );
+  });
+
   it('throttles an IP prefix after thirty failures across usernames', async () => {
     const { app, clock } = await make();
     const c = http(app);

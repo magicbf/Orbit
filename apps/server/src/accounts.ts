@@ -104,6 +104,31 @@ export async function loadIdentityKey(q: Queryable, accountId: string): Promise<
   return new Uint8Array(key);
 }
 
+/**
+ * Run first inside every token-authenticated write transaction. Locks the caller's account row
+ * (it must still be active), then, in a separate statement, checks that the caller's device still
+ * exists. A token is authenticated before the body is read, so by the time its write runs a
+ * recovery reset, account deletion or device removal may have revoked it; such a request is a
+ * plain `401 invalid_credentials` that changes nothing.
+ *
+ * Two statements on purpose: the second takes a fresh snapshot after any wait for the account
+ * lock, so it sees a device deletion that committed meanwhile (a subquery in the locking
+ * statement would not). Every device deletion holds the account lock too (recovery finish,
+ * account deletion, `DELETE /v1/devices/:id`), so the device cannot vanish before commit. Lock
+ * order is accounts, then devices, as everywhere else.
+ */
+export async function lockCaller(q: Queryable, caller: { accountId: string; deviceId: number }): Promise<void> {
+  const account = await q.query(`SELECT 1 FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`, [
+    caller.accountId,
+  ]);
+  if (account.rows.length !== 1) throw new ApiError('invalid_credentials');
+  const device = await q.query('SELECT 1 FROM devices WHERE account_id = $1 AND id = $2', [
+    caller.accountId,
+    caller.deviceId,
+  ]);
+  if (device.rows.length !== 1) throw new ApiError('invalid_credentials');
+}
+
 /** Deletes pending accounts whose `pending_expires_at` has been reached; returns how many. */
 export async function sweepExpiredPending(pool: Pool, nowMs: number): Promise<number> {
   const res = await pool.query(

@@ -8,7 +8,7 @@ import {
   type VersionResponse,
 } from '@orbit/protocol';
 import type { Bytes } from '@orbit/crypto';
-import { consumeTotp, decodeBackup } from '../accounts';
+import { consumeTotp, decodeBackup, lockCaller } from '../accounts';
 import { requireDevice } from '../app';
 import { withTx } from '../db';
 import { ApiError } from '../errors';
@@ -74,23 +74,27 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
       await withCurrentKey(req, currentAuthKey, async (currentVerifier, fail) => {
         // Hashed before the write, so the update itself is one statement.
         const next = await ctx.credentials.makeVerifier(newAuthKey);
-        // Compare-and-set on the verifier that was just checked: of two changes made against the
-        // same current key, the second waits on the row lock, sees the new verifier and matches
-        // nothing. Its key is no longer the current one, so it is answered like a wrong key.
-        const cas = await ctx.pool.query(
-          `UPDATE accounts SET salt = $2, password_verifier = $3, kdf_salt = $4, kdf_ops = $5, kdf_mem = $6
-            WHERE id = $1 AND state = 'active' AND password_verifier = $7`,
-          [
-            req.device.accountId,
-            Buffer.from(newSalt),
-            Buffer.from(next.password_verifier),
-            Buffer.from(next.kdf_salt),
-            next.kdf_ops,
-            next.kdf_mem,
-            Buffer.from(currentVerifier),
-          ],
-        );
-        if (cas.rowCount !== 1) fail();
+        await withTx(ctx.pool, async (tx) => {
+          // A token revoked since authentication is a plain 401 (not a credential failure).
+          await lockCaller(tx, req.device);
+          // Compare-and-set on the verifier that was just checked: of two changes made against the
+          // same current key, the second waits on the row lock, sees the new verifier and matches
+          // nothing. Its key is no longer the current one, so it is answered like a wrong key.
+          const cas = await tx.query(
+            `UPDATE accounts SET salt = $2, password_verifier = $3, kdf_salt = $4, kdf_ops = $5, kdf_mem = $6
+              WHERE id = $1 AND state = 'active' AND password_verifier = $7`,
+            [
+              req.device.accountId,
+              Buffer.from(newSalt),
+              Buffer.from(next.password_verifier),
+              Buffer.from(next.kdf_salt),
+              next.kdf_ops,
+              next.kdf_mem,
+              Buffer.from(currentVerifier),
+            ],
+          );
+          if (cas.rowCount !== 1) fail();
+        });
       });
       // Device tokens are rows of their own: no other device is signed out.
       return reply.code(204).send();
@@ -111,22 +115,27 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
         // No CAS on the password verifier: recovery touches only recovery_verifier/backup/backup_version and a
         // password change only salt/password_verifier/kdf_*, so any interleaving equals the serial order
         // "recovery, then password change".
-        // One statement, so verifier and backup change together or not at all: when the backup
-        // compare-and-set matches no row, the verifier is untouched.
-        const cas = await ctx.pool.query(
-          `UPDATE accounts SET recovery_verifier = $2, backup = $3, backup_version = backup_version + 1
-            WHERE id = $1 AND state = 'active' AND backup_version = $4
-        RETURNING backup_version`,
-          [
-            req.device.accountId,
-            Buffer.from(recoveryVerifier(newRecoveryAuthKey)),
-            Buffer.from(box),
-            req.body.baseVersion,
-          ],
-        );
-        const row = cas.rows[0];
-        if (row === undefined) throw new ApiError('version_conflict');
-        return { version: row.backup_version };
+        return withTx(ctx.pool, async (tx) => {
+          // A token revoked since authentication (for example by a recovery reset that moved the
+          // backup version to this request's baseVersion) installs no verifier.
+          await lockCaller(tx, req.device);
+          // One statement, so verifier and backup change together or not at all: when the backup
+          // compare-and-set matches no row, the verifier is untouched.
+          const cas = await tx.query(
+            `UPDATE accounts SET recovery_verifier = $2, backup = $3, backup_version = backup_version + 1
+              WHERE id = $1 AND state = 'active' AND backup_version = $4
+          RETURNING backup_version`,
+            [
+              req.device.accountId,
+              Buffer.from(recoveryVerifier(newRecoveryAuthKey)),
+              Buffer.from(box),
+              req.body.baseVersion,
+            ],
+          );
+          const row = cas.rows[0];
+          if (row === undefined) throw new ApiError('version_conflict');
+          return { version: row.backup_version };
+        });
       });
     },
   );
@@ -152,14 +161,13 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
         if (matchTotp(secret, code, now) === null) return fail();
 
         await withTx(ctx.pool, async (tx) => {
-          // Locks the account row until commit and re-reads the secret under the lock, so of two
-          // parallel deletions (or a deletion and a recovery) the second waits and then sees the first.
-          const locked = await tx.query(
-            `SELECT totp_secret_enc FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`,
-            [accountId],
-          );
+          // Locks the account row until commit (and checks the caller's device is still there),
+          // then re-reads the secret under the lock, so of two parallel deletions (or a deletion
+          // and a recovery) the second waits and then sees the first: a plain 401.
+          await lockCaller(tx, req.device);
+          const locked = await tx.query('SELECT totp_secret_enc FROM accounts WHERE id = $1', [accountId]);
           const row = locked.rows[0];
-          if (row === undefined) return fail();
+          if (row === undefined) throw new ApiError('invalid_credentials');
           const lockedSecret = decryptTotpSecret(ctx.keys, accountId, new Uint8Array(row.totp_secret_enc));
           // A replayed step fails here; the throw rolls the transaction back, so nothing changes.
           if (!(await consumeTotp(tx, accountId, lockedSecret, code, now))) return fail();

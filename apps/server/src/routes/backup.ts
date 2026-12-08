@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { schemas, type BackupResponse, type PutBackupRequest, type VersionResponse } from '@orbit/protocol';
-import { decodeBackup } from '../accounts';
+import { decodeBackup, lockCaller } from '../accounts';
 import { requireDevice } from '../app';
+import { withTx } from '../db';
 import { ApiError } from '../errors';
 import { b64out } from '../wire';
 
@@ -35,17 +36,21 @@ export async function registerBackupRoutes(app: FastifyInstance): Promise<void> 
     async (req): Promise<VersionResponse> => {
       const box = decodeBackup(req.body.backup);
       checkBaseVersion(req.body.baseVersion);
-      // The compare-and-set: of two writers holding the same baseVersion, the second waits on the
-      // row lock, re-reads the bumped version and matches nothing.
-      const cas = await ctx.pool.query(
-        `UPDATE accounts SET backup = $2, backup_version = backup_version + 1
-          WHERE id = $1 AND state = 'active' AND backup_version = $3
-      RETURNING backup_version`,
-        [req.device.accountId, Buffer.from(box), req.body.baseVersion],
-      );
-      const row = cas.rows[0];
-      if (row === undefined) throw new ApiError('version_conflict');
-      return { version: row.backup_version };
+      return withTx(ctx.pool, async (tx) => {
+        // A token revoked since authentication (recovery reset, device removal) writes nothing.
+        await lockCaller(tx, req.device);
+        // The compare-and-set, under the account lock: of two writers holding the same
+        // baseVersion, the second waits, then sees the bumped version and matches nothing.
+        const cas = await tx.query(
+          `UPDATE accounts SET backup = $2, backup_version = backup_version + 1
+            WHERE id = $1 AND state = 'active' AND backup_version = $3
+        RETURNING backup_version`,
+          [req.device.accountId, Buffer.from(box), req.body.baseVersion],
+        );
+        const row = cas.rows[0];
+        if (row === undefined) throw new ApiError('version_conflict');
+        return { version: row.backup_version };
+      });
     },
   );
 }

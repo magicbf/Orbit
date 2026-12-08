@@ -26,6 +26,16 @@ export function nameKey(input: string): string {
   return normalizeUsername(input) ?? input.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
+/** Whether two reads of an account row hold the same password verifier and TOTP secret. */
+function sameCredentials(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const bytes = ['password_verifier', 'kdf_salt', 'totp_secret_enc'] as const;
+  return (
+    bytes.every((k) => Buffer.compare(a[k] as Buffer, b[k] as Buffer) === 0) &&
+    a['kdf_ops'] === b['kdf_ops'] &&
+    a['kdf_mem'] === b['kdf_mem']
+  );
+}
+
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   const { ctx } = app;
 
@@ -110,10 +120,17 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
           // Locks the account row until commit, so two logins for it run one after the other:
           // the device count below cannot go stale, and a parallel login with the same code
           // waits here and then fails the step comparison.
-          const locked = await tx.query(`SELECT 1 FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`, [
-            account.id,
-          ]);
-          if (locked.rows.length !== 1) return null;
+          const locked = await tx.query(
+            `SELECT password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
+               FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`,
+            [account.id],
+          );
+          const current = locked.rows[0];
+          if (current === undefined) return null;
+          // The password and code were checked against values read before the lock. A recovery
+          // reset (or password change) that committed meanwhile replaced them; then the checks
+          // above proved nothing and the login fails like a wrong password.
+          if (!sameCredentials(account, current)) return null;
           if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
           const count = await tx.query('SELECT count(*)::int AS n FROM devices WHERE account_id = $1', [account.id]);
           // Thrown inside the transaction, so the code is not consumed by a login that creates nothing.

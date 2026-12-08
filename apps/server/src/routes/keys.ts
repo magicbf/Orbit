@@ -47,6 +47,10 @@ export async function registerKeyRoutes(app: FastifyInstance): Promise<void> {
       return withTx(ctx.pool, async (tx) => {
         // The device row lock serialises uploads for this device, so the stored-count check
         // below and the insert cannot interleave with another upload (or with a DELETE of it).
+        // It also stands in for `lockCaller` here: a device removed since authentication, before
+        // or while this waits, has no row to lock, so the upload is a 401 that stores nothing.
+        // Only the device row is locked, never the account row, so this cannot deadlock with
+        // the writers that lock accounts first.
         const locked = await tx.query('SELECT 1 FROM devices WHERE account_id = $1 AND id = $2 FOR UPDATE', [
           accountId,
           deviceId,
