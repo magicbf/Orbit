@@ -417,7 +417,46 @@ stand out.
   the send button.
 - Status colours (error, warning, verified) are softened so they sit well with
   the purple palette. Every text colour must meet WCAG AA contrast.
-- A dark theme may follow later. Light is the default and the reference.
+- Light is the default theme. A dark theme ships in the first release (below).
+
+**Dark theme (owner's decision): AMOLED black with a subtle galaxy.** The
+mockup is in `docs/design/web-dark.png` and `docs/design/web-dark-mockup.html`.
+- **Appearance settings:**
+  - Theme: Light, Dark, or System (follows the device). New users start on
+    System.
+  - Pure black (AMOLED): on by default.
+  - Star effects: on by default.
+  - Reduce motion: follows the device.
+- **Colours:**
+  - The background is pure black `#000`, so OLED pixels switch off.
+  - Cards, panels, inputs and incoming bubbles are near-black violet (about
+    `#0B0813`–`#131020`) with a hairline border (`rgba(255,255,255,.07)`).
+  - With pure black off, the background becomes `#0B0813` and surfaces step up
+    one shade.
+  - Text is `#EEEAFB`, secondary text `#A39BC2`, and the accent is a lighter
+    purple (`#A88BFF`) for contrast. Every text colour must meet WCAG AA on its
+    background.
+  - Your bubbles keep the signature gradient, with a soft purple glow.
+- **Galaxy effects:** subtle, never annoying.
+  - **Stars:** tiny static stars (white with a hint of lavender, pink and blue)
+    and two faint nebula glows in opposite corners. They appear only where the
+    background shows through: behind the conversation, empty lists, the
+    sign-in screen and settings. Never behind text; bubbles, cards and inputs
+    are opaque.
+  - **Twinkle:** a handful of slightly brighter, four-point stars twinkle on
+    slow cycles of 6–9 seconds.
+  - **Shooting star:** a faint one crosses the conversation background about
+    once every 10–15 seconds, lasting under a second.
+  - **Glow:** unread badges and the send button get a soft glow.
+  - **Performance and battery:**
+    - effects are pure CSS: static SVG star layers, with animations limited to
+      `opacity`, `filter` and `transform`
+    - no canvas, and no work on every frame in JavaScript
+    - animations pause when the tab is hidden
+  - **They switch off automatically** when the "Star effects" setting is off,
+    the device asks for reduced motion, or the browser reports a low-power or
+    data-saving mode where it can. The static stars stay in each case.
+- The logo, avatars and the gradient work unchanged on black.
 
 **Logo.** A creative, detailed mark with gradients:
 - At the centre is a planet or galaxy core: a sphere shaded with the signature
@@ -506,6 +545,8 @@ wordmark. The wordmark may get custom letter-spacing or a subtle ring detail.
   Android apps (§5.8 mobile) and their APNs and FCM push come after it.
 - Web design: the mockups for sign-in, chats, account creation, and the
   phone and tablet layouts were approved by the owner.
+- Dark theme: AMOLED black with subtle star, twinkle and shooting-star effects
+  that can be switched off. Theme choices are Light, Dark or System.
 - Approach A: one TypeScript codebase.
 - Visual direction: light theme, galaxy purple, elegant and simple. The logo is
   a detailed gradient mark with an envelope orbiting a planet or galaxy core on
