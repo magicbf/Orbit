@@ -49,6 +49,8 @@ const BODY_LIMIT = 65536;
 const MAX_PARAM_LENGTH = 16384;
 const SWEEP_INTERVAL_MS = 60_000;
 const WS_MAX_PAYLOAD = 8192;
+/** How long a closing socket may wait for the peer's close frame before it is destroyed. */
+const WS_CLOSE_TIMEOUT_MS = 5000;
 /** A session token is 32 bytes: 43 unpadded base64url characters. */
 const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -169,13 +171,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // Frames are at most 8 KiB (larger ones fail at the protocol level, 1009). On shutdown every
   // live socket is terminated, not asked to close: a peer that never answers would hold it open.
   await app.register(websocket, {
-    options: { maxPayload: WS_MAX_PAYLOAD },
+    // `closeTimeout` is a ws 8.23 option that @types/ws 8.18 does not declare yet.
+    options: {
+      maxPayload: WS_MAX_PAYLOAD,
+      closeTimeout: deps.config.ws.closeTimeoutMs ?? WS_CLOSE_TIMEOUT_MS,
+    } as { maxPayload: number },
     preClose(done) {
       for (const client of this.websocketServer.clients) client.terminate();
       this.websocketServer.close(() => done());
     },
     errorHandler(err, socket) {
-      app.log.error({ code: safeCode(err) }, 'websocket error');
+      // Mostly client-caused (oversized frame, bad UTF-8, reset): never an error-level line.
+      app.log.warn({ code: safeCode(err) }, 'websocket error');
       socket.terminate();
     },
   });

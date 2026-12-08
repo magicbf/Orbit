@@ -122,7 +122,9 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
       clearTimeout(authTimer);
       if (pingTimer !== null) clearInterval(pingTimer);
       pingTimer = null;
-      releaseSlot();
+      // The unauthenticated slot is deliberately not released here: a socket that is still
+      // closing (the peer has not completed the close handshake) is still a socket. It is
+      // released on authentication, or when the TCP connection is really gone.
       if (unregister !== null) unregister();
       unregister = null;
       inFlight.clear();
@@ -155,6 +157,11 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
       const room = ackWindow - inFlight.size;
       if (room <= 0 && emptyReported) return;
       // One more than fits, to learn whether the backlog is drained without another query.
+      // Invariant: the `id > lastSentId` cursor never skips an envelope because one device's
+      // envelope ids commit in id order. Sends lock the device rows FOR UPDATE before inserting
+      // (routes/messages.ts), so concurrent sends to a device take turns; any new insert path
+      // must keep that, or an envelope with a lower id committing late would be missed until the
+      // next connection.
       const rows = await fetchEnvelopes(ctx.pool, dev.accountId, dev.deviceId, lastSentId, Math.max(room, 0) + 1, ctx.now());
       if (closed) return;
       for (const row of rows.slice(0, Math.max(room, 0))) {
@@ -238,8 +245,10 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
 
     const acknowledge = async (dev: DeviceAuth, ids: number[]): Promise<void> => {
       // Only what this connection delivered and still holds in flight is deleted: unknown, foreign,
-      // repeated or not-yet-sent ids change nothing.
-      const known = [...new Set(ids)].filter((id) => inFlight.has(id));
+      // repeated or not-yet-sent ids change nothing. The ids leave the in-flight set before the
+      // query, so the same id in a later frame issues no second DELETE; if the query fails the
+      // socket closes and the envelopes are redelivered on reconnect.
+      const known = [...new Set(ids)].filter((id) => inFlight.delete(id));
       if (known.length > 0) {
         try {
           await ackEnvelopes(ctx.pool, dev.accountId, dev.deviceId, known);
@@ -248,7 +257,6 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
           return;
         }
         if (closed) return;
-        for (const id of known) inFlight.delete(id);
       }
       trigger();
     };

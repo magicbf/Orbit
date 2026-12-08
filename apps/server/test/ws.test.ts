@@ -184,6 +184,33 @@ describe('GET /v1/messages/ws', () => {
       expect(s.closed).toBeNull();
     });
 
+    it('issues one delete for the same ids acknowledged in repeated frames', async () => {
+      let deletes = 0;
+      const counting = new Proxy(db.pool, {
+        get(target, prop, receiver) {
+          if (prop === 'query') {
+            return (text: unknown, ...rest: unknown[]) => {
+              if (typeof text === 'string' && text.includes('DELETE FROM envelopes')) deletes += 1;
+              return (target.query as (...a: unknown[]) => unknown)(text, ...rest);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const e = await setup(config(), counting);
+      const [one, two] = await queue(e, 2);
+      const s = await connect(e);
+      await s.waitFor((x) => x.envelopes().length === 2);
+      deletes = 0;
+      for (let i = 0; i < 5; i += 1) s.send(ackFrame([one![0]]));
+      s.send(ackFrame([two![0], one![0]]));
+      await waitFor(async () => (await depth(e)) === 0, 5000, 'acks applied');
+      // One delete for `one`, one for `two`: the repeats never reached the database.
+      expect(deletes).toBe(2);
+      expect(s.closed).toBeNull();
+    });
+
     it('never has more than the window in flight, in ascending order, without repeats', async () => {
       const e = await setup();
       const all = await queue(e, 150);
@@ -398,6 +425,37 @@ describe('GET /v1/messages/ws', () => {
       await next.opened;
       expect(next.closed).toBeNull();
       expect(next.status).toBeNull();
+    });
+
+    it('keeps counting a closing unauthenticated socket until it is really gone', async () => {
+      const e = await setup(config({ ws: { ackWindow: 100, authTimeoutMs: 20_000, pingIntervalMs: 200, closeTimeoutMs: 1000 } }));
+      // Eight clients that send garbage and then never read, so they never answer the close frame.
+      const stubborn: TestSocket[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        const s = await openSocket(e.app);
+        await s.opened;
+        s.pauseReading();
+        s.send('garbage');
+        stubborn.push(s);
+      }
+      const clients = [...e.app.websocketServer.clients];
+      expect(clients).toHaveLength(8);
+      // The server has started closing every one of them (readyState CLOSING) ...
+      await waitFor(() => clients.every((c) => c.readyState === 2), 5000, 'server-side closing');
+      // ... but each still holds its TCP connection, so each still counts against the prefix.
+      const refused = await openSocket(e.app);
+      await refused.waitForClose();
+      expect(refused.status).toBe(429);
+      // The close timeout destroys them, and then the slots are free again.
+      await waitFor(() => e.app.websocketServer.clients.size === 0, 5000, 'close timeout');
+      await waitFor(async () => {
+        const probe = await openSocket(e.app);
+        await probe.opened;
+        const accepted = probe.status === null && probe.closed === null;
+        await probe.close();
+        return accepted;
+      }, 5000, 'slots to be released');
+      for (const s of stubborn) await s.close();
     });
 
     it('caps unauthenticated sockets at 256 in total across prefixes', async () => {

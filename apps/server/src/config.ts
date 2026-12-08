@@ -34,7 +34,8 @@ export interface Config {
   };
   /** Most envelopes queued for one device; a send that would exceed it is `queue_full`. */
   queueMaxPerDevice: number;
-  ws: { ackWindow: number; authTimeoutMs: number; pingIntervalMs: number };
+  /** `closeTimeoutMs` is not configurable from the environment; tests lower it. */
+  ws: { ackWindow: number; authTimeoutMs: number; pingIntervalMs: number; closeTimeoutMs?: number };
   hash: { opsLimit: number; memLimitBytes: number; workers: number; queueMax: number };
 }
 

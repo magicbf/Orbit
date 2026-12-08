@@ -10,7 +10,9 @@ export async function queueDepth(q: Queryable, accountId: string, deviceId: numb
 }
 
 /**
- * Stores one envelope and returns its id. A missing `(account, device)` rejects with
+ * Stores one envelope and returns its id. Callers must hold the device row FOR UPDATE: the
+ * WebSocket pump's `id > lastSentId` cursor relies on one device's ids committing in id order.
+ * A missing `(account, device)` rejects with
  * SQLSTATE 23503; the caller decides what that means.
  */
 export async function insertEnvelope(
