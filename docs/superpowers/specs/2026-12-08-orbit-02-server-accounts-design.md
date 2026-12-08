@@ -1,7 +1,7 @@
 # Orbit plan 02: Server accounts and two-step login (design)
 
 Date: 2026-12-08
-Status: Draft, awaiting owner approval
+Status: Approved by owner
 Parent spec: `docs/superpowers/specs/2026-12-08-orbit-design.md` (§5.3, §5.4, §5.5, parts of §5.6 and §5.13)
 Builds on: `@orbit/crypto` (plan 01), reference in `docs/protocol.md`
 
