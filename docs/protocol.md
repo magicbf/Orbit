@@ -1,11 +1,12 @@
-# Orbit protocol reference (`@orbit/crypto` plan 01, HTTP API plan 02)
+# Orbit protocol reference (`@orbit/crypto` plan 01, HTTP API plan 02, message relay plan 03)
 
 This is the reference for auditors and for the implementers of plans 02–05. Sections 1–7 describe the code in
-`packages/crypto/src` as it is. Section 8 describes the HTTP layer of `apps/server` and `packages/protocol` (plan 02).
+`packages/crypto/src` as it is. Section 8 describes the HTTP layer of `apps/server` and `packages/protocol` (plan 02). Section 9 describes the message relay (plan 03): prekey bundles, sending, and the
+WebSocket that delivers queued envelopes.
 Where this document and the code disagree, the code wins and this document has a bug.
 
 Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations ·
-8 HTTP API (plan 02)
+8 HTTP API (plan 02) · 9 Message relay (plan 03)
 
 ## 1. Conventions
 
@@ -511,7 +512,7 @@ signs and hashes. This section gives the HTTP rules around them.
 | Errors | `{ "error": "<code>" }` with the status from §8.3. Messages never echo input. `429` carries `Retry-After` (whole seconds). |
 | Success | `204` with no body when there is no data, otherwise `200` with JSON. |
 | Unknown routes | `404 {"error":"invalid_request"}`. A URL that cannot be parsed (for example malformed percent-encoding) is `400 invalid_request`. Neither echoes the path. |
-| Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them. Over the limit is `413 too_large`. |
+| Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them, and for `POST /v1/messages/:username` (§9.2). Over the limit is `413 too_large`. |
 | Client address | The socket address, or, when `ORBIT_TRUST_PROXY` is a hop count N (1 to 8), the `X-Forwarded-For` entry N hops from the right: the socket address and the N−1 rightmost entries are trusted proxies. N is the number of reverse proxies in front of the server that append to the header; the proxy nearest the client must overwrite or append. Entries further left are chosen by the client and never used. Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
 | Time | Milliseconds since the epoch from the server clock. |
 | CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type`. |
@@ -519,7 +520,7 @@ signs and hashes. This section gives the HTTP rules around them.
 
 ### 8.2 Routes
 
-18 routes. "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
+18 routes (plan 03 adds three, §9.1). "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
 Errors lists the codes the route can answer beyond the ones every route can: `invalid_request` for a body that
 fails validation, `too_large` over the body limit, and `internal` for a server fault (garbage input never causes
 one). A route marked hashing can also answer `busy` (§8.7), and a route marked limited can answer `rate_limited`.
@@ -585,13 +586,15 @@ Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
 | `invalid_pow` | 400 | Bad, forged, expired or already used challenge, or a wrong nonce. |
 | `username_unavailable` | 409 | Taken, pending or retired. The three cases are indistinguishable. |
 | `version_conflict` | 409 | Backup `baseVersion` (or `backupBaseVersion`) differs from the stored version. |
-| `stale_device_list` | 409 | List version is not the stored version + 1. |
+| `stale_device_list` | 409 | List version is not the stored version + 1. For a send (§9.2): the request's `deviceListVersion` or its set of envelopes does not match the recipient's current deliverable devices. |
 | `duplicate_prekey` | 409 | A one-time prekey id is already stored for the device. |
 | `too_many_devices` | 409 | The account already has 64 device rows. |
 | `unknown_device` | 422 | A listed device id is not a device of this account. |
 | `bad_signature` | 422 | A prekey or device-list signature does not verify. |
 | `too_large` | 413 | Body over the limit. |
 | `rate_limited` | 429 | A limiter tripped. `Retry-After` is set. |
+| `not_found` | 404 | Plan 03: no active account has this name (§9). Unknown, pending, retired and invalid names are the same answer. |
+| `queue_full` | 429 | Plan 03: a target device already holds the per-device maximum of queued envelopes (§9.2). No `Retry-After`. |
 | `busy` | 503 | The password-hashing queue is full, or its workers cannot start. |
 | `internal` | 500 | An unexpected server fault. Not caused by malformed input; the hardening tests send garbage to every route and expect none. |
 
@@ -756,3 +759,281 @@ Other stored values:
     released on success and on `409`, so nothing throttles them. That can keep the shared queue full and give other
     users `503 busy`. It is limited to account holders (a token and the password are needed); a per-account cap on
     hashing is deferred.
+
+## 9. Message relay (plan 03)
+
+Plan 03 adds the part of the server that moves messages: prekey bundles, sending, a per-device queue and a WebSocket
+that delivers queued envelopes. Fetch and send are HTTP; the WebSocket is only for receiving and acknowledging. The
+code is `apps/server/src/routes/bundles.ts`, `routes/messages.ts`, `routes/ws.ts`, `queue.ts` and `delivery.ts`; the
+wire types, schemas, limits and close codes are in `packages/protocol` (`BundleResponse`, `SendMessagesRequest`,
+`WsClientFrame`, `WsServerFrame`, `LIMITS`, `WS_CLOSE`). Everything in §8.1 still applies (JSON, canonical base64url,
+Bearer tokens, error bodies, `Retry-After`, no input in logs). The server never parses an envelope: it stores the
+decoded bytes of the sealed-sender envelope (§4.9) and hands them back. A row holds only the recipient account and
+device, the bytes and an expiry, never a sender.
+
+### 9.1 Routes
+
+"Bearer" means a device token is required (the WebSocket authenticates with its first frame instead). Errors lists
+codes beyond `invalid_credentials` (a bad token on a Bearer route) and `internal`.
+
+| Method and path | Auth | Request | Response | Errors |
+|---|---|---|---|---|
+| `GET /v1/bundles/:username` | Bearer | none | `200 BundleResponse` (`identityKey`, `deviceList`, `devices`) | `not_found` 404, `rate_limited` 429 |
+| `POST /v1/messages/:username` | Bearer | `SendMessagesRequest` (`deviceListVersion`, `messages: [{deviceId, envelope}]`) | `204` | `invalid_request` 400, `too_large` 413, `not_found` 404, `stale_device_list` 409, `queue_full` 429, `rate_limited` 429 |
+| `GET /v1/messages/ws` | first frame | WebSocket upgrade, then `WsClientFrame` | `WsServerFrame` frames (§9.5) | `rate_limited` 429 before the upgrade; a request that is not an upgrade is `404 invalid_request` |
+
+With 18 routes from plan 02 (§8.2) the server has 21. `:username` is matched case-insensitively on its ASCII
+letters (`Bob` finds `bob`). Any value that is not a valid username (`^[A-Za-z0-9_]{3,32}$`), including one thousands
+of characters long or with a NUL, is the same `404 not_found` as a name nobody holds. Fastify's `maxParamLength` is
+raised to 16 384 so that such names reach the handler and are counted by the limiters; a longer path parameter is
+rejected before routing (`400 invalid_request`) and counts against nothing.
+
+### 9.2 Prekey bundles
+
+`GET /v1/bundles/:username` returns what a sender needs to start a session with every device of an account:
+
+```
+BundleResponse = {
+  identityKey,                                   // the account's identity public key
+  deviceList: {username, version, deviceIds, signature},   // the signed list as stored (§8.8)
+  devices: [{deviceId, signedPreKey: {id, publicKey, signature}, oneTimePreKey?: {id, publicKey}}]   // ascending deviceId
+}
+```
+
+- `devices` holds each device that is both named in the stored signed list and has a signed prekey. A device that is
+  listed but has not uploaded a signed prekey, or that has a row but is not listed, is absent. The client verifies the
+  list and every signed prekey itself (§4.2, §4.12); the server only selects and consumes.
+- One one-time prekey per listed device is consumed by every fetch, in one `DELETE … RETURNING` statement that takes
+  the oldest key with `FOR UPDATE SKIP LOCKED`, so concurrent fetches never receive the same key. A device with none
+  left gets no `oneTimePreKey` (the X3DH variant without one-time key). Devices that are not returned are never
+  touched.
+- A fetch of your own username returns your other devices: the calling device is excluded.
+- A name that is unknown, pending, deleted or retired, or that is not a valid username, is `404 not_found` with the
+  same body in every case. An account whose signed list is missing is the same `404`.
+- The fetch changes only the one-time prekey table, so it takes no account lock.
+
+Limits (in memory, §9.7). They run before the name is looked at, so every request costs the same whatever the name:
+the per-account limit of 60 an hour and the per-IP-prefix limit of 300 an hour are checked first, then the limit of 30
+distinct target names an hour per account. The distinct-target key is the caller's account id plus a SHA-256 digest of
+the ASCII-lowercased name (`nameKey`), so a very long name does not grow limiter memory, and fetching a name the
+caller has already fetched this hour is not a new target. A request turned away by any of the three records nothing
+more. A request that passes counts toward the 60 and the 300 whether the answer is `200` or `404`.
+
+### 9.3 Sending
+
+`POST /v1/messages/:username` carries `{deviceListVersion, messages: [{deviceId, envelope}]}`. One request addresses
+one account. Copies for the sender's own other devices are a second request to the sender's own username.
+
+**Deliverable set.** The listed devices of the recipient's stored signed list that exist as device rows and have a
+signed prekey, minus the calling device when the recipient is the caller's own account. By construction it equals the
+`devices` of a bundle fetched at the same list version. The request is accepted only if `deviceListVersion` equals
+the stored list version and `messages` holds exactly one envelope for every device of the deliverable set, no more
+and no fewer. Anything else is `409 stale_device_list` and nothing is stored. The client procedure is: fetch the
+bundle again, verify it, create or reuse sessions and encrypt again for exactly the devices it lists, and resend with
+the bundle's `deviceList.version`. A 409 also happens when a device uploaded its first signed prekey, was removed or
+a new list was published between the bundle fetch and the send.
+
+**Empty set.** If the deliverable set is empty (for example sending to yourself from your only device) and
+`messages` is `[]`, the send is a `204` no-op and nothing is stored. With an empty set and a non-empty `messages`, or
+the reverse, the answer is `409 stale_device_list`.
+
+**Envelopes.** `envelope` is unpadded canonical base64url that decodes to 73 to 65 536 bytes
+(`LIMITS.minEnvelopeBytes`, `maxEnvelopeBytes`); at most 64 messages (`LIMITS.maxMessagesPerSend`, the device limit);
+the same `deviceId` twice is `400 invalid_request`, as is an envelope outside the size window or a body that fails
+the schema (unknown fields, wrong types). The body limit is 6 291 456 bytes, the same constant as `PUT /v1/backup`;
+over it is `413 too_large`. A `deviceId` is an integer in 0 … 2^32−1; one that is not in the deliverable set is
+`409 stale_device_list`.
+
+**Storage.** One transaction inserts every envelope or none (all-or-nothing). `expires_at` is the injected clock plus
+30 days (2 592 000 000 ms). The transaction locks the deliverable device rows `FOR UPDATE` in id order in the same
+statement that selects them, then re-reads the account's list version in a new statement; a device removal, a
+device-list update or a signed-prekey change either committed before that read, in which case the send sees it, or
+waits for the send. The send takes no lock on the account row, so a stream of sends cannot starve the recipient's own
+writes. Because concurrent sends to one device take turns on its row, the queue bound below is checked and filled
+exactly, and one device's envelope ids commit in id order (§9.5 relies on that). A foreign-key violation, which the
+locks should make impossible, is `409 stale_device_list`, never a `500`.
+
+**Queue bound.** If any target device already holds `ORBIT_QUEUE_MAX_PER_DEVICE` envelopes (default 5 000; expired
+rows that the sweeper has not yet deleted still count), the whole send is `429 queue_full`, nothing is stored, and no
+`Retry-After` is sent: the queue empties when the device acknowledges.
+
+**Notification.** After the transaction commits, `notifier.notify(accountId, deviceId)` is called for each device. A
+notifier that throws cannot undo the send; the failure is logged (§9.9) and the answer is still `204`. A `204`
+means the envelopes are in Postgres, not that any device has read them.
+
+**Limits** (§9.7). The 120 a minute per sender account limit runs first, for every request that reaches the handler;
+requests rejected by schema validation or the body limit never reach it. The 50 distinct recipients an hour limit
+(key: sender account id plus the digest of the lowercased name) is applied at each point where the outcome is not an
+empty no-op: an invalid name, an unknown recipient, a stale version, a stale or mismatching set, `queue_full` and a
+successful send all count the recipient and can answer `429 rate_limited` instead. Not counted against the
+recipient limit: an empty no-op, and `400` for an envelope size or a duplicate `deviceId` with a valid name (those
+are rejected before the recipient is looked up). A refused request records nothing more. Because every send is
+authenticated until plan 07, these two limits are what stand in for the first-contact rate limit of the parent spec
+(§5.6).
+
+**Duplicates.** There are no idempotency keys. A send whose answer was lost and that is retried can store a second
+copy of an envelope; the Double Ratchet rejects it at the receiver (`duplicate_message`, §6).
+
+### 9.4 Storage and expiry
+
+`envelopes (id bigserial primary key, account_id, device_id, body bytea, expires_at bigint)`, with a foreign key
+`(account_id, device_id)` to `devices` `ON DELETE CASCADE` and an index on `(account_id, device_id, id)`. Deleting a
+device, recovery (which deletes every device) and deleting the account all remove the queue by cascade. An envelope
+leaves the queue when its device acknowledges it (§9.5) or after 30 days: delivery skips rows with
+`expires_at <= now`, and a sweeper deletes them once a minute (the same pattern as the pending-sign-up sweeper).
+`id` is a counter of the database, so it is ordered per device but not a timestamp and not comparable across
+databases.
+
+### 9.5 WebSocket
+
+`GET /v1/messages/ws` upgrades to a WebSocket. Frames are JSON text; bytes are unpadded base64url. A binary frame is a
+protocol error.
+
+**Connecting.** Browsers cannot set headers on a WebSocket and a token in the URL would reach logs, so the client's
+first frame is `{"type":"auth","token":"<43-character session token>"}`. If it does not arrive within 5 000 ms
+(`ORBIT_WS_AUTH_TIMEOUT_MS`), the socket closes with 4002. A socket that is not yet authenticated costs a slot: at
+most 256 in total and 8 per IP prefix; beyond that the upgrade request gets `429 rate_limited` (`Retry-After` the
+timeout in whole seconds, 5 by default) before the upgrade. A slot is taken when the request arrives and released when
+the socket authenticates or when its TCP connection is gone, whichever is first. A socket that is closing but whose
+peer has not completed the close handshake therefore still counts; the handshake is given 5 000 ms
+(`WS_CLOSE_TIMEOUT_MS`) before the connection is destroyed.
+
+**Frames.**
+
+| Direction | Frame | Meaning |
+|---|---|---|
+| client → server | `{"type":"auth","token"}` | Must be first. A token that is malformed, unknown or of a deleted account closes with 4002, as does a first frame of type `auth` whose `token` is not a string. |
+| server → client | `{"type":"ready"}` | Authentication succeeded and this socket is the device's one live socket. |
+| server → client | `{"type":"envelope","id","envelope"}` | A queued envelope. `id` is the queue id (a positive integer), `envelope` the base64url bytes. |
+| server → client | `{"type":"queue_empty"}` | The backlog is drained: every envelope that was queued has been sent on this connection. Sent once per connection; later arrivals follow as `envelope` frames without another `queue_empty`. |
+| client → server | `{"type":"ack","ids":[…]}` | 1 to 100 (`LIMITS.maxAckIds`) integers of at least 1 (`Number.isSafeInteger`); deletes those envelopes. |
+
+**Close codes.**
+
+| Code | Name | When |
+|---|---|---|
+| 4000 | replaced | Another socket of the same device authenticated. The older socket is closed. |
+| 4001 | revoked | The device was removed, the account's devices were reset by recovery, or the account was deleted (§9.6). |
+| 4002 | unauthorized | No auth frame within the timeout, an unknown or malformed token, or a first auth frame without a string `token`. |
+| 4003 | protocol | Invalid JSON or a JSON value that is not an object, a binary frame, an unknown `type`, any frame other than `ack` after `ready` (including a second `auth`), a first frame that is not `auth`, a second `auth` while the first is being checked, an `ack` with `ids` that is not an array of 1 to 100 safe integers of at least 1. |
+| 4004 | slow consumer | The socket's `bufferedAmount` exceeded 1 048 576 bytes. |
+| 1009 | (protocol level) | A frame over 8 192 bytes (the `ws` library's `maxPayload`). The plugin's error handler then terminates the socket, so a client may see 1009 or 1006. |
+| 1011 | internal error | A database error while authenticating, delivering or acknowledging. The socket closes and the envelopes are delivered again on reconnect. |
+| 1006 | (no close frame) | Never sent by the server: it is what a client reports when the server terminated the connection. This happens when a ping goes unanswered, when a write to the socket fails, possibly on a frame over the size limit, and on server shutdown, which terminates every socket instead of asking it to close. |
+
+Close reasons are fixed words (`replaced`, `revoked`, `unauthorized`, `protocol`, `slow_consumer`, `internal`) and
+never depend on the client.
+
+**Delivery.** After `ready` the server sends the device's queued envelopes in ascending `id` order, never more than
+a window of unacknowledged ones (`ORBIT_WS_ACK_WINDOW`, default 100) on one connection. When the window is full the
+server waits for acknowledgements and sends more as they free room. `queue_empty` follows the last backlog
+envelope, or `ready` if there was none. The server reads the queue from Postgres with an `id > lastSentId` cursor;
+this is correct because one device's ids commit in id order (§9.3). Envelopes whose `expires_at` has passed are not
+sent.
+
+**Acknowledgement.** An `ack` deletes the named envelopes of this device and frees window. It only counts for ids that
+were sent on the current connection and are still unacknowledged. An id that is unknown, belongs to another device,
+repeats an earlier ack, or has not been delivered on this connection is silently ignored: it deletes nothing and does
+not close the socket. This includes an ack sent right after `ready` for an envelope that the new connection has not
+yet re-sent: it is ignored, and the envelope will arrive again. Unacknowledged envelopes are sent again, in id order,
+on the next connection. Clients must therefore deduplicate by `id` (and the ratchet rejects true duplicates), and
+acknowledge again whatever arrives again. Acks may name ids in any order; if the delete fails the socket closes (1011).
+
+**One socket per device.** A new authenticated socket for a device closes the older one with 4000.
+
+**Keep-alive and back-pressure.** The server pings every 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`); a socket that has
+not answered the previous ping when the next one is due is terminated, so a silent peer is gone within two intervals.
+A socket with more than 1 048 576 bytes buffered is closed with 4004; the server never queues more output for a slow
+reader.
+
+### 9.6 Revocation
+
+After the transaction commits (never before, and only if a row went), the routes tell the notifier to close sockets with
+4001: `DELETE /v1/devices/:id` closes that device's socket, a
+completed `POST /v1/recovery/finish` closes every socket of the account (all belonged to devices that were deleted),
+and `DELETE /v1/account` closes every socket of the account. The queues of the removed devices go by cascade (§9.4).
+
+### 9.7 Limits
+
+| Item | Value |
+|---|---|
+| Envelope size (decoded) | 73 to 65 536 bytes |
+| Envelopes per send | at most 64, exactly one per deliverable device |
+| Send body | 6 291 456 bytes, over it `413 too_large` |
+| Envelope lifetime | 30 days (2 592 000 000 ms) from receipt on the server clock |
+| Queue per device | 5 000 envelopes (`ORBIT_QUEUE_MAX_PER_DEVICE`), then `429 queue_full` |
+| Bundle fetches | 60 an hour per caller account (`ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR`); 30 distinct target names an hour per caller account (`ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR`); 300 an hour per IP prefix (`ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR`) |
+| Sends | 120 a minute per sender account (`ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE`); 50 distinct recipient names an hour per sender account (`ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR`) |
+| WebSocket unacknowledged window | 100 (`ORBIT_WS_ACK_WINDOW`, 1 to 1000) |
+| WebSocket auth timeout | 5 000 ms (`ORBIT_WS_AUTH_TIMEOUT_MS`) |
+| WebSocket ping interval | 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`) |
+| Unauthenticated sockets | 256 in total, 8 per IP prefix; excess is `429 rate_limited` before the upgrade |
+| Inbound frame | 8 192 bytes; 100 ids per `ack` |
+| Outbound buffer | 1 048 576 bytes |
+| Close handshake timeout | 5 000 ms (not configurable from the environment) |
+
+The limiters are the same in-memory sliding-window counters as §8.7 (at most 10 000 keys each, with the eviction of
+§8.9). A limiter that trips answers `429 rate_limited` with `Retry-After`.
+
+### 9.8 Notifier interface
+
+`apps/server/src/delivery.ts` defines the seam for a later multi-node setup; the context holds one `DeliveryNotifier`
+(`ctx.notifier`, replaceable through `AppDeps`).
+
+```ts
+type CloseReason = 'replaced' | 'revoked';
+interface DeliveryListener { notify(): void; close(reason: CloseReason): void }
+interface DeliveryNotifier {
+  register(accountId: string, deviceId: number, listener: DeliveryListener): () => void;
+  notify(accountId: string, deviceId: number): void;
+  close(accountId: string, deviceId: number, reason: 'revoked'): void;
+  closeAccount(accountId: string, reason: 'revoked'): void;
+}
+```
+
+- `register` makes the listener the only one for the device; an existing one is closed with `'replaced'`. It returns an
+  unregister function, which does nothing if the listener has since been replaced.
+- `notify` is a hint without payload: the listener re-reads the queue from Postgres, which is the single source of
+  truth. A lost hint delays live delivery until the next notify, acknowledgement or connection; it never loses data.
+- `close` and `closeAccount` close the matching listeners with `'revoked'`.
+- Implementations must never throw. The in-process one swallows listener exceptions, so one bad socket cannot break a
+  send or a revocation, and has no logger by design. The send route still guards `notify` and logs a failure (§9.3).
+
+`InProcessNotifier` keeps a map of listeners in one process. Replacing it (for example with Postgres `LISTEN/NOTIFY`)
+is the only change that several server nodes need in this layer.
+
+### 9.9 Log policy
+
+The log line per request is as in §8.1. Relay code adds only fixed messages with a short `code` field (a SQLSTATE or
+Node or Fastify error code, or `null`): `delivery notification failed`, `envelope sweep failed`, `websocket error`
+(warning level, mostly client-caused), `websocket authentication failed`, `websocket delivery failed`,
+`websocket acknowledgement failed`. Logs never contain usernames, IP addresses, tokens, device or account ids,
+envelopes or bodies, and close reasons are fixed words.
+
+### 9.10 Known limitations (plan 03)
+
+1. **Authenticated sends reveal the sender to the server** until plan 07 adds the sealed-sender endpoint. The
+   envelope itself does not name the sender and the server stores no sender, but the request is made with the sender's
+   token and the limiters key on the sender's account.
+2. **A retried send can duplicate an envelope.** There are no idempotency keys; the ratchet rejects the copy.
+3. **Bundle fetch tells an authenticated caller whether a username exists** (`200` or `404`), as does a send. Both
+   are rate limited (§9.7), which bounds enumeration but does not prevent it.
+4. **Prekey exhaustion is limited but not impossible.** Each fetch consumes one one-time prekey per device; a caller
+   can drain a victim's stock at the bundle limits (60 fetches an hour), and a device with none left falls back to
+   X3DH without a one-time key. Several accounts multiply the rate.
+5. **One node only.** The notifier, the limiters and the unauthenticated-socket counters are in process, so several
+   instances need a new notifier (§9.8) and do not share limits (§8.9, item 8).
+6. **Envelope ids are per database and ordered, not timestamps.** They say nothing about when a message was sent and
+   cannot be compared across servers.
+7. **A device that never reconnects loses its envelopes after 30 days.** Expiry is not signalled to sender or
+   recipient.
+8. **A socket can survive a revocation that races its authentication.** A socket checks its token, then registers
+   with the notifier. A revocation that commits and closes sockets between those two steps finds nothing to close, and
+   the socket stays open. It can receive nothing (the queue went by cascade and device ids are not reused) and its
+   acks delete nothing, but it holds a connection until the peer disconnects.
+9. **Shutdown and ping timeouts terminate sockets without a close frame**; clients see 1006 and reconnect. An
+   oversized frame also ends in 1009 or 1006 (§9.5).
+10. **Expired envelopes count toward the queue bound until the sweeper deletes them** (at most a minute after expiry).
+11. **A closing unauthenticated socket holds its slot until the TCP connection is gone**, up to the 5 000 ms close
+    handshake timeout, so a burst of failed authentications can briefly exhaust the caps for that IP prefix (8) or
+    for everyone (256).

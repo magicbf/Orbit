@@ -74,6 +74,15 @@ because the password-hashing worker threads load it by that relative path.
 | `ORBIT_LIMIT_FAILURES_PER_USERNAME_PER_HOUR` | no | failed attempts per username per rolling hour, default `10` |
 | `ORBIT_LIMIT_FAILURES_PER_IP_PER_HOUR` | no | failed attempts per IP prefix per rolling hour, default `30` |
 | `ORBIT_LIMIT_SALT_PER_IP_PER_MINUTE` | no | salt lookups per IP prefix per minute, default `60` |
+| `ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR` | no | prekey bundle fetches per caller account per hour, default `60` |
+| `ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR` | no | distinct usernames one account may fetch bundles for per hour, default `30` |
+| `ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR` | no | bundle fetches per IP prefix per hour, default `300` |
+| `ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE` | no | message sends per sender account per minute, default `120` |
+| `ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR` | no | distinct recipient usernames per sender account per hour, default `50` |
+| `ORBIT_QUEUE_MAX_PER_DEVICE` | no | envelopes queued for one device; a send that would exceed it gets `429 queue_full`, default `5000` |
+| `ORBIT_WS_ACK_WINDOW` | no | unacknowledged envelopes in flight per WebSocket, 1 to 1000, default `100` |
+| `ORBIT_WS_AUTH_TIMEOUT_MS` | no | time a WebSocket has to send its auth frame, default `5000` |
+| `ORBIT_WS_PING_INTERVAL_MS` | no | WebSocket ping interval, default `30000`; a socket that misses one pong is closed |
 | `ORBIT_HASH_OPS` | no | server-side Argon2id passes for new password verifiers, 1 to 1000, default `2` |
 | `ORBIT_HASH_MEM_BYTES` | no | server-side Argon2id memory in bytes, 8192 to 2147483647, default `19922944` |
 | `ORBIT_HASH_WORKERS` | no | hashing worker threads, 1 to 256, default the available parallelism capped at 4 (at least 1) |
