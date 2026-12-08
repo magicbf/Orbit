@@ -6,3 +6,4 @@ export * from './identity';
 export * from './x3dh';
 export * from './ratchet';
 export * from './session';
+export * from './senderkeys';
