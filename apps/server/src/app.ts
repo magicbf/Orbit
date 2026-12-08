@@ -8,6 +8,7 @@ import Fastify, {
 } from 'fastify';
 import { sha256 } from '@orbit/crypto';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
+import { sweepExpiredPending } from './accounts';
 import { createContext, type AppContext, type AppDeps } from './context';
 import { ApiError } from './errors';
 import { BusyError, HasherUnavailableError } from './hasher';
@@ -39,6 +40,7 @@ declare module 'fastify' {
 }
 
 const BODY_LIMIT = 65536;
+const SWEEP_INTERVAL_MS = 60_000;
 /** A session token is 32 bytes: 43 unpadded base64url characters. */
 const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
 /** Only short, code-shaped values (SQLSTATE, Node and Fastify codes) are ever logged. */
@@ -161,6 +163,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.get('/v1/health', async () => ({ ok: true }));
+
+  // Expired pending accounts are also replaced on demand at sign-up; this just keeps the table small.
+  const sweeper = setInterval(() => {
+    sweepExpiredPending(ctx.pool, ctx.now()).catch((err: unknown) => {
+      app.log.error({ code: safeCode(err) }, 'pending sweep failed');
+    });
+  }, SWEEP_INTERVAL_MS);
+  sweeper.unref();
+  app.addHook('onClose', async () => {
+    clearInterval(sweeper);
+  });
 
   await registerSignupRoutes(app);
   await registerAuthRoutes(app);
