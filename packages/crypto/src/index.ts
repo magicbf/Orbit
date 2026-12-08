@@ -11,3 +11,4 @@ export * from './sealed';
 export * from './devicelist';
 export * from './safety';
 export * from './secrets';
+export * from './attachment';
