@@ -168,3 +168,27 @@ export async function signUp(
   if (res.status !== 200) throw new Error(`sign-up confirm failed with ${res.status}`);
   return { token: res.body.token, deviceId: res.body.deviceId, totpSecret };
 }
+
+/**
+ * Posts `/v1/login` for the fixture. The code defaults to the one for the clock's current
+ * step; `opts` can replace the code, the auth key or the username, or set the client IP.
+ */
+export async function login(
+  app: FastifyInstance,
+  f: Fixture,
+  totpSecret: string,
+  clock: FakeClock,
+  opts: { ip?: string; code?: string; authKey?: Bytes; username?: string } = {},
+): Promise<{ status: number; body: any; headers: Record<string, string> }> {
+  const res = await http(app).post(
+    '/v1/login',
+    {
+      username: opts.username ?? f.username,
+      authKey: toBase64Url(opts.authKey ?? f.authKey),
+      code: opts.code ?? totpCode(totpSecret, clock.now()),
+    },
+    undefined,
+    opts.ip === undefined ? {} : { ip: opts.ip },
+  );
+  return { status: res.status, body: res.body, headers: res.headers };
+}

@@ -1,3 +1,120 @@
 import type { FastifyInstance } from 'fastify';
+import {
+  LIMITS,
+  normalizeUsername,
+  schemas,
+  type LoginRequest,
+  type SaltRequest,
+  type SaltResponse,
+  type SessionResponse,
+} from '@orbit/protocol';
+import { consumeTotp, createDevice } from '../accounts';
+import { withTx } from '../db';
+import { ApiError } from '../errors';
+import { ipPrefix } from '../ratelimit';
+import { decryptTotpSecret, fakeSalt } from '../secrets';
+import { matchTotp } from '../totp';
+import { b64in, b64out } from '../wire';
 
-export function registerAuthRoutes(_app: FastifyInstance): void {}
+/**
+ * The key a username is throttled and given a fake salt under: the normalized name, or for
+ * input that is not a valid username its raw lowercased spelling, so invalid names are
+ * counted and answered like unknown ones.
+ */
+function nameKey(input: string): string {
+  return normalizeUsername(input) ?? input.toLowerCase();
+}
+
+export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
+  const { ctx } = app;
+
+  app.post<{ Body: SaltRequest }>(
+    '/v1/auth/salt',
+    {
+      schema: { body: schemas.salt },
+      // Counts every request that reaches the route, including malformed ones; a request
+      // that is turned away is not recorded again.
+      onRequest: async (req) => {
+        const key = ipPrefix(req.ip);
+        if (ctx.saltLimiter.isLimited(key)) throw new ApiError('rate_limited', ctx.saltLimiter.retryAfterSeconds(key));
+        ctx.saltLimiter.add(key);
+      },
+    },
+    async (req): Promise<SaltResponse> => {
+      const name = nameKey(req.body.username);
+      // Only an active account has a real salt; unknown, pending, retired and syntactically
+      // invalid names all get the fake one, with the same 200.
+      const { rows } = await ctx.pool.query(`SELECT salt FROM accounts WHERE username = $1 AND state = 'active'`, [name]);
+      const stored: Uint8Array | undefined = rows[0]?.salt;
+      return { salt: b64out(stored === undefined ? fakeSalt(ctx.keys, name) : new Uint8Array(stored)) };
+    },
+  );
+
+  app.post<{ Body: LoginRequest }>(
+    '/v1/login',
+    { schema: { body: schemas.login } },
+    async (req): Promise<SessionResponse> => {
+      const body = req.body;
+      // A string that is not a valid username is an unknown account, not a 400.
+      const username = normalizeUsername(body.username);
+      const failKey = nameKey(body.username);
+      const prefix = ipPrefix(req.ip);
+
+      const wait = ctx.failures.retryAfter(failKey, prefix);
+      if (wait > 0) throw new ApiError('rate_limited', wait);
+
+      const authKey = b64in(body.authKey, LIMITS.keyBytes);
+      const fail = (): never => {
+        ctx.failures.fail(failKey, prefix);
+        throw new ApiError('invalid_credentials');
+      };
+
+      const { rows } =
+        username === null
+          ? { rows: [] }
+          : await ctx.pool.query(
+              `SELECT id, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
+                 FROM accounts WHERE username = $1 AND state = 'active'`,
+              [username],
+            );
+      const account = rows[0];
+
+      // One password hash whether or not the account exists.
+      const passwordOk = await ctx.credentials.check(
+        account === undefined
+          ? null
+          : {
+              password_verifier: new Uint8Array(account.password_verifier),
+              kdf_salt: new Uint8Array(account.kdf_salt),
+              kdf_ops: account.kdf_ops,
+              kdf_mem: account.kdf_mem,
+            },
+        authKey,
+      );
+      if (account === undefined || !passwordOk) return fail();
+
+      // The clock is read once, so the code check and the step recorded with it agree.
+      const now = ctx.now();
+      const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
+      // Read-only first, so a wrong code takes no lock; the step is consumed in the transaction.
+      if (matchTotp(totpSecret, body.code, now) === null) return fail();
+
+      const session = await withTx(ctx.pool, async (tx) => {
+        // Locks the account row until commit, so two logins for it run one after the other:
+        // the device count below cannot go stale, and a parallel login with the same code
+        // waits here and then fails the step comparison.
+        const locked = await tx.query(`SELECT 1 FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`, [
+          account.id,
+        ]);
+        if (locked.rows.length !== 1) return null;
+        if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
+        const count = await tx.query('SELECT count(*)::int AS n FROM devices WHERE account_id = $1', [account.id]);
+        // Thrown inside the transaction, so the code is not consumed by a login that creates nothing.
+        if (count.rows[0].n >= LIMITS.maxDevices) throw new ApiError('too_many_devices');
+        return createDevice(tx, ctx, account.id);
+      });
+      if (session === null) return fail();
+      return { token: session.token, deviceId: session.deviceId };
+    },
+  );
+}
