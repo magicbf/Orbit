@@ -6,7 +6,7 @@ import { Writable } from 'node:stream';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { derivePasswordAuthKey, fromBase64Url, randomBytes, solvePow, toBase64Url } from '@orbit/crypto';
-import { ERROR_STATUS, schemas, USERNAME_PATTERN } from '@orbit/protocol';
+import { ERROR_STATUS, schemas, USERNAME_PATTERN, WS_CLOSE } from '@orbit/protocol';
 import { buildApp } from '../src/app';
 import { createInlineHasher, createPoolHasher, type PoolHasher } from '../src/hasher';
 import { FakeClock } from './helpers/clock';
@@ -19,12 +19,17 @@ import {
   confirmBody,
   login,
   makeFixture,
+  oneTimePreKeysWire,
+  signedListWire,
+  signedPreKeyWire,
   signUp,
   totpCode,
   type Fixture,
 } from './helpers/fixture';
 import { http, type HttpResponse } from './helpers/http';
 import { createTestDatabase, type TestDatabase } from './helpers/testdb';
+import { closeAllSockets, openSocket, waitFor, type TestSocket } from './helpers/ws';
+import { queueDepth } from '../src/queue';
 
 const STEP_MS = 30_000;
 const b = toBase64Url;
@@ -70,6 +75,8 @@ interface Route {
   schema?: { type: string; properties?: Record<string, any> };
 }
 
+// `GET /v1/messages/ws` is not in this table: it is an upgrade, not a plain HTTP route (a plain GET is
+// 404 `invalid_request`, see ws.test.ts). Its garbage frames are tested in 'websocket garbage' below.
 const ROUTES: Route[] = [
   { method: 'GET', url: '/v1/health', pattern: '/v1/health', auth: false },
   { method: 'GET', url: '/v1/signup/challenge', pattern: '/v1/signup/challenge', auth: false },
@@ -219,6 +226,7 @@ describe('hardening', () => {
     await db.pool.query('DELETE FROM retired_usernames');
   });
   afterEach(async () => {
+    await closeAllSockets();
     await Promise.all(apps.splice(0).map((a) => a.close()));
   });
   afterAll(async () => {
@@ -335,6 +343,28 @@ describe('hardening', () => {
       expect((await http(app).get('/v1/backup', undefined, alice.token)).body.version).toBe(1);
     });
 
+    it('answers a hostile username in the path of bundles and sends with 404 or 400, never a 5xx', async () => {
+      const { app, clock } = await make();
+      const alice = await signUp(app, clock, fx('garbage_user'));
+      const names = ['Nobody', 'b0b!', 'a'.repeat(2000), '%00', 'a%00b', '%F0%9F%98%80', '%E2%84%AA', '%20', '..', '%2e%2e', 'null', '__proto__'];
+      const send = JSON.stringify({ deviceListVersion: 1, messages: [] });
+      for (const name of names) {
+        const label = name.slice(0, 20);
+        const got = await app.inject({ method: 'GET', url: `/v1/bundles/${name}`, headers: { authorization: `Bearer ${alice.token}` } });
+        expect([400, 404], `bundles ${label}`).toContain(got.statusCode);
+        expect(isErrorBody(JSON.parse(got.body)), `bundles ${label}`).toBe(true);
+        const posted = await app.inject({
+          method: 'POST',
+          url: `/v1/messages/${name}`,
+          headers: { authorization: `Bearer ${alice.token}`, 'content-type': JSON_TYPE },
+          payload: send,
+        });
+        expect([400, 404], `messages ${label}`).toContain(posted.statusCode);
+        expect(isErrorBody(JSON.parse(posted.body)), `messages ${label}`).toBe(true);
+        for (const res of [got, posted]) expect(res.body, label).not.toContain('aaaaaaaa');
+      }
+    });
+
     it('rejects a non-canonical base64url spelling of an otherwise valid value', async () => {
       const { app, clock } = await make();
       const alice = await signUp(app, clock, fx('garbage_user'));
@@ -342,6 +372,79 @@ describe('hardening', () => {
       const res = await http(app).put('/v1/password', body, alice.token);
       expect(res.status).toBe(400);
       expect(res.body).toEqual({ error: 'invalid_request' });
+    });
+  });
+
+  describe('websocket garbage', () => {
+    /** Every text frame the garbage list has, plus the same leaf values inside auth and ack frames. */
+    function garbageFrames(): { name: string; payload: string | Buffer; binary: boolean }[] {
+      const out: { name: string; payload: string | Buffer; binary: boolean }[] = [
+        { name: 'empty text', payload: '', binary: false },
+        { name: 'null', payload: 'null', binary: false },
+        { name: '[]', payload: '[]', binary: false },
+        { name: '"x"', payload: '"x"', binary: false },
+        { name: 'invalid JSON', payload: '{"a":', binary: false },
+        { name: 'unknown type', payload: '{"a":1}', binary: false },
+        { name: '__proto__ key', payload: '{"__proto__":{"x":1}}', binary: false },
+        { name: 'constructor key', payload: '{"constructor":{"prototype":{"x":1}}}', binary: false },
+        { name: '30000-deep array', payload: `${'['.repeat(30_000)}${']'.repeat(30_000)}`, binary: false },
+        { name: 'binary', payload: Buffer.from([0, 1, 2, 255]), binary: true },
+        { name: 'empty binary', payload: Buffer.alloc(0), binary: true },
+      ];
+      for (const [label, leaf] of VALUES) {
+        for (const [shapeName, frame] of [
+          ['auth', { type: 'auth', token: leaf }],
+          ['ack', { type: 'ack', ids: leaf }],
+          ['ack list', { type: 'ack', ids: [leaf] }],
+          ['type', { type: leaf, token: leaf, ids: leaf }],
+        ] as const) {
+          out.push({ name: `${shapeName} with ${label}`, payload: JSON.stringify(frame), binary: false });
+        }
+      }
+      return out;
+    }
+
+    /** The close codes garbage may end in: 1009 is the library's own frame-size limit. */
+    const CLOSES = new Set<number>([WS_CLOSE.unauthorized, WS_CLOSE.protocol, 1009]);
+
+    async function expectClosed(s: TestSocket, name: string, failures: string[]): Promise<void> {
+      const closed = await s.waitForClose(10_000);
+      if (!CLOSES.has(closed.code) || closed.reason.includes('aaaaaaaa')) failures.push(`${name}: ${closed.code} ${closed.reason.slice(0, 40)}`);
+    }
+
+    it('closes every garbage frame sent before authentication, and the server keeps serving', async () => {
+      const { app, clock } = await make();
+      const user = await signUp(app, clock, fx('garbage_user'));
+      const failures: string[] = [];
+      for (const frame of garbageFrames()) {
+        const s = await openSocket(app);
+        await s.opened;
+        s.send(frame.payload, frame.binary);
+        await expectClosed(s, `before auth: ${frame.name}`, failures);
+      }
+      expect(failures).toEqual([]);
+      expect((await http(app).get('/v1/health')).body).toEqual({ ok: true });
+      // A real client still gets in.
+      const good = await openSocket(app, { token: user.token });
+      await good.waitFor((x) => x.frames.some((f) => f.type === 'ready'));
+      expect(good.closed).toBeNull();
+    });
+
+    it('closes every garbage frame sent after authentication, and the server keeps serving', async () => {
+      const { app, clock } = await make();
+      const user = await signUp(app, clock, fx('garbage_user'));
+      const failures: string[] = [];
+      for (const frame of garbageFrames()) {
+        const s = await openSocket(app, { token: user.token });
+        await s.waitFor((x) => x.frames.some((f) => f.type === 'ready'), 10_000);
+        s.send(frame.payload, frame.binary);
+        await expectClosed(s, `after auth: ${frame.name}`, failures);
+      }
+      expect(failures).toEqual([]);
+      expect((await http(app).get('/v1/health')).body).toEqual({ ok: true });
+      const good = await openSocket(app, { token: user.token });
+      await good.waitFor((x) => x.frames.some((f) => f.type === 'queue_empty'));
+      expect(good.closed).toBeNull();
     });
   });
 
@@ -671,6 +774,99 @@ describe('hardening', () => {
       const lower = text.toLowerCase();
       for (const needle of ['loglife_alice', 'loglife', IP, '198.51.100', 'bearer', 'authorization', 'x-forwarded-for']) {
         expect(lower.includes(needle), `log contains ${needle}`).toBe(false);
+      }
+    });
+
+    it('keeps names, addresses, tokens and envelope bytes of the relay flow out of the log', async () => {
+      const log = logSink();
+      const { app, clock } = await make({ ...generous(), trustProxy: 1 }, log.stream);
+      const alice = fx('RelayLog_Alice');
+      const bob = fx('RelayLog_Bob');
+      const o = { ip: IP };
+      const client = http(app);
+      const secrets: string[] = [];
+      const keep = (...bytes: Uint8Array[]) => {
+        for (const x of bytes) secrets.push(...encodings(x));
+      };
+
+      const a = await signUp(app, clock, alice, o);
+      const bo = await signUp(app, clock, bob, o);
+      clock.advance(STEP_MS);
+      const second = await login(app, bob, bo.totpSecret, clock, o);
+      expect(second.status).toBe(200);
+      const tokens = [a.token, bo.token, second.body.token as string];
+      for (const t of tokens) keep(fromBase64Url(t));
+      secrets.push(...tokens);
+      const deviceListed = await client.put('/v1/device-list', signedListWire(bob, 2, [1, 2]), bo.token, o);
+      expect(deviceListed.status).toBe(200);
+      const keys2 = await client.put('/v1/keys', { signedPreKey: signedPreKeyWire(bob, 2), oneTimePreKeys: oneTimePreKeysWire(1, 3) }, second.body.token, o);
+      expect(keys2.status).toBe(200);
+
+      // Both of Bob's devices listen, from the address under test (through the trusted proxy header).
+      const accountId: string = (await db.pool.query(`SELECT id FROM accounts WHERE username = 'relaylog_bob'`)).rows[0].id;
+      const s1 = await openSocket(app, { token: bo.token, forwardedFor: IP });
+      const s2 = await openSocket(app, { token: second.body.token, forwardedFor: IP });
+      for (const s of [s1, s2]) await s.waitFor((x) => x.frames.some((f) => f.type === 'queue_empty'));
+
+      // Fetch the bundle (the spelling differs from the stored name), send, receive, acknowledge.
+      const bundle = await client.get('/v1/bundles/RelayLog_Bob', undefined, a.token, o);
+      expect(bundle.status).toBe(200);
+      expect(bundle.body.devices).toHaveLength(2);
+      keep(fromBase64Url(bundle.body.identityKey), fromBase64Url(bundle.body.deviceList.signature));
+      for (const d of bundle.body.devices) {
+        keep(fromBase64Url(d.signedPreKey.publicKey), fromBase64Url(d.signedPreKey.signature));
+        if (d.oneTimePreKey !== undefined) keep(fromBase64Url(d.oneTimePreKey.publicKey));
+      }
+      const stale = await client.post('/v1/messages/RelayLog_Bob', { deviceListVersion: 1, messages: [] }, a.token, o);
+      expect(stale.status).toBe(409);
+      const bodies = [randomBytes(120), randomBytes(130)];
+      keep(...bodies);
+      const sent = await client.post(
+        '/v1/messages/RelayLog_Bob',
+        { deviceListVersion: 2, messages: bodies.map((x, i) => ({ deviceId: i + 1, envelope: b(x) })) },
+        a.token,
+        o,
+      );
+      expect(sent.status).toBe(204);
+      for (const s of [s1, s2]) await s.waitFor((x) => x.envelopes().length === 1);
+      expect(s1.envelopes()[0]!.envelope).toBe(b(bodies[0]!));
+      for (const s of [s1, s2]) s.send(JSON.stringify({ type: 'ack', ids: s.envelopes().map((f) => f.id) }));
+      await waitFor(async () => Number(await queueDepth(db.pool, accountId, 1)) + Number(await queueDepth(db.pool, accountId, 2)) === 0, 5000, 'acks');
+
+      // Failures: an unknown name, a bad name, a wrong token over the socket, a garbage frame, and a
+      // device removal that closes a live socket.
+      expect((await client.get('/v1/bundles/RelayLog_Nobody', undefined, a.token, o)).status).toBe(404);
+      expect((await client.post('/v1/messages/RelayLog_Nobody!', { deviceListVersion: 1, messages: [] }, a.token, o)).status).toBe(404);
+      const fakeToken = b(randomBytes(32));
+      secrets.push(fakeToken);
+      const bad = await openSocket(app, { token: fakeToken, forwardedFor: IP });
+      await bad.waitForClose();
+      const odd = await openSocket(app, { forwardedFor: IP });
+      await odd.opened;
+      odd.send('{"type":"relaylog_bob"}');
+      await odd.waitForClose();
+      expect((await client.del('/v1/devices/2', undefined, bo.token, o)).status).toBe(204);
+      expect((await s2.waitForClose()).code).toBe(WS_CLOSE.revoked);
+      await s1.close();
+      await app.close();
+
+      const text = log.text();
+      expect(secrets.length).toBeGreaterThan(30);
+      for (const needle of secrets) {
+        expect(needle.length, 'a needle this short would match by chance').toBeGreaterThanOrEqual(12);
+        expect(text.includes(needle), `log contains ${needle.slice(0, 6)}...`).toBe(false);
+      }
+      const lower = text.toLowerCase();
+      for (const needle of ['relaylog', IP, '198.51.100', 'bearer', 'authorization', 'x-forwarded-for']) {
+        expect(lower.includes(needle), `log contains ${needle}`).toBe(false);
+      }
+      // Every request line still names only the fixed fields.
+      const lines = log.lines.filter((l) => l !== '' && !l.includes('Server listening'));
+      expect(lines.length).toBeGreaterThan(10);
+      for (const line of lines) {
+        for (const key of Object.keys(JSON.parse(line) as object)) {
+          expect(['level', 'time', 'requestId', 'method', 'route', 'status', 'latency', 'msg', 'code'], line).toContain(key);
+        }
       }
     });
 
