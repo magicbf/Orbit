@@ -12,6 +12,7 @@ import { sweepExpiredPending } from './accounts';
 import { createContext, type AppContext, type AppDeps } from './context';
 import { ApiError } from './errors';
 import { BusyError, HasherUnavailableError } from './hasher';
+import { sweepExpiredEnvelopes } from './queue';
 import { registerAccountRoutes } from './routes/account';
 import { registerAuthRoutes } from './routes/auth';
 import { registerBackupRoutes } from './routes/backup';
@@ -181,8 +182,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
   }, SWEEP_INTERVAL_MS);
   sweeper.unref();
+  const envelopeSweeper = setInterval(() => {
+    sweepExpiredEnvelopes(ctx.pool, ctx.now()).catch((err: unknown) => {
+      app.log.error({ code: safeCode(err) }, 'envelope sweep failed');
+    });
+  }, SWEEP_INTERVAL_MS);
+  envelopeSweeper.unref();
   app.addHook('onClose', async () => {
     clearInterval(sweeper);
+    clearInterval(envelopeSweeper);
   });
 
   await registerSignupRoutes(app);

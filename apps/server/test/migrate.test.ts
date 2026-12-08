@@ -52,13 +52,13 @@ describe('migrations', () => {
     };
   }
 
-  it('applies 0001_init.sql once and is idempotent', async () => {
+  it('applies each migration once, in order, and is idempotent', async () => {
     const raw = await freshUnmigrated();
     try {
-      expect(await migrate(raw.pool)).toEqual(['0001_init.sql']);
+      expect(await migrate(raw.pool)).toEqual(['0001_init.sql', '0002_envelopes.sql']);
       expect(await migrate(raw.pool)).toEqual([]);
-      const { rows } = await raw.pool.query('select name from schema_migrations');
-      expect(rows).toEqual([{ name: '0001_init.sql' }]);
+      const { rows } = await raw.pool.query('select name from schema_migrations order by name');
+      expect(rows).toEqual([{ name: '0001_init.sql' }, { name: '0002_envelopes.sql' }]);
     } finally {
       await raw.drop();
     }
@@ -70,6 +70,7 @@ describe('migrations', () => {
     expect(await tableNames(db.pool)).toEqual([
       'accounts',
       'devices',
+      'envelopes',
       'one_time_prekeys',
       'retired_usernames',
       'schema_migrations',
@@ -80,10 +81,10 @@ describe('migrations', () => {
     const raw = await freshUnmigrated();
     try {
       const results = await Promise.all([migrate(raw.pool), migrate(raw.pool)]);
-      expect(results.flat()).toEqual(['0001_init.sql']);
+      expect(results.flat()).toEqual(['0001_init.sql', '0002_envelopes.sql']);
       expect(await tableNames(raw.pool)).toContain('accounts');
       const { rows } = await raw.pool.query('select count(*)::int as n from schema_migrations');
-      expect(rows[0].n).toBe(1);
+      expect(rows[0].n).toBe(2);
     } finally {
       await raw.drop();
     }
