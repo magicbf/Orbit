@@ -1,7 +1,7 @@
 # Orbit (Chat): Design
 
 Date: 2026-12-08
-Status: Ready for owner approval
+Status: Approved by owner
 
 ## 1. Intent
 
@@ -349,8 +349,7 @@ whenever contacts, groups or settings change. The server cannot read it.
     Integrity, and reproducible builds with published hashes
   - the web app is documented as the lower-assurance client, because the
     server delivers its code on every visit
-- **Look:** dark-first, calm and premium, with an orbit motif. Details are left
-  to the builder.
+- **Look:** see 5.12, Visual direction.
 
 ### 5.9 Deployment
 
@@ -368,7 +367,59 @@ interface. Moving to several nodes later (for example with Postgres
 LISTEN/NOTIFY or Redis pub/sub) then only means changing that interface, not
 the protocol or clients.
 
-### 5.11 Testing
+### 5.12 Visual direction (owner's decision)
+
+**Overall feel.** Light theme, elegant and simple, with galaxy purple as the
+signature colour. Lots of white space, soft shadows and rounded shapes, and a
+calm, premium feel. Colour is used sparingly so the purple and its gradients
+stand out.
+
+**Palette.** Proposed values, to be tuned against the logo:
+- Background: very pale lavender-white, about `#FAF8FF`. Surfaces and cards are
+  white.
+- Main text is a deep ink violet (about `#1E1638`). Secondary text is a muted
+  violet-grey.
+- **Galaxy purple** (about `#6A3DE8`) is the main colour. It's used for buttons,
+  your own message bubbles, links and selection.
+- The **signature gradient** runs from deep violet (`#3A1C9A`) through galaxy
+  purple (`#6A3DE8`) to a nebula orchid-pink (`#C25FD6`), with an optional
+  cosmic-blue accent (`#4B6BFF`). It's reserved for the logo, the splash
+  screen, onboarding, and occasional highlights such as your own bubbles or
+  the send button.
+- Status colours (error, warning, verified) are softened so they sit well with
+  the purple palette. Every text colour must meet WCAG AA contrast.
+- A dark theme may follow later. Light is the default and the reference.
+
+**Logo.** A creative, detailed mark with gradients:
+- At the centre is a planet or galaxy core: a sphere shaded with the signature
+  gradient.
+- A tilted **orbital ring** circles it, like a planet's ring.
+- A **mail envelope** travels along the ring, orbiting the core.
+- **Triangle-shaped arrowheads** sit on the ring and point the way the envelope
+  is moving, to show motion and delivery.
+- Gradients give depth, for example a ring that passes behind the planet at the
+  back and in front at the front.
+
+**Logo deliverables:**
+- A full detailed mark for the splash screen, onboarding and website.
+- A **simplified app icon** that stays clear at 29–48 px on iOS, Android and
+  the browser tab.
+- A one-colour version for monochrome uses such as the Android notification
+  icon.
+- A horizontal **"Orbit" wordmark** lockup.
+
+Logos are built as vector SVG first and exported to every platform size.
+
+**Typography.** One clean, modern sans-serif with excellent legibility (for
+example Inter or a similar open-licensed face), used for both the UI and the
+wordmark. The wordmark may get custom letter-spacing or a subtle ring detail.
+
+**Motion.** Subtle only:
+- a short orbit animation of the envelope on splash and while sending
+- gentle transitions elsewhere
+- system "reduce motion" settings are respected
+
+### 5.13 Testing
 
 - **Crypto:** vectors plus property-style tests (see 5.2).
 - **Server:** integration tests against a real Postgres, covering:
@@ -396,6 +447,9 @@ the protocol or clients.
 - Notifications are generic ("New message") in the first release. Previews
   come later as a setting.
 - Approach A: one TypeScript codebase.
+- Visual direction: light theme, galaxy purple, elegant and simple. The logo is
+  a detailed gradient mark with an envelope orbiting a planet or galaxy core on
+  a ring, with triangle-shaped arrows (see 5.12).
 
 ## 7. Builder's calls (owner may override)
 
