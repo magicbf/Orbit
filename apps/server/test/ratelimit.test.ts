@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FailureGuard, SlidingWindowCounter, ipPrefix } from '../src/ratelimit';
+import { FailureGuard, SlidingWindowCounter, ipPrefix, type AttemptTicket } from '../src/ratelimit';
 
 function fakeClock(start = 1_000_000) {
   let t = start;
@@ -237,69 +237,151 @@ describe('SlidingWindowCounter', () => {
 });
 
 describe('FailureGuard', () => {
+  /** Seconds until an attempt would be allowed; an allowed probe is released, recording nothing. */
+  function wait(g: FailureGuard, username: string, ip: string): number {
+    const r = g.begin(username, ip);
+    if (r.limited) return r.retryAfterSeconds;
+    r.ticket.release();
+    return 0;
+  }
+  /** Records one failure; the attempt must be allowed. */
+  function fail(g: FailureGuard, username: string, ip: string): void {
+    const r = g.begin(username, ip);
+    if (r.limited) throw new Error('unexpectedly limited');
+    r.ticket.fail();
+  }
+  function open(g: FailureGuard, username: string, ip: string): AttemptTicket {
+    const r = g.begin(username, ip);
+    if (r.limited) throw new Error('unexpectedly limited');
+    return r.ticket;
+  }
   const windowMs = 3_600_000;
   const cfg = { perUsername: 10, perIp: 30, windowMs, maxKeys: 1000 };
 
   it('allows everything when nothing has failed', () => {
     const clock = fakeClock();
     const g = new FailureGuard(cfg, clock.now);
-    expect(g.retryAfter('alice', '203.0.113')).toBe(0);
+    expect(wait(g, 'alice', '203.0.113')).toBe(0);
   });
 
   it('locks a username, known or not, after perUsername failures from any ip', () => {
     const clock = fakeClock();
     const g = new FailureGuard(cfg, clock.now);
-    for (let i = 0; i < 9; i++) g.fail('ghost', `198.51.${i}`);
-    expect(g.retryAfter('ghost', '192.0.2')).toBe(0);
-    g.fail('ghost', '198.51.100');
-    expect(g.retryAfter('ghost', '192.0.2')).toBeGreaterThan(0);
-    expect(g.retryAfter('other', '192.0.2')).toBe(0);
+    for (let i = 0; i < 9; i++) fail(g, 'ghost', `198.51.${i}`);
+    expect(wait(g, 'ghost', '192.0.2')).toBe(0);
+    fail(g, 'ghost', '198.51.100');
+    expect(wait(g, 'ghost', '192.0.2')).toBeGreaterThan(0);
+    expect(wait(g, 'other', '192.0.2')).toBe(0);
   });
 
   it('locks an ip prefix after perIp failures across different usernames', () => {
     const clock = fakeClock();
     const g = new FailureGuard(cfg, clock.now);
-    for (let i = 0; i < 30; i++) g.fail(`name${i}`, '203.0.113');
-    expect(g.retryAfter('fresh', '203.0.113')).toBeGreaterThan(0);
-    expect(g.retryAfter('fresh', '198.51.100')).toBe(0);
+    for (let i = 0; i < 30; i++) fail(g, `name${i}`, '203.0.113');
+    expect(wait(g, 'fresh', '203.0.113')).toBeGreaterThan(0);
+    expect(wait(g, 'fresh', '198.51.100')).toBe(0);
   });
 
   it('returns the larger of the two limiters seconds', () => {
     const clock = fakeClock();
     const g = new FailureGuard(cfg, clock.now);
-    for (let i = 0; i < 10; i++) g.fail('ghost', `198.51.${i}`); // username limited, 3600 s
-    expect(g.retryAfter('ghost', '192.0.2')).toBe(3600);
+    for (let i = 0; i < 10; i++) fail(g, 'ghost', `198.51.${i}`); // username limited, 3600 s
+    expect(wait(g, 'ghost', '192.0.2')).toBe(3600);
     clock.advance(1_800_000);
-    for (let i = 0; i < 30; i++) g.fail(`n${i}`, '203.0.113'); // ip limited, 3600 s
-    expect(g.retryAfter('ghost', '203.0.113')).toBe(3600);
-    expect(g.retryAfter('ghost', '192.0.2')).toBe(1800);
-    expect(g.retryAfter('fresh', '203.0.113')).toBe(3600);
+    for (let i = 0; i < 30; i++) fail(g, `n${i}`, '203.0.113'); // ip limited, 3600 s
+    expect(wait(g, 'ghost', '203.0.113')).toBe(3600);
+    expect(wait(g, 'ghost', '192.0.2')).toBe(1800);
+    expect(wait(g, 'fresh', '203.0.113')).toBe(3600);
   });
 
   it('records nothing unless fail is called, and recovers after the window', () => {
     const clock = fakeClock();
     const g = new FailureGuard(cfg, clock.now);
-    for (let i = 0; i < 100; i++) expect(g.retryAfter('alice', '203.0.113')).toBe(0);
-    for (let i = 0; i < 10; i++) g.fail('alice', '203.0.113');
-    expect(g.retryAfter('alice', '203.0.113')).toBeGreaterThan(0);
+    for (let i = 0; i < 100; i++) expect(wait(g, 'alice', '203.0.113')).toBe(0);
+    for (let i = 0; i < 10; i++) fail(g, 'alice', '203.0.113');
+    expect(wait(g, 'alice', '203.0.113')).toBeGreaterThan(0);
     clock.advance(windowMs + 1);
-    expect(g.retryAfter('alice', '203.0.113')).toBe(0);
+    expect(wait(g, 'alice', '203.0.113')).toBe(0);
   });
 
   it('keeps a username and an ip prefix with the same text apart', () => {
     const clock = fakeClock();
     const g = new FailureGuard({ ...cfg, perUsername: 1, perIp: 1 }, clock.now);
-    g.fail('203.0.113', 'x');
-    expect(g.retryAfter('y', '203.0.113')).toBe(0);
-    expect(g.retryAfter('203.0.113', 'z')).toBeGreaterThan(0);
+    fail(g, '203.0.113', 'x');
+    expect(wait(g, 'y', '203.0.113')).toBe(0);
+    expect(wait(g, '203.0.113', 'z')).toBeGreaterThan(0);
   });
 
   it('keeps a locked username locked through a flood of fake usernames and ip prefixes', () => {
     const clock = fakeClock();
     const g = new FailureGuard({ ...cfg, maxKeys: 100 }, clock.now);
-    for (let i = 0; i < 10; i++) g.fail('alice', '198.51.100');
-    expect(g.retryAfter('alice', '192.0.2')).toBeGreaterThan(0);
-    for (let i = 0; i < 5000; i++) g.fail(`fake${i}`, `10.${i % 250}.${Math.floor(i / 250)}`);
-    expect(g.retryAfter('alice', '192.0.2')).toBeGreaterThan(0);
+    for (let i = 0; i < 10; i++) fail(g, 'alice', '198.51.100');
+    expect(wait(g, 'alice', '192.0.2')).toBeGreaterThan(0);
+    for (let i = 0; i < 5000; i++) fail(g, `fake${i}`, `10.${i % 250}.${Math.floor(i / 250)}`);
+    expect(wait(g, 'alice', '192.0.2')).toBeGreaterThan(0);
+  });
+
+  it('counts attempts in flight toward both limits, with at least one second to wait', () => {
+    const clock = fakeClock();
+    const g = new FailureGuard({ ...cfg, perUsername: 3, perIp: 4 }, clock.now);
+    const held = [open(g, 'alice', '203.0.113'), open(g, 'alice', '198.51.1'), open(g, 'alice', '198.51.2')];
+    expect(g.begin('alice', '192.0.2')).toEqual({ limited: true, retryAfterSeconds: 1 });
+    expect(wait(g, 'bob', '192.0.2')).toBe(0);
+    // The ip limit counts them too: 3 held + 1 more fill 4 for 203.0.113.
+    const more = [open(g, 'carol', '203.0.113')];
+    expect(wait(g, 'dave', '203.0.113')).toBe(0); // only 2 held for this prefix
+    more.push(open(g, 'erin', '203.0.113'), open(g, 'frank', '203.0.113'));
+    expect(g.begin('gina', '203.0.113')).toEqual({ limited: true, retryAfterSeconds: 1 });
+    for (const t of [...held, ...more]) t.release();
+  });
+
+  it('frees the slot on release without recording anything', () => {
+    const clock = fakeClock();
+    const g = new FailureGuard({ ...cfg, perUsername: 1, perIp: 1 }, clock.now);
+    const t = open(g, 'alice', '203.0.113');
+    expect(wait(g, 'alice', '203.0.113')).toBeGreaterThan(0);
+    t.release();
+    expect(wait(g, 'alice', '203.0.113')).toBe(0);
+    expect(wait(g, 'alice', '203.0.113')).toBe(0);
+  });
+
+  it('turns a reservation into a recorded failure that outlives the attempt and ages out', () => {
+    const clock = fakeClock();
+    const g = new FailureGuard({ ...cfg, perUsername: 1, perIp: 1 }, clock.now);
+    open(g, 'alice', '203.0.113').fail();
+    expect(wait(g, 'alice', '198.51.100')).toBe(3600);
+    clock.advance(windowMs + 1);
+    expect(wait(g, 'alice', '203.0.113')).toBe(0);
+  });
+
+  it('ignores a second settle, whichever settles come first', () => {
+    const clock = fakeClock();
+    const g = new FailureGuard({ ...cfg, perUsername: 2, perIp: 2 }, clock.now);
+    const a = open(g, 'alice', '203.0.113');
+    a.release();
+    a.release();
+    a.fail(); // no-op after release: nothing recorded, no negative in-flight count
+    const b = open(g, 'alice', '203.0.113');
+    const c = open(g, 'alice', '203.0.113');
+    expect(wait(g, 'alice', '203.0.113')).toBeGreaterThan(0);
+    b.fail();
+    b.fail();
+    b.release();
+    c.release();
+    // One recorded failure only: one more fits under the limit of 2, a second does not.
+    const d = open(g, 'alice', '203.0.113');
+    expect(wait(g, 'alice', '203.0.113')).toBeGreaterThan(0);
+    d.release();
+    expect(wait(g, 'alice', '203.0.113')).toBe(0);
+  });
+
+  it('keeps a locked username locked through a flood of in-flight and failed attempts', () => {
+    const clock = fakeClock();
+    const g = new FailureGuard({ ...cfg, maxKeys: 100 }, clock.now);
+    for (let i = 0; i < 10; i++) fail(g, 'alice', '198.51.100');
+    const held = Array.from({ length: 50 }, (_, i) => open(g, `held${i}`, `10.1.${i}`));
+    for (let i = 0; i < 2000; i++) fail(g, `fake${i}`, `10.${i % 250}.${Math.floor(i / 250)}`);
+    expect(wait(g, 'alice', '192.0.2')).toBeGreaterThan(0);
+    for (const t of held) t.release();
   });
 });

@@ -176,16 +176,35 @@ export interface FailureGuardConfig {
   maxKeys: number;
 }
 
+/** A reserved attempt. Settle it exactly once: `fail` records a failure, `release` records nothing. */
+export interface AttemptTicket {
+  fail(): void;
+  release(): void;
+}
+
+export type BeginResult =
+  | { limited: true; retryAfterSeconds: number }
+  | { limited: false; ticket: AttemptTicket };
+
 /**
  * Throttles repeated failures per username and per IP prefix. The username limiter
  * accepts any string, so an unknown username is throttled exactly like a real one.
- * Only `fail` records anything; a successful request must not call it.
+ *
+ * `begin` checks and reserves in one synchronous step, so attempts that are still being
+ * worked on (waiting for a password hash) count toward both limits like recorded failures:
+ * a burst cannot all pass the check before any of it is recorded. Of a ticket, only `fail`
+ * records anything; a successful or abandoned attempt calls `release`. A second settle is a no-op.
  */
 export class FailureGuard {
   private readonly byUsername: SlidingWindowCounter;
   private readonly byIp: SlidingWindowCounter;
+  private readonly pendingUsername = new Map<string, number>();
+  private readonly pendingIp = new Map<string, number>();
 
-  constructor(cfg: FailureGuardConfig, now: () => number) {
+  constructor(
+    private readonly cfg: FailureGuardConfig,
+    now: () => number,
+  ) {
     this.byUsername = new SlidingWindowCounter({
       max: cfg.perUsername,
       windowMs: cfg.windowMs,
@@ -200,13 +219,37 @@ export class FailureGuard {
     });
   }
 
-  /** 0 when the attempt is allowed, else seconds to wait. `ip` is already a prefix. */
-  retryAfter(username: string, ip: string): number {
-    return Math.max(this.byUsername.retryAfterSeconds(username), this.byIp.retryAfterSeconds(ip));
+  /**
+   * Limited when recorded failures plus attempts in flight reach a limit; the wait is the
+   * recorded limiters' wait, or one second when only in-flight attempts fill the limit.
+   * Otherwise reserves a slot in both and returns its ticket. `ip` is already a prefix.
+   */
+  begin(username: string, ip: string): BeginResult {
+    const userFull = this.byUsername.count(username) + (this.pendingUsername.get(username) ?? 0) >= this.cfg.perUsername;
+    const ipFull = this.byIp.count(ip) + (this.pendingIp.get(ip) ?? 0) >= this.cfg.perIp;
+    if (userFull || ipFull) {
+      const recorded = Math.max(this.byUsername.retryAfterSeconds(username), this.byIp.retryAfterSeconds(ip));
+      return { limited: true, retryAfterSeconds: Math.max(1, recorded) };
+    }
+    bump(this.pendingUsername, username, 1);
+    bump(this.pendingIp, ip, 1);
+    let settled = false;
+    const settle = (record: boolean): void => {
+      if (settled) return;
+      settled = true;
+      bump(this.pendingUsername, username, -1);
+      bump(this.pendingIp, ip, -1);
+      if (record) {
+        this.byUsername.add(username);
+        this.byIp.add(ip);
+      }
+    };
+    return { limited: false, ticket: { fail: () => settle(true), release: () => settle(false) } };
   }
+}
 
-  fail(username: string, ip: string): void {
-    this.byUsername.add(username);
-    this.byIp.add(ip);
-  }
+function bump(map: Map<string, number>, key: string, delta: number): void {
+  const next = (map.get(key) ?? 0) + delta;
+  if (next <= 0) map.delete(key);
+  else map.set(key, next);
 }

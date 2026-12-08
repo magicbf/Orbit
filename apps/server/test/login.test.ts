@@ -41,11 +41,20 @@ describe('salt lookup and login', () => {
     const clock = new FakeClock();
     const inner = createInlineHasher();
     let count = 0;
+    // Hashes wait here; `hold()` closes the gate, `open()` lets everything waiting through.
+    let gate: Promise<void> = Promise.resolve();
+    let openGate: () => void = () => {};
     const hasher: PasswordHasher = {
-      hash: (...args) => {
+      hash: async (...args) => {
         count += 1;
+        await gate;
         return inner.hash(...args);
       },
+    };
+    const hold = (): void => {
+      gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
     };
     const app = await buildApp({
       config: testConfig(),
@@ -55,7 +64,7 @@ describe('salt lookup and login', () => {
       logStream: quiet(),
     });
     apps.push(app);
-    return { app, clock, calls: () => count };
+    return { app, clock, calls: () => count, hold, open: () => openGate() };
   }
 
   const as = (username: string): Fixture => ({ ...base, username });
@@ -117,6 +126,24 @@ describe('salt lookup and login', () => {
         expect(first.body).toEqual({ salt: toBase64Url(fakeSalt(keys, lower)) });
         expect(second.body).toEqual(first.body);
       }
+    });
+
+    it('does not let a Unicode spelling of a name reveal whether the name exists', async () => {
+      const { app, clock } = await make();
+      await signUp(app, clock, as('kate'));
+      await signUp(app, clock, as('kyle'));
+      const kelvin = '\u212Aate'; // KELVIN SIGN lowercases to ASCII "k" under Unicode rules
+      const real = await salt(app, 'kate');
+      const first = await salt(app, kelvin);
+      const second = await salt(app, kelvin);
+      expect(first.status).toBe(200);
+      expect(first.body.salt).not.toBe(real.body.salt);
+      expect(second.body).toEqual(first.body);
+      // Exactly what an invalid name with no account gets: keyed on the raw spelling.
+      expect(first.body).toEqual({ salt: toBase64Url(fakeSalt(keys, kelvin)) });
+      expect((await salt(app, '\u212Aayle')).body).toEqual({ salt: toBase64Url(fakeSalt(keys, '\u212Aayle')) });
+      // ASCII letters are still lowercased in the key of an invalid name.
+      expect((await salt(app, 'KAT E')).body).toEqual({ salt: toBase64Url(fakeSalt(keys, 'kat e')) });
     });
 
     it('rejects a username that is not a string, and answers 429 with Retry-After past 60 a minute', async () => {
@@ -191,6 +218,55 @@ describe('salt lookup and login', () => {
       expect(await deviceRows('same_1')).toHaveLength(1);
       // None of it consumed the good code.
       expect((await login(app, f, totpSecret, clock, { code: good })).status).toBe(200);
+    });
+
+    it('answers a login under a Unicode lookalike of an existing name like any other failure', async () => {
+      const { app, clock } = await make();
+      const f = as('kate');
+      const { totpSecret } = await signUp(app, clock, f);
+      clock.advance(STEP_MS + 1_000);
+      const res = await login(app, f, totpSecret, clock, { username: '\u212Aate' });
+      expect(res.status).toBe(401);
+      expect(JSON.stringify(res.body)).toBe(INVALID);
+      expect(await deviceRows('kate')).toHaveLength(1);
+    });
+
+    it('counts attempts still hashing toward the failure limit', async () => {
+      const { app, clock, calls, hold, open } = await make();
+      const f = as('burst_1');
+      await signUp(app, clock, f);
+      const other = as('burst_2');
+      const otherSecret = (await signUp(app, clock, other)).totpSecret;
+      clock.advance(STEP_MS + 1_000);
+
+      hold();
+      const before = calls();
+      const burst = Array.from({ length: 12 }, () => login(app, f, '', clock, { authKey: randomBytes(32), code: '000000' }));
+      // The ten that were let in are waiting on the hasher; the other two are already answered.
+      while (calls() - before < 10) await new Promise((r) => setTimeout(r, 1));
+      open();
+      const results = await Promise.all(burst);
+      const statuses = results.map((r) => r.status);
+      expect(statuses.filter((x) => x === 401)).toHaveLength(10);
+      expect(statuses.filter((x) => x === 429)).toHaveLength(2);
+      expect(calls() - before).toBe(10);
+      for (const r of results.filter((x) => x.status === 429)) {
+        expect(Number(r.headers['retry-after'])).toBeGreaterThan(0);
+        expect(r.body).toEqual({ error: 'rate_limited' });
+      }
+      // The same IP can still log in to another account.
+      const ok = await login(app, other, otherSecret, clock);
+      expect(ok.status).toBe(200);
+    });
+
+    it('does not count successful logins against the failure limit', async () => {
+      const { app, clock } = await make();
+      const f = as('okay_1');
+      const { totpSecret } = await signUp(app, clock, f);
+      for (let i = 1; i <= 12; i += 1) {
+        clock.advance(STEP_MS);
+        expect((await login(app, f, totpSecret, clock)).status).toBe(200);
+      }
     });
 
     it('rejects input of the wrong type or shape with 400, never 500', async () => {

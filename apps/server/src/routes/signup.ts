@@ -172,67 +172,72 @@ export async function registerSignupRoutes(app: FastifyInstance): Promise<void> 
       const failKey = username ?? body.username;
       const prefix = ipPrefix(req.ip);
 
-      const wait = ctx.failures.retryAfter(failKey, prefix);
-      if (wait > 0) throw new ApiError('rate_limited', wait);
+      const attempt = ctx.failures.begin(failKey, prefix);
+      if (attempt.limited) throw new ApiError('rate_limited', attempt.retryAfterSeconds);
+      const { ticket } = attempt;
+      // Every way out settles the ticket: `fail` records, anything else releases it.
+      try {
+        const authKey = b64in(body.authKey, 32);
+        const fail = (): never => {
+          ticket.fail();
+          throw new ApiError('invalid_credentials');
+        };
 
-      const authKey = b64in(body.authKey, 32);
-      const fail = (): never => {
-        ctx.failures.fail(failKey, prefix);
-        throw new ApiError('invalid_credentials');
-      };
+        // Live means pending and not yet expired; the sweeper and sign-up treat `<= now` as expired.
+        const { rows } =
+          username === null
+            ? { rows: [] }
+            : await ctx.pool.query(
+                `SELECT id, identity_key, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
+                   FROM accounts WHERE username = $1 AND state = 'pending' AND pending_expires_at > $2`,
+                [username, ctx.now()],
+              );
+        const account = rows[0];
 
-      // Live means pending and not yet expired; the sweeper and sign-up treat `<= now` as expired.
-      const { rows } =
-        username === null
-          ? { rows: [] }
-          : await ctx.pool.query(
-              `SELECT id, identity_key, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
-                 FROM accounts WHERE username = $1 AND state = 'pending' AND pending_expires_at > $2`,
-              [username, ctx.now()],
-            );
-      const account = rows[0];
-
-      // One password hash whether or not the account exists.
-      const passwordOk = await ctx.credentials.check(
-        account === undefined
-          ? null
-          : {
-              password_verifier: new Uint8Array(account.password_verifier),
-              kdf_salt: new Uint8Array(account.kdf_salt),
-              kdf_ops: account.kdf_ops,
-              kdf_mem: account.kdf_mem,
-            },
-        authKey,
-      );
-      if (account === undefined || !passwordOk) return fail();
-
-      // Only after the password: a read-only check of the code, so a wrong code is a 401
-      // whatever else is wrong with the request. The step is consumed later, in the transaction.
-      const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
-      if (matchTotp(totpSecret, body.code, ctx.now()) === null) return fail();
-
-      // Nothing above or in this call has changed anything yet. A request that is malformed or
-      // badly signed is rejected here, so it neither consumes the code nor touches the account.
-      const identityKey = new Uint8Array(account.identity_key);
-      const { listSignature, backup, deviceKeys } = validateConfirm(body, username as string, identityKey);
-
-      const now = ctx.now();
-      const session = await withTx(ctx.pool, async (tx) => {
-        // Consuming the code row-locks the account, so a parallel confirm with the same code
-        // waits here and then fails the step comparison.
-        if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
-        const activated = await tx.query(
-          `UPDATE accounts SET state = 'active', pending_expires_at = NULL,
-                  device_list_version = 1, device_list_ids = '{1}', device_list_signature = $2,
-                  backup = $3, backup_version = 1
-            WHERE id = $1 AND state = 'pending' AND pending_expires_at > $4`,
-          [account.id, Buffer.from(listSignature), Buffer.from(backup), now],
+        // One password hash whether or not the account exists.
+        const passwordOk = await ctx.credentials.check(
+          account === undefined
+            ? null
+            : {
+                password_verifier: new Uint8Array(account.password_verifier),
+                kdf_salt: new Uint8Array(account.kdf_salt),
+                kdf_ops: account.kdf_ops,
+                kdf_mem: account.kdf_mem,
+              },
+          authKey,
         );
-        if (activated.rowCount !== 1) return null;
-        return createDevice(tx, ctx, account.id, deviceKeys);
-      });
-      if (session === null) return fail();
-      return { token: session.token, deviceId: session.deviceId };
+        if (account === undefined || !passwordOk) return fail();
+
+        // Only after the password: a read-only check of the code, so a wrong code is a 401
+        // whatever else is wrong with the request. The step is consumed later, in the transaction.
+        const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
+        if (matchTotp(totpSecret, body.code, ctx.now()) === null) return fail();
+
+        // Nothing above or in this call has changed anything yet. A request that is malformed or
+        // badly signed is rejected here, so it neither consumes the code nor touches the account.
+        const identityKey = new Uint8Array(account.identity_key);
+        const { listSignature, backup, deviceKeys } = validateConfirm(body, username as string, identityKey);
+
+        const now = ctx.now();
+        const session = await withTx(ctx.pool, async (tx) => {
+          // Consuming the code row-locks the account, so a parallel confirm with the same code
+          // waits here and then fails the step comparison.
+          if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
+          const activated = await tx.query(
+            `UPDATE accounts SET state = 'active', pending_expires_at = NULL,
+                    device_list_version = 1, device_list_ids = '{1}', device_list_signature = $2,
+                    backup = $3, backup_version = 1
+              WHERE id = $1 AND state = 'pending' AND pending_expires_at > $4`,
+            [account.id, Buffer.from(listSignature), Buffer.from(backup), now],
+          );
+          if (activated.rowCount !== 1) return null;
+          return createDevice(tx, ctx, account.id, deviceKeys);
+        });
+        if (session === null) return fail();
+        return { token: session.token, deviceId: session.deviceId };
+      } finally {
+        ticket.release();
+      }
     },
   );
 }

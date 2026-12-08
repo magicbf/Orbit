@@ -18,11 +18,12 @@ import { b64in, b64out } from '../wire';
 
 /**
  * The key a username is throttled and given a fake salt under: the normalized name, or for
- * input that is not a valid username its raw lowercased spelling, so invalid names are
- * counted and answered like unknown ones.
+ * input that is not a valid username its raw spelling with ASCII letters lowercased, so
+ * invalid names are counted and answered like unknown ones. ASCII only: Unicode lowercasing
+ * maps U+212A KELVIN SIGN to `k`, which would make an invalid name share a key with a real one.
  */
 function nameKey(input: string): string {
-  return normalizeUsername(input) ?? input.toLowerCase();
+  return normalizeUsername(input) ?? input.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
@@ -60,61 +61,66 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       const failKey = nameKey(body.username);
       const prefix = ipPrefix(req.ip);
 
-      const wait = ctx.failures.retryAfter(failKey, prefix);
-      if (wait > 0) throw new ApiError('rate_limited', wait);
+      const attempt = ctx.failures.begin(failKey, prefix);
+      if (attempt.limited) throw new ApiError('rate_limited', attempt.retryAfterSeconds);
+      const { ticket } = attempt;
+      // Every way out settles the ticket: `fail` records, anything else releases it.
+      try {
+        const authKey = b64in(body.authKey, LIMITS.keyBytes);
+        const fail = (): never => {
+          ticket.fail();
+          throw new ApiError('invalid_credentials');
+        };
 
-      const authKey = b64in(body.authKey, LIMITS.keyBytes);
-      const fail = (): never => {
-        ctx.failures.fail(failKey, prefix);
-        throw new ApiError('invalid_credentials');
-      };
+        const { rows } =
+          username === null
+            ? { rows: [] }
+            : await ctx.pool.query(
+                `SELECT id, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
+                   FROM accounts WHERE username = $1 AND state = 'active'`,
+                [username],
+              );
+        const account = rows[0];
 
-      const { rows } =
-        username === null
-          ? { rows: [] }
-          : await ctx.pool.query(
-              `SELECT id, password_verifier, kdf_salt, kdf_ops, kdf_mem, totp_secret_enc
-                 FROM accounts WHERE username = $1 AND state = 'active'`,
-              [username],
-            );
-      const account = rows[0];
+        // One password hash whether or not the account exists.
+        const passwordOk = await ctx.credentials.check(
+          account === undefined
+            ? null
+            : {
+                password_verifier: new Uint8Array(account.password_verifier),
+                kdf_salt: new Uint8Array(account.kdf_salt),
+                kdf_ops: account.kdf_ops,
+                kdf_mem: account.kdf_mem,
+              },
+          authKey,
+        );
+        if (account === undefined || !passwordOk) return fail();
 
-      // One password hash whether or not the account exists.
-      const passwordOk = await ctx.credentials.check(
-        account === undefined
-          ? null
-          : {
-              password_verifier: new Uint8Array(account.password_verifier),
-              kdf_salt: new Uint8Array(account.kdf_salt),
-              kdf_ops: account.kdf_ops,
-              kdf_mem: account.kdf_mem,
-            },
-        authKey,
-      );
-      if (account === undefined || !passwordOk) return fail();
+        // The clock is read once, so the code check and the step recorded with it agree.
+        const now = ctx.now();
+        const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
+        // Read-only first, so a wrong code takes no lock; the step is consumed in the transaction.
+        if (matchTotp(totpSecret, body.code, now) === null) return fail();
 
-      // The clock is read once, so the code check and the step recorded with it agree.
-      const now = ctx.now();
-      const totpSecret = decryptTotpSecret(ctx.keys, account.id, new Uint8Array(account.totp_secret_enc));
-      // Read-only first, so a wrong code takes no lock; the step is consumed in the transaction.
-      if (matchTotp(totpSecret, body.code, now) === null) return fail();
-
-      const session = await withTx(ctx.pool, async (tx) => {
-        // Locks the account row until commit, so two logins for it run one after the other:
-        // the device count below cannot go stale, and a parallel login with the same code
-        // waits here and then fails the step comparison.
-        const locked = await tx.query(`SELECT 1 FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`, [
-          account.id,
-        ]);
-        if (locked.rows.length !== 1) return null;
-        if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
-        const count = await tx.query('SELECT count(*)::int AS n FROM devices WHERE account_id = $1', [account.id]);
-        // Thrown inside the transaction, so the code is not consumed by a login that creates nothing.
-        if (count.rows[0].n >= LIMITS.maxDevices) throw new ApiError('too_many_devices');
-        return createDevice(tx, ctx, account.id);
-      });
-      if (session === null) return fail();
-      return { token: session.token, deviceId: session.deviceId };
+        const session = await withTx(ctx.pool, async (tx) => {
+          // Locks the account row until commit, so two logins for it run one after the other:
+          // the device count below cannot go stale, and a parallel login with the same code
+          // waits here and then fails the step comparison.
+          const locked = await tx.query(`SELECT 1 FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`, [
+            account.id,
+          ]);
+          if (locked.rows.length !== 1) return null;
+          if (!(await consumeTotp(tx, account.id, totpSecret, body.code, now))) return null;
+          const count = await tx.query('SELECT count(*)::int AS n FROM devices WHERE account_id = $1', [account.id]);
+          // Thrown inside the transaction, so the code is not consumed by a login that creates nothing.
+          if (count.rows[0].n >= LIMITS.maxDevices) throw new ApiError('too_many_devices');
+          return createDevice(tx, ctx, account.id);
+        });
+        if (session === null) return fail();
+        return { token: session.token, deviceId: session.deviceId };
+      } finally {
+        ticket.release();
+      }
     },
   );
 }
