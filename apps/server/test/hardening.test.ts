@@ -83,6 +83,7 @@ const ROUTES: Route[] = [
   { method: 'PUT', url: '/v1/keys', pattern: '/v1/keys', auth: true, schema: schemas.putKeys },
   { method: 'GET', url: '/v1/keys/count', pattern: '/v1/keys/count', auth: true },
   { method: 'GET', url: '/v1/bundles/nobody', pattern: '/v1/bundles/:username', auth: true },
+  { method: 'POST', url: '/v1/messages/nobody', pattern: '/v1/messages/:username', auth: true, schema: schemas.sendMessages },
   { method: 'PUT', url: '/v1/backup', pattern: '/v1/backup', auth: true, schema: schemas.putBackup },
   { method: 'GET', url: '/v1/backup', pattern: '/v1/backup', auth: true },
   { method: 'PUT', url: '/v1/password', pattern: '/v1/password', auth: true, schema: schemas.putPassword },
@@ -241,9 +242,9 @@ describe('hardening', () => {
   }
 
   describe('garbage never gives a 5xx', () => {
-    it('lists exactly the 19 routes, all registered', async () => {
+    it('lists exactly the 20 routes, all registered', async () => {
       const { app } = await make();
-      expect(ROUTES).toHaveLength(19);
+      expect(ROUTES).toHaveLength(20);
       for (const r of ROUTES) expect(app.hasRoute({ method: r.method, url: r.pattern }), `${r.method} ${r.pattern}`).toBe(true);
     });
 
