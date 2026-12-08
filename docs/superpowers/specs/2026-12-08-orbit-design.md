@@ -1,7 +1,7 @@
 # Orbit (Chat): Design
 
 Date: 2026-12-08
-Status: Draft for approval
+Status: Ready for owner approval
 
 ## 1. Intent
 
@@ -312,8 +312,15 @@ whenever contacts, groups or settings change. The server cannot read it.
 - APNs (iOS), FCM (Android) and Web Push (browser) receive only a content-free
   "wake up" signal. The app then fetches envelopes over the WebSocket and
   builds the notification on the device.
-- On iOS this needs a Notification Service Extension. That is native code and
-  needs a Mac build.
+- **What a notification shows (owner's decision): generic now, previews later.**
+  - In the first release every notification reads "Orbit: New message", with
+    no sender and no text, on every platform. There is no Notification Service
+    Extension, and there is no second crypto implementation in Swift.
+  - Android may show the sender's name if the user turns it on, because there
+    the app can decrypt in the background with the shared core.
+  - Sender and preview text are a later setting, built once the core has been
+    audited. Doing that on iOS needs a Notification Service Extension with its
+    own decryption code that shares ratchet state with the app.
 
 ### 5.8 Clients
 
@@ -386,6 +393,8 @@ the protocol or clients.
   messages, content-free push notifications, and read receipts that can be
   turned off.
 - No voice or video calls.
+- Notifications are generic ("New message") in the first release. Previews
+  come later as a setting.
 - Approach A: one TypeScript codebase.
 
 ## 7. Builder's calls (owner may override)
