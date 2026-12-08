@@ -512,7 +512,7 @@ signs and hashes. This section gives the HTTP rules around them.
 | Errors | `{ "error": "<code>" }` with the status from §8.3. Messages never echo input. `429` carries `Retry-After` (whole seconds). |
 | Success | `204` with no body when there is no data, otherwise `200` with JSON. |
 | Unknown routes | `404 {"error":"invalid_request"}`. A URL that cannot be parsed (for example malformed percent-encoding) is `400 invalid_request`. Neither echoes the path. |
-| Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them, and for `POST /v1/messages/:username` (§9.2). Over the limit is `413 too_large`. |
+| Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them, and for `POST /v1/messages/:username` (§9.3). Over the limit is `413 too_large`. |
 | Client address | The socket address, or, when `ORBIT_TRUST_PROXY` is a hop count N (1 to 8), the `X-Forwarded-For` entry N hops from the right: the socket address and the N−1 rightmost entries are trusted proxies. N is the number of reverse proxies in front of the server that append to the header; the proxy nearest the client must overwrite or append. Entries further left are chosen by the client and never used. Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
 | Time | Milliseconds since the epoch from the server clock. |
 | CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type`. |
@@ -586,7 +586,7 @@ Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
 | `invalid_pow` | 400 | Bad, forged, expired or already used challenge, or a wrong nonce. |
 | `username_unavailable` | 409 | Taken, pending or retired. The three cases are indistinguishable. |
 | `version_conflict` | 409 | Backup `baseVersion` (or `backupBaseVersion`) differs from the stored version. |
-| `stale_device_list` | 409 | List version is not the stored version + 1. For a send (§9.2): the request's `deviceListVersion` or its set of envelopes does not match the recipient's current deliverable devices. |
+| `stale_device_list` | 409 | List version is not the stored version + 1. For a send (§9.3): the request's `deviceListVersion` or its set of envelopes does not match the recipient's current deliverable devices. |
 | `duplicate_prekey` | 409 | A one-time prekey id is already stored for the device. |
 | `too_many_devices` | 409 | The account already has 64 device rows. |
 | `unknown_device` | 422 | A listed device id is not a device of this account. |
@@ -594,7 +594,7 @@ Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
 | `too_large` | 413 | Body over the limit. |
 | `rate_limited` | 429 | A limiter tripped. `Retry-After` is set. |
 | `not_found` | 404 | Plan 03: no active account has this name (§9). Unknown, pending, retired and invalid names are the same answer. |
-| `queue_full` | 429 | Plan 03: a target device already holds the per-device maximum of queued envelopes (§9.2). No `Retry-After`. |
+| `queue_full` | 429 | Plan 03: a target device already holds the per-device maximum of queued envelopes (§9.3). No `Retry-After`. |
 | `busy` | 503 | The password-hashing queue is full, or its workers cannot start. |
 | `internal` | 500 | An unexpected server fault. Not caused by malformed input; the hardening tests send garbage to every route and expect none. |
 
@@ -867,7 +867,7 @@ requests rejected by schema validation or the body limit never reach it. The 50 
 empty no-op: an invalid name, an unknown recipient, a stale version, a stale or mismatching set, `queue_full` and a
 successful send all count the recipient and can answer `429 rate_limited` instead. Not counted against the
 recipient limit: an empty no-op, and `400` for an envelope size or a duplicate `deviceId` with a valid name (those
-are rejected before the recipient is looked up). A refused request records nothing more. Because every send is
+are rejected before the recipient is looked up). A request refused by the recipient limit records no new recipient (the 120 a minute counter has already counted it). Because every send is
 authenticated until plan 07, these two limits are what stand in for the first-contact rate limit of the parent spec
 (§5.6).
 
@@ -943,15 +943,14 @@ acknowledge again whatever arrives again. Acks may name ids in any order; if the
 
 **Keep-alive and back-pressure.** The server pings every 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`); a socket that has
 not answered the previous ping when the next one is due is terminated, so a silent peer is gone within two intervals.
-A socket with more than 1 048 576 bytes buffered is closed with 4004; the server never queues more output for a slow
-reader.
+A socket with more than 1 048 576 bytes buffered is closed with 4004: the server checks after each envelope it sends, so it stops sending and closes the socket once the cap is crossed (the last envelope can overshoot it).
 
 ### 9.6 Revocation
 
-After the transaction commits (never before, and only if a row went), the routes tell the notifier to close sockets with
-4001: `DELETE /v1/devices/:id` closes that device's socket, a
-completed `POST /v1/recovery/finish` closes every socket of the account (all belonged to devices that were deleted),
-and `DELETE /v1/account` closes every socket of the account. The queues of the removed devices go by cascade (§9.4).
+After the transaction commits (never before), the routes tell the notifier to close sockets with 4001:
+`DELETE /v1/devices/:id` closes that device's socket, and only if a row was deleted (a repeat of a removal closes
+nothing); a completed `POST /v1/recovery/finish` closes every socket of the account (all belonged to devices that were
+deleted); `DELETE /v1/account` closes every socket of the account. The last two always do so after their commit. The queues of the removed devices go by cascade (§9.4).
 
 ### 9.7 Limits
 
