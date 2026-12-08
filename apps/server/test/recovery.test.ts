@@ -93,6 +93,10 @@ describe('recovery-code reset', () => {
     return { app, clock, t1: first.token, t2: second.body.token as string, oldSecret: first.totpSecret };
   }
 
+  /** A real deletion of Alice's account through `DELETE /v1/account`, with her sign-up secret's current code. */
+  const removeAlice = (app: FastifyInstance, clock: FakeClock, token: string, secret: string) =>
+    http(app).del('/v1/account', { authKey: b(alice.authKey), code: totpCode(secret, clock.now()) }, token);
+
   const startBody = (f: Fixture = alice, recoveryAuthKey = f.recoveryAuthKey) => ({
     username: f.username,
     recoveryAuthKey: b(recoveryAuthKey),
@@ -324,6 +328,15 @@ describe('recovery-code reset', () => {
       expect((await row()).pending_totp_secret_enc).toBeNull();
     });
 
+    it('gives 401 for an account that was really deleted', async () => {
+      const { app, clock, t1, oldSecret } = await aliceWithTwoDevices();
+      expect((await start(app)).status).toBe(200);
+      expect((await removeAlice(app, clock, t1, oldSecret)).status).toBe(204);
+      const res = await start(app);
+      expect(res.status).toBe(401);
+      expect(JSON.stringify(res.body)).toBe(JSON.stringify(INVALID));
+    });
+
     it('counts failures per username and gives 429 for the right key after ten', async () => {
       const { app, clock } = await make();
       await signUp(app, clock, alice);
@@ -425,6 +438,17 @@ describe('recovery-code reset', () => {
       const r = await row();
       expect(r.pending_totp_secret_enc).not.toBeNull();
       expect(await counts()).toEqual({ devices: 2, prekeys: 20 });
+    });
+
+    it('gives 401 for an account that was really deleted after its recovery was started', async () => {
+      const { app, clock, t1, oldSecret } = await aliceWithTwoDevices();
+      const s = await started(app);
+      expect((await removeAlice(app, clock, t1, oldSecret)).status).toBe(204);
+      clock.advance(STEP_MS);
+      const res = await finish(app, finishBody(s, clock));
+      expect(res.status).toBe(401);
+      expect(JSON.stringify(res.body)).toBe(JSON.stringify(INVALID));
+      expect(await counts()).toEqual({ devices: 0, prekeys: 0 });
     });
 
     it('counts failed attempts and gives 429 for the right key after ten', async () => {

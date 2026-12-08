@@ -2,16 +2,19 @@ import type { FastifyInstance } from 'fastify';
 import {
   LIMITS,
   schemas,
+  type DeleteAccountRequest,
   type PutPasswordRequest,
   type PutRecoveryRequest,
   type VersionResponse,
 } from '@orbit/protocol';
 import type { Bytes } from '@orbit/crypto';
-import { decodeBackup } from '../accounts';
+import { consumeTotp, decodeBackup } from '../accounts';
 import { requireDevice } from '../app';
+import { withTx } from '../db';
 import { ApiError } from '../errors';
 import { ipPrefix } from '../ratelimit';
-import { recoveryVerifier } from '../secrets';
+import { decryptTotpSecret, recoveryVerifier, retiredNameHmac } from '../secrets';
+import { matchTotp } from '../totp';
 import { b64in } from '../wire';
 import { BACKUP_BODY_LIMIT, checkBaseVersion } from './backup';
 
@@ -125,6 +128,53 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
         if (row === undefined) throw new ApiError('version_conflict');
         return { version: row.backup_version };
       });
+    },
+  );
+
+  app.delete<{ Body: DeleteAccountRequest }>(
+    '/v1/account',
+    { schema: { body: schemas.deleteAccount }, onRequest: requireDevice },
+    async (req, reply) => {
+      // Structure first: a malformed key is 400 before any hash or failure count.
+      const authKey = b64in(req.body.authKey, LIMITS.keyBytes);
+      const { code } = req.body;
+      const { accountId, username } = req.device;
+
+      await withCurrentKey(req, authKey, async (_verifier, fail) => {
+        // The clock is read once, so the code check and the step recorded with it agree.
+        const now = ctx.now();
+        const found = await ctx.pool.query(`SELECT totp_secret_enc FROM accounts WHERE id = $1 AND state = 'active'`, [
+          accountId,
+        ]);
+        if (found.rows[0] === undefined) return fail();
+        const secret = decryptTotpSecret(ctx.keys, accountId, new Uint8Array(found.rows[0].totp_secret_enc));
+        // Read-only first, so a wrong code takes no lock; the step is consumed in the transaction.
+        if (matchTotp(secret, code, now) === null) return fail();
+
+        await withTx(ctx.pool, async (tx) => {
+          // Locks the account row until commit and re-reads the secret under the lock, so of two
+          // parallel deletions (or a deletion and a recovery) the second waits and then sees the first.
+          const locked = await tx.query(
+            `SELECT totp_secret_enc FROM accounts WHERE id = $1 AND state = 'active' FOR UPDATE`,
+            [accountId],
+          );
+          const row = locked.rows[0];
+          if (row === undefined) return fail();
+          const lockedSecret = decryptTotpSecret(ctx.keys, accountId, new Uint8Array(row.totp_secret_enc));
+          // A replayed step fails here; the throw rolls the transaction back, so nothing changes.
+          if (!(await consumeTotp(tx, accountId, lockedSecret, code, now))) return fail();
+          // Only the HMAC of the name is kept. The primary key cannot collide while the account
+          // exists (sign-up refuses retired names); if it somehow does, the name is retired
+          // already and the deletion still goes through, keeping the earlier retirement time.
+          await tx.query(
+            `INSERT INTO retired_usernames (name_hmac, retired_at) VALUES ($1, $2) ON CONFLICT (name_hmac) DO NOTHING`,
+            [Buffer.from(retiredNameHmac(ctx.keys, username)), now],
+          );
+          // Devices, their tokens and one-time prekeys go by cascade.
+          await tx.query('DELETE FROM accounts WHERE id = $1', [accountId]);
+        });
+      });
+      return reply.code(204).send();
     },
   );
 }

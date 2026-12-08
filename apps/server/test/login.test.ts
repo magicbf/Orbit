@@ -128,6 +128,23 @@ describe('salt lookup and login', () => {
       }
     });
 
+    it('returns the fake salt for an account that was really deleted', async () => {
+      const { app, clock } = await make();
+      const f = as('Deleted_1');
+      const { token, totpSecret } = await signUp(app, clock, f);
+      expect((await salt(app, 'deleted_1')).body).toEqual({ salt: toBase64Url(f.salt) });
+      clock.advance(STEP_MS);
+      const gone = await http(app).del(
+        '/v1/account',
+        { authKey: toBase64Url(f.authKey), code: totpCode(totpSecret, clock.now()) },
+        token,
+      );
+      expect(gone.status).toBe(204);
+      const res = await salt(app, 'Deleted_1');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ salt: toBase64Url(fakeSalt(keys, 'deleted_1')) });
+    });
+
     it('does not let a Unicode spelling of a name reveal whether the name exists', async () => {
       const { app, clock } = await make();
       await signUp(app, clock, as('kate'));
