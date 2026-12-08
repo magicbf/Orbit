@@ -5,7 +5,8 @@ Orbit is an end-to-end encrypted messenger. The cryptographic core is a pure Typ
 ## Layout
 
 - `packages/crypto` - `@orbit/crypto`, the crypto library (primitives, X3DH, Double Ratchet, ...)
-- `apps/` - applications (added later)
+- `packages/protocol` - `@orbit/protocol`, the shared HTTP contract (wire types, limits, error codes, JSON schemas)
+- `apps/server` - the Orbit server (accounts, sessions, key directory; added later)
 
 ## Getting started
 
