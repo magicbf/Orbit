@@ -92,7 +92,10 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
         const account = rows[0];
         const stored: Uint8Array | undefined =
           account === undefined ? undefined : new Uint8Array(account.recovery_verifier);
-        if (account === undefined || username === null || !recoveryKeyMatches(stored, recoveryAuthKey)) return fail();
+        // Compared for every username (against the dummy when there is no active account), so
+        // unknown, pending, retired and invalid names do the same work as a wrong key.
+        const keyOk = recoveryKeyMatches(stored, recoveryAuthKey);
+        if (!keyOk || account === undefined || username === null) return fail();
 
         const secret = generateTotpSecret();
         // One statement stores the pending secret and reads what the client needs, so the
@@ -105,6 +108,8 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
           [account.id, Buffer.from(encryptTotpSecret(ctx.keys, account.id, secret)), Buffer.from(stored as Uint8Array)],
         );
         const result = updated.rows[0];
+        // No row also covers `backup IS NULL`, which cannot happen for an active account after
+        // confirm; it is treated as a credential failure rather than a distinct answer.
         if (result === undefined) return fail();
 
         const base32 = base32Encode(secret);
@@ -128,19 +133,14 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
       const body = req.body;
       const username = normalizeUsername(body.username);
 
-      // Everything that can be checked from the request alone comes first and is a 400 for
-      // every account: no answer here depends on whether the username exists.
+      // Only cheap shape checks come before the guard (each is a 400 for every account); the
+      // heavy decoding (backup, prekeys) waits until the caller has been counted and has shown
+      // the recovery key and a valid code, so a non-owner cannot make the server do it unthrottled.
       const recoveryAuthKey = b64in(body.recoveryAuthKey, LIMITS.keyBytes);
       const newSalt = b64in(body.newSalt, LIMITS.saltBytes);
       const newAuthKey = b64in(body.newAuthKey, LIMITS.keyBytes);
-      const deviceKeys: ValidatedDeviceKeys = validateDeviceKeys({
-        signedPreKey: body.signedPreKey,
-        oneTimePreKeys: body.oneTimePreKeys,
-      });
-      const spk = deviceKeys.signedPreKey as NonNullable<ValidatedDeviceKeys['signedPreKey']>;
       const list = body.signedDeviceList;
       const listSignature = b64in(list.signature, LIMITS.signatureBytes);
-      const backup = decodeBackup(body.backup);
       checkBaseVersion(body.backupBaseVersion);
       checkBaseVersion(list.version);
       if (username !== null && list.username !== username) throw new ApiError('invalid_request');
@@ -167,7 +167,9 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
         const account = rows[0];
         const stored: Uint8Array | undefined =
           account === undefined ? undefined : new Uint8Array(account.recovery_verifier);
-        if (account === undefined || !recoveryKeyMatches(stored, recoveryAuthKey)) return fail();
+        // Compared for every username (against the dummy when there is no active account).
+        const keyOk = recoveryKeyMatches(stored, recoveryAuthKey);
+        if (!keyOk || account === undefined) return fail();
         // No `start` yet (or a finished one): there is nothing to check the code against.
         if (account.pending_totp_secret_enc === null) return fail();
 
@@ -177,7 +179,14 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
         // Read-only here: a wrong code is a 401 that changes nothing, and the pending secret stays.
         if (matchTotp(pending, body.code, now) === null) return fail();
 
-        // Past the recovery key and the code, nothing below counts as a credential failure.
+        // Past the recovery key and the code, nothing below counts as a credential failure
+        // (the ticket is released). The heavy request decoding happens here, not before the guard.
+        const deviceKeys: ValidatedDeviceKeys = validateDeviceKeys({
+          signedPreKey: body.signedPreKey,
+          oneTimePreKeys: body.oneTimePreKeys,
+        });
+        const spk = deviceKeys.signedPreKey as NonNullable<ValidatedDeviceKeys['signedPreKey']>;
+        const backup = decodeBackup(body.backup);
         // The signatures depend only on the request and the (immutable) identity key. Checking
         // them and the versions here, before the password hash, keeps a bad request cheap.
         const identityKey = new Uint8Array(account.identity_key);
@@ -211,8 +220,11 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
             [account.id],
           );
           const state = locked.rows[0];
-          if (state === undefined) return fail();
-          if (!recoveryKeyMatches(new Uint8Array(state.recovery_verifier), recoveryAuthKey)) return fail();
+          const lockedKeyOk = recoveryKeyMatches(
+            state === undefined ? undefined : new Uint8Array(state.recovery_verifier),
+            recoveryAuthKey,
+          );
+          if (!lockedKeyOk || state === undefined) return fail();
           if (state.pending_totp_secret_enc === null) return fail();
           const lockedPending = decryptTotpSecret(
             ctx.keys,

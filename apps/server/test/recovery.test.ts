@@ -1,5 +1,5 @@
 import { Writable } from 'node:stream';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import {
   decryptBackup,
@@ -13,7 +13,7 @@ import {
 import type { RecoveryFinishRequest, RecoveryStartResponse } from '@orbit/protocol';
 import { buildApp } from '../src/app';
 import { createInlineHasher } from '../src/hasher';
-import { deriveServerKeys, retiredNameHmac } from '../src/secrets';
+import { deriveServerKeys, recoveryVerifier, retiredNameHmac } from '../src/secrets';
 import { FakeClock } from './helpers/clock';
 import { testConfig } from './helpers/config';
 import {
@@ -30,6 +30,12 @@ import {
 } from './helpers/fixture';
 import { http } from './helpers/http';
 import { createTestDatabase, type TestDatabase } from './helpers/testdb';
+
+// Passes through; lets a test count how often the recovery key compare runs.
+vi.mock('../src/secrets', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/secrets')>();
+  return { ...actual, recoveryVerifier: vi.fn(actual.recoveryVerifier) };
+});
 
 const STEP_MS = 30_000;
 const b = toBase64Url;
@@ -552,18 +558,14 @@ describe('recovery-code reset', () => {
       expect((await finish(app, finishBody(s, clock))).status).toBe(429);
     });
 
-    it('a bad request for any account is 400, before any account lookup', async () => {
+    it('cheap shape errors are 400 for any account; heavy decoding errors are 400 only for the owner', async () => {
       const { app, clock } = await aliceWithTwoDevices();
       const s = await started(app);
-      const cases: Array<Partial<RecoveryFinishRequest>> = [
+      const cheap: Array<Partial<RecoveryFinishRequest>> = [
         { newSalt: b(randomBytes(15)) },
         { newSalt: `${b(randomBytes(16))}=` },
         { newAuthKey: b(randomBytes(33)) },
         { recoveryAuthKey: 'AAAA' },
-        { backup: 'AAAA' },
-        { backup: b(new Uint8Array([2, ...randomBytes(60)])) },
-        { backup: b(new Uint8Array([1, ...randomBytes(10)])) },
-        { oneTimePreKeys: [{ id: 1, publicKey: b(randomBytes(32)) }, { id: 1, publicKey: b(randomBytes(32)) }] },
         { oneTimePreKeys: oneTimePreKeysWire(1, 101) },
         { signedPreKey: { id: 1, publicKey: b(randomBytes(31)), signature: b(randomBytes(64)) } },
         { backupBaseVersion: Number.MAX_SAFE_INTEGER + 2 },
@@ -571,12 +573,35 @@ describe('recovery-code reset', () => {
         { code: '12345' },
         { code: 123456 as unknown as string },
       ];
-      for (const over of cases) {
-        for (const username of [alice.username, 'nobody_14']) {
-          const res = await finish(app, finishBody(s, clock, { ...over, username }));
+      const heavy: Array<Partial<RecoveryFinishRequest>> = [
+        { backup: 'AAAA' },
+        { backup: b(new Uint8Array([2, ...randomBytes(60)])) },
+        { backup: b(new Uint8Array([1, ...randomBytes(10)])) },
+        { oneTimePreKeys: [{ id: 1, publicKey: b(randomBytes(32)) }, { id: 1, publicKey: b(randomBytes(32)) }] },
+      ];
+      const nobody = {
+        username: 'nobody_14',
+        signedDeviceList: signedListWire({ ...alice, username: 'nobody_14' }, 2, [3]),
+      };
+      for (const over of cheap) {
+        for (const extra of [{}, nobody]) {
+          const res = await finish(app, finishBody(s, clock, { ...over, ...extra }));
           expect(res.status, JSON.stringify(Object.keys(over))).toBe(400);
           expect(res.body).toEqual({ error: 'invalid_request' });
         }
+      }
+      for (const over of heavy) {
+        // The owner (right key, valid code) gets 400, and it is not counted as a failure.
+        const owner = await finish(app, finishBody(s, clock, over));
+        expect(owner.status, JSON.stringify(Object.keys(over))).toBe(400);
+        expect(owner.body).toEqual({ error: 'invalid_request' });
+        // Anyone else gets the uniform 401, before any of the decoding.
+        const other = await finish(app, finishBody(s, clock, { ...over, ...nobody }));
+        expect(other.status).toBe(401);
+        expect(other.body).toEqual(INVALID);
+        const wrongKey = await finish(app, finishBody(s, clock, { ...over, recoveryAuthKey: b(randomBytes(32)) }));
+        expect(wrongKey.status).toBe(401);
+        expect(wrongKey.body).toEqual(INVALID);
       }
       const raw = (payload: string, contentType = 'application/json') =>
         app.inject({
@@ -590,8 +615,69 @@ describe('recovery-code reset', () => {
       expect((await raw('[]')).statusCode).toBe(400);
       expect((await raw('x', 'text/plain')).statusCode).toBe(400);
       expect((await raw('x'.repeat(70_000))).statusCode).toBe(400);
-      // Nothing above counted as a failure, so the real request still goes through.
+      // The owner's 400s were not counted (only the 4 non-owner and 4 wrong-key 401s were).
       expect((await finish(app, finishBody(s, clock))).status).toBe(200);
+    });
+
+    it('answers 429 before any heavy decoding once the username is limited', async () => {
+      const { app, clock } = await aliceWithTwoDevices();
+      const s = await started(app);
+      const ghost = (over: Partial<RecoveryFinishRequest> = {}) =>
+        finishBody(s, clock, {
+          username: 'ghost_14',
+          signedDeviceList: signedListWire({ ...alice, username: 'ghost_14' }, 2, [3]),
+          ...over,
+        });
+      for (let i = 0; i < 10; i += 1) expect((await finish(app, ghost({ backup: 'AAAA' }))).status).toBe(401);
+      const limited = await finish(app, ghost({ backup: 'AAAA' }));
+      expect(limited.status).toBe(429);
+      expect(limited.body).toEqual({ error: 'rate_limited' });
+    });
+
+    it('answers 413 with the standard body for a body over 6 MiB, echoing nothing', async () => {
+      const { app } = await make();
+      const marker = 'ZZZ_MARKER_ZZZ';
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/recovery/finish',
+        headers: { 'content-type': 'application/json' },
+        payload: JSON.stringify({ username: marker, pad: 'x'.repeat(6_291_456) }),
+      });
+      expect(res.statusCode).toBe(413);
+      expect(JSON.parse(res.body)).toEqual({ error: 'too_large' });
+      expect(res.body).not.toContain(marker);
+      expect(logs.join('')).not.toContain(marker);
+    });
+
+    it('runs the recovery key compare exactly once for every kind of non-owner', async () => {
+      const { app, clock } = await aliceWithTwoDevices();
+      const s = await started(app);
+      const bob = await makeFixture('bob_pending');
+      await beginSignup(app, clock, bob);
+      await db.pool.query('INSERT INTO retired_usernames (name_hmac, retired_at) VALUES ($1, 0)', [
+        Buffer.from(retiredNameHmac(keys, 'gone_14')),
+      ]);
+      const calls = vi.mocked(recoveryVerifier);
+      const names = ['nobody_14', 'bob_pending', 'gone_14', 'not a name!', alice.username];
+      for (const name of names) {
+        const wrongKey = name === alice.username ? b(randomBytes(32)) : b(alice.recoveryAuthKey);
+        calls.mockClear();
+        const st = await start(app, { username: name, recoveryAuthKey: wrongKey });
+        expect(st.status, name).toBe(401);
+        expect(calls, `start ${name}`).toHaveBeenCalledTimes(1);
+
+        calls.mockClear();
+        const fin = await finish(
+          app,
+          finishBody(s, clock, {
+            username: name,
+            recoveryAuthKey: wrongKey,
+            signedDeviceList: signedListWire({ ...alice, username: name.toLowerCase() }, 2, [3]),
+          }),
+        );
+        expect(fin.status, name).toBe(401);
+        expect(calls, `finish ${name}`).toHaveBeenCalledTimes(1);
+      }
     });
   });
 
