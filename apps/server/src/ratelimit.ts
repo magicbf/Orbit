@@ -1,0 +1,200 @@
+/**
+ * In-memory rate limiters. Pure: no I/O, no timers, time comes from an injected
+ * clock, and expired entries are pruned on access.
+ */
+
+const DECIMAL_OCTET = /^\d{1,3}$/;
+const HEX_GROUP = /^[0-9a-fA-F]{1,4}$/;
+
+/** Parse dotted-quad IPv4 into four numbers, or null. */
+function parseIPv4(s: string): number[] | null {
+  const parts = s.split('.');
+  if (parts.length !== 4) return null;
+  const out: number[] = [];
+  for (const p of parts) {
+    if (!DECIMAL_OCTET.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+/** Parse the groups on one side of `::` (a dotted IPv4 tail counts as two groups). */
+function parseGroups(s: string, allowV4Tail: boolean): number[] | null {
+  if (s === '') return [];
+  const parts = s.split(':');
+  const out: number[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i] as string;
+    if (allowV4Tail && i === parts.length - 1 && p.includes('.')) {
+      const v4 = parseIPv4(p);
+      if (!v4) return null;
+      out.push(((v4[0] as number) << 8) | (v4[1] as number), ((v4[2] as number) << 8) | (v4[3] as number));
+    } else {
+      if (!HEX_GROUP.test(p)) return null;
+      out.push(parseInt(p, 16));
+    }
+  }
+  return out;
+}
+
+/** Parse an IPv6 literal into eight 16-bit groups, or null. */
+function parseIPv6(s: string): number[] | null {
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  if (halves.length === 1) {
+    const g = parseGroups(s, true);
+    return g && g.length === 8 ? g : null;
+  }
+  const head = parseGroups(halves[0] as string, false);
+  const tail = parseGroups(halves[1] as string, true);
+  if (!head || !tail || head.length + tail.length > 7) return null;
+  return [...head, ...new Array<number>(8 - head.length - tail.length).fill(0), ...tail];
+}
+
+/**
+ * Reduce an address to the key the limiters use: the first three octets of an
+ * IPv4 address (also when IPv4-mapped in IPv6), or the first three 16-bit groups
+ * of an IPv6 address in lowercase hex without leading zeros. Compressed and
+ * expanded spellings of the same address give the same string. Input that does
+ * not parse is returned unchanged.
+ */
+export function ipPrefix(ip: string): string {
+  const v4 = parseIPv4(ip);
+  if (v4) return v4.slice(0, 3).join('.');
+  const g = parseIPv6(ip);
+  if (!g) return ip;
+  const isMapped = g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff;
+  if (isMapped) {
+    const hi = g[6] as number;
+    const lo = g[7] as number;
+    return `${hi >> 8}.${hi & 0xff}.${lo >> 8}`;
+  }
+  return g
+    .slice(0, 3)
+    .map((x) => x.toString(16))
+    .join(':');
+}
+
+export interface SlidingWindowOptions {
+  max: number;
+  windowMs: number;
+  /** Upper bound on distinct keys held in memory. */
+  maxKeys: number;
+  now: () => number;
+}
+
+/**
+ * Counts events per key over a sliding window. Any string is a valid key. At most
+ * `maxKeys` keys are held: when a new key would exceed that, keys with no live
+ * entries are dropped first, then the oldest-inserted key. Each key holds at most
+ * `max` timestamps (the newest ones), which does not change `isLimited` or
+ * `retryAfterSeconds` but keeps memory per key bounded; `count` therefore
+ * saturates at `max`.
+ */
+export class SlidingWindowCounter {
+  private readonly hits = new Map<string, number[]>();
+
+  constructor(private readonly opts: SlidingWindowOptions) {}
+
+  add(key: string): void {
+    const now = this.opts.now();
+    let list = this.live(key, now);
+    if (!list) {
+      if (this.hits.size >= this.opts.maxKeys) this.makeRoom(now);
+      list = [];
+      this.hits.set(key, list);
+    }
+    list.push(now);
+    if (list.length > this.opts.max) list.shift();
+  }
+
+  count(key: string): number {
+    return this.live(key, this.opts.now())?.length ?? 0;
+  }
+
+  isLimited(key: string): boolean {
+    return this.count(key) >= this.opts.max;
+  }
+
+  /** 0 when the key is not limited, else whole seconds (rounded up, at least 1) until it is not. */
+  retryAfterSeconds(key: string): number {
+    const now = this.opts.now();
+    const list = this.live(key, now);
+    if (!list || list.length < this.opts.max) return 0;
+    // Limited until enough entries expire to drop below max: the one `max` places from the newest.
+    const blocking = list[list.length - this.opts.max] as number;
+    const remainingMs = blocking + this.opts.windowMs - now;
+    return Math.max(1, Math.ceil(remainingMs / 1000));
+  }
+
+  /** Number of keys currently held. */
+  size(): number {
+    return this.hits.size;
+  }
+
+  /** Entries of `key` inside the window, pruning expired ones; removes the key when none are left. */
+  private live(key: string, now: number): number[] | undefined {
+    const list = this.hits.get(key);
+    if (!list) return undefined;
+    const cutoff = now - this.opts.windowMs;
+    let drop = 0;
+    while (drop < list.length && (list[drop] as number) <= cutoff) drop++;
+    if (drop > 0) list.splice(0, drop);
+    if (list.length === 0) {
+      this.hits.delete(key);
+      return undefined;
+    }
+    return list;
+  }
+
+  private makeRoom(now: number): void {
+    for (const key of [...this.hits.keys()]) this.live(key, now);
+    if (this.hits.size < this.opts.maxKeys) return;
+    const oldest = this.hits.keys().next();
+    if (!oldest.done) this.hits.delete(oldest.value);
+  }
+}
+
+export interface FailureGuardConfig {
+  perUsername: number;
+  perIp: number;
+  windowMs: number;
+  maxKeys: number;
+}
+
+/**
+ * Throttles repeated failures per username and per IP prefix. The username limiter
+ * accepts any string, so an unknown username is throttled exactly like a real one.
+ * Only `fail` records anything; a successful request must not call it.
+ */
+export class FailureGuard {
+  private readonly byUsername: SlidingWindowCounter;
+  private readonly byIp: SlidingWindowCounter;
+
+  constructor(cfg: FailureGuardConfig, now: () => number) {
+    this.byUsername = new SlidingWindowCounter({
+      max: cfg.perUsername,
+      windowMs: cfg.windowMs,
+      maxKeys: cfg.maxKeys,
+      now,
+    });
+    this.byIp = new SlidingWindowCounter({
+      max: cfg.perIp,
+      windowMs: cfg.windowMs,
+      maxKeys: cfg.maxKeys,
+      now,
+    });
+  }
+
+  /** 0 when the attempt is allowed, else seconds to wait. `ip` is already a prefix. */
+  retryAfter(username: string, ip: string): number {
+    return Math.max(this.byUsername.retryAfterSeconds(username), this.byIp.retryAfterSeconds(ip));
+  }
+
+  fail(username: string, ip: string): void {
+    this.byUsername.add(username);
+    this.byIp.add(ip);
+  }
+}
