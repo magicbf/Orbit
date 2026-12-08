@@ -267,6 +267,9 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
           );
           return device;
         });
+        // Committed: every old device is gone and its token with it. The new device has no socket
+        // yet, so every socket the account still has belongs to a revoked device.
+        ctx.notifier.closeAccount(account.id, 'revoked');
         return { token: session.token, deviceId: session.deviceId };
       } finally {
         ticket.release();

@@ -50,7 +50,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
     const raw = req.params.id;
     if (!DEVICE_ID_PARAM.test(raw) || Number(raw) > U32_MAX) throw new ApiError('invalid_request');
     const id = Number(raw);
-    await withTx(ctx.pool, async (tx) => {
+    const removed = await withTx(ctx.pool, async (tx) => {
       // A caller whose own device is gone (removed, or every device replaced by a recovery
       // reset) deletes nothing: 401. Holding the account lock also orders this deletion with
       // the other writes that check their caller's device.
@@ -58,10 +58,13 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
       // A valid id above the column range names no row; skipping the query keeps it a plain 204.
       // The primary key is (account_id, id): another account's device with this id is never touched.
       // Its one-time prekeys go with it (ON DELETE CASCADE), and its token is its row.
-      if (id <= INT32_MAX) {
-        await tx.query('DELETE FROM devices WHERE account_id = $1 AND id = $2', [req.device.accountId, id]);
-      }
+      if (id > INT32_MAX) return false;
+      const deleted = await tx.query('DELETE FROM devices WHERE account_id = $1 AND id = $2', [req.device.accountId, id]);
+      return deleted.rowCount === 1;
     });
+    // After the commit, and only if a row went: a rollback or a repeat of a removal closes nothing.
+    // The notifier never throws.
+    if (removed) ctx.notifier.close(req.device.accountId, id, 'revoked');
     return reply.code(204).send();
   });
 

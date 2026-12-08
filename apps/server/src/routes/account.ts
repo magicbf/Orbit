@@ -182,6 +182,8 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
           await tx.query('DELETE FROM accounts WHERE id = $1', [accountId]);
         });
       });
+      // Committed: the account and all its devices are gone. The notifier never throws.
+      ctx.notifier.closeAccount(accountId, 'revoked');
       return reply.code(204).send();
     },
   );
