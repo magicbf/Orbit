@@ -1,6 +1,6 @@
 # Orbit plan 03: message relay (server side of 1:1 messaging)
 
-Status: draft for owner approval. Parent spec: `2026-12-08-orbit-design.md` (§5.4, §5.6, §5.10, build order step 3).
+Status: approved by owner. Parent spec: `2026-12-08-orbit-design.md` (§5.4, §5.6, §5.10, build order step 3).
 Builds on plan 01 (crypto core) and plan 02 (server accounts, `2026-12-08-orbit-02-server-accounts-design.md`).
 
 ## 1. Intent
