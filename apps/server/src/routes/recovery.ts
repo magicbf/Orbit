@@ -27,8 +27,16 @@ import { b64in, b64out } from '../wire';
 import { nameKey } from './auth';
 import { BACKUP_BODY_LIMIT, checkBaseVersion } from './backup';
 
-/** Compared against when no active account matches, so both cases hash and compare alike. */
-const DUMMY_VERIFIER: Bytes = sha256(new TextEncoder().encode('Orbit_Server_DummyRecoveryVerifier_v1'));
+/**
+ * Compared against when no active account matches, so both cases hash and compare alike.
+ * Computed on first use: libsodium is only ready after `initCrypto()`, which runs after this
+ * module is imported.
+ */
+let dummyVerifier: Bytes | undefined;
+function dummyRecoveryVerifier(): Bytes {
+  dummyVerifier ??= sha256(new TextEncoder().encode('Orbit_Server_DummyRecoveryVerifier_v1'));
+  return dummyVerifier;
+}
 
 /**
  * Whether `recoveryAuthKey` matches the stored verifier. Both sides are hashed to 32 bytes and
@@ -37,7 +45,7 @@ const DUMMY_VERIFIER: Bytes = sha256(new TextEncoder().encode('Orbit_Server_Dumm
  */
 function recoveryKeyMatches(stored: Uint8Array | undefined, recoveryAuthKey: Bytes): boolean {
   const candidate = sha256(recoveryVerifier(recoveryAuthKey));
-  const expected = sha256(stored ?? DUMMY_VERIFIER);
+  const expected = sha256(stored ?? dummyRecoveryVerifier());
   return timingSafeEqual(candidate, expected) && stored !== undefined;
 }
 
