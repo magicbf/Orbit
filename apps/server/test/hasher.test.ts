@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from '@orbit/crypto';
-import { BusyError, createInlineHasher, createPoolHasher } from '../src/hasher';
+import { BusyError, HasherUnavailableError, createInlineHasher, createPoolHasher } from '../src/hasher';
 
 const MIB = 1024 * 1024;
 
@@ -118,6 +118,7 @@ describe('pool hasher', () => {
       await new Promise((r) => setTimeout(r, 300));
       expect(readFileSync(log, 'utf8').length).toBe(3);
       await expect(p.hash(...args)).rejects.toThrow('hashing workers failed to start');
+      await expect(p.hash(...args)).rejects.toBeInstanceOf(HasherUnavailableError);
     } finally {
       delete process.env.ORBIT_TEST_SPAWN_LOG;
       rmSync(dir, { recursive: true, force: true });

@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomBytes, sha256, toBase64Url } from '@orbit/crypto';
 import { buildApp, requireDevice } from '../src/app';
 import { ApiError } from '../src/errors';
-import { createInlineHasher } from '../src/hasher';
+import { BusyError, HasherUnavailableError, createInlineHasher, createPoolHasher } from '../src/hasher';
 import { b64in } from '../src/wire';
 import { FakeClock } from './helpers/clock';
 import { testConfig } from './helpers/config';
@@ -104,6 +104,71 @@ describe('app core', () => {
     expect(out).toContain('"status":500');
     expect(out).not.toContain('boom');
     expect(out).not.toContain('secret-token');
+  });
+
+  it('maps a busy hasher to 503 busy without logging any input', async () => {
+    const { app, log } = await make();
+    const hasher = createPoolHasher({ workers: 1, queueMax: 0 });
+    try {
+      app.post('/t/hash', async () => {
+        await hasher.hash(new Uint8Array(32), new Uint8Array(16), 1, 8 * 1024 * 1024);
+        return { ok: true };
+      });
+      const c = http(app);
+      const opts = { ip: '198.51.100.9' };
+      const body = { username: 'zed_user' };
+      const results = await Promise.all([
+        c.post('/t/hash?q=secret', body, 'abc', opts),
+        c.post('/t/hash?q=secret', body, 'abc', opts),
+      ]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 503]);
+      const busy = results.find((r) => r.status === 503);
+      expect(busy?.body).toEqual({ error: 'busy' });
+      const out = log.text();
+      expect(out).toContain('"status":503');
+      for (const banned of ['198.51.100.9', 'abc', 'zed_user', 'secret']) {
+        expect(out).not.toContain(banned);
+      }
+    } finally {
+      await hasher.close();
+    }
+  });
+
+  it.each([
+    ['BusyError', () => new BusyError()],
+    ['HasherUnavailableError', () => new HasherUnavailableError()],
+  ])('maps %s to 503 busy', async (_name, make503) => {
+    const { app } = await make();
+    app.get('/t/hasher', async () => {
+      throw make503();
+    });
+    const res = await app.inject({ method: 'GET', url: '/t/hasher' });
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toBe('{"error":"busy"}');
+  });
+
+  it.each([
+    ['GET', '/v1/%zz'],
+    ['DELETE', '/v1/devices/secret%zz'],
+    ['GET', '/v1/devices/secret%'],
+  ] as const)('answers a malformed URL %s %s with 400 invalid_request and echoes nothing', async (method, url) => {
+    const { app, log } = await make();
+    app.delete('/v1/devices/:id', async () => ({ ok: true }));
+    app.get('/v1/devices/:id', async () => ({ ok: true }));
+    const res = await app.inject({ method, url });
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toBe('{"error":"invalid_request"}');
+    const out = log.text();
+    expect(out).toContain('"route":null,"status":400');
+    for (const banned of ['secret', '%zz', 'devices/', '/v1/%']) {
+      expect(out).not.toContain(banned);
+    }
+    for (const line of out.split('\n').filter((l) => l.length > 0)) {
+      const keys = Object.keys(JSON.parse(line)).filter((k) => !['level', 'time', 'msg'].includes(k));
+      for (const k of keys) expect(['requestId', 'method', 'route', 'status', 'latency']).toContain(k);
+      const route = JSON.parse(line).route;
+      expect(route === undefined || route === null).toBe(true);
+    }
   });
 
   describe('b64in', () => {

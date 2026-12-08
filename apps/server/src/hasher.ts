@@ -15,6 +15,14 @@ export class BusyError extends Error {
   }
 }
 
+/** Every hashing worker failed to start; the pool has given up on them. */
+export class HasherUnavailableError extends Error {
+  constructor() {
+    super('hashing workers failed to start');
+    this.name = 'HasherUnavailableError';
+  }
+}
+
 /** Hashes on the calling thread. For tests only: Argon2id blocks the event loop. */
 export function createInlineHasher(): PasswordHasher {
   return {
@@ -69,7 +77,7 @@ export function createPoolHasher(opts: {
   workerUrl?: URL;
 }): PoolHasher {
   const workerUrl = opts.workerUrl ?? new URL('./hasher-worker.mjs', import.meta.url);
-  const startFailure = (): Error => new Error('hashing workers failed to start');
+  const startFailure = (): Error => new HasherUnavailableError();
   const queue: Job[] = [];
   let closed = false;
   let nextId = 0;

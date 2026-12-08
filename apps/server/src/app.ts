@@ -10,6 +10,7 @@ import { sha256 } from '@orbit/crypto';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
 import { createContext, type AppContext, type AppDeps } from './context';
 import { ApiError } from './errors';
+import { BusyError, HasherUnavailableError } from './hasher';
 import { registerAccountRoutes } from './routes/account';
 import { registerAuthRoutes } from './routes/auth';
 import { registerBackupRoutes } from './routes/backup';
@@ -104,6 +105,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       base: null,
       serializers: SERIALIZERS,
     },
+    // Errors raised before routing (malformed percent-encoding, over-long params) would
+    // otherwise get Fastify's own body, which echoes the path.
+    // onResponse does not run for these, so the request line is written here, with no route.
+    frameworkErrors: (err, req, reply) => {
+      const code = err.code === 'FST_ERR_ASYNC_CONSTRAINT' ? 'internal' : 'invalid_request';
+      req.log.info({ method: req.method, route: null, status: ERROR_STATUS[code] }, 'request');
+      return sendError(reply, code);
+    },
     ajv: {
       // Strict validation: no type coercion, no silently dropped or defaulted fields.
       customOptions: { coerceTypes: false, removeAdditional: false, useDefaults: false },
@@ -140,6 +149,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   app.setErrorHandler((err: unknown, req, reply) => {
     if (err instanceof ApiError) return sendError(reply, err.code, err.retryAfterSeconds);
+    if (err instanceof BusyError || err instanceof HasherUnavailableError) return sendError(reply, 'busy');
     const e = err as { validation?: unknown; statusCode?: unknown };
     if (e.validation !== undefined) return sendError(reply, 'invalid_request');
     const status = typeof e.statusCode === 'number' ? e.statusCode : 500;
