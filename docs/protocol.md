@@ -1,10 +1,12 @@
-# Orbit protocol reference (`@orbit/crypto`, plan 01)
+# Orbit protocol reference (`@orbit/crypto` plan 01, HTTP API plan 02, message relay plan 03)
 
-This is the reference for auditors and for the implementers of plans 02–05. It describes the code in
-`packages/crypto/src` as it is. Where this document and the code disagree, the code wins and this document has a
-bug.
+This is the reference for auditors and for the implementers of plans 02–05. Sections 1–7 describe the code in
+`packages/crypto/src` as it is. Section 8 describes the HTTP layer of `apps/server` and `packages/protocol` (plan 02). Section 9 describes the message relay (plan 03): prekey bundles, sending, and the
+WebSocket that delivers queued envelopes.
+Where this document and the code disagree, the code wins and this document has a bug.
 
-Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations
+Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations ·
+8 HTTP API (plan 02) · 9 Message relay (plan 03)
 
 ## 1. Conventions
 
@@ -490,3 +492,560 @@ These are for auditors and for the implementers of plans 02–03.
     - `senderKeyDecrypt` accepts iteration `0xFFFFFFFF`.
     - No known-answer vectors pin the HKDF labels, ADs or a 60-digit safety number yet.
 13. **`MAX_GROUP_MEMBERS` isn't enforced here.** client-core enforces it.
+
+## 8. HTTP API (plan 02)
+
+The server is `apps/server` (Fastify and plain `pg`). The wire types, JSON Schemas, limits and error codes are in
+`packages/protocol` (`schemas`, `LIMITS`, `ERROR_STATUS`). Everything in §1 still applies to the values the client
+signs and hashes. This section gives the HTTP rules around them.
+
+### 8.1 Conventions
+
+| Item | Rule |
+|---|---|
+| Transport | JSON over HTTPS, all paths under `/v1`. Only `application/json` bodies are accepted. Other media types, malformed JSON and a body that is empty where one is required are `400 invalid_request`. |
+| Binary values | base64url without padding, in the canonical spelling (trailing bits zero). Padding, `+` or `/`, a wrong length and a non-canonical spelling are `400 invalid_request`. Fixed sizes: salt 16 bytes (22 characters), keys 32 (43), signatures 64 (86). |
+| Validation | Strict: no unknown fields (`additionalProperties: false`), no type coercion, no defaults. Numbers are JSON integers. |
+| Usernames | `^[A-Za-z0-9_]{3,32}$`, then ASCII-lowercased. Only the lowercase form is stored, signed in device lists and compared. Routes that must not reveal which names exist (`salt`, `login`, `accounts/confirm`, `recovery/start`, `recovery/finish`) treat any other string as an unknown account, not a `400`. `POST /v1/accounts` answers `400`. |
+| Authentication | `Authorization: Bearer <token>`: 32 random bytes, 43 base64url characters, stored only as SHA-256. No cookies. A missing, malformed or unknown token is `401 invalid_credentials`. Tokens never expire. A token is checked before the body is read, so every write re-checks it under the account row lock (below); a token revoked in between is also `401 invalid_credentials` and changes nothing. |
+| Authenticator code | Exactly six ASCII digits as a JSON string (`"007890"`). Anything else is `400`. |
+| Errors | `{ "error": "<code>" }` with the status from §8.3. Messages never echo input. `429` carries `Retry-After` (whole seconds). |
+| Success | `204` with no body when there is no data, otherwise `200` with JSON. |
+| Unknown routes | `404 {"error":"invalid_request"}`. A URL that cannot be parsed (for example malformed percent-encoding) is `400 invalid_request`. Neither echoes the path. |
+| Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them, and for `POST /v1/messages/:username` (§9.3). Over the limit is `413 too_large`. |
+| Client address | The socket address, or, when `ORBIT_TRUST_PROXY` is a hop count N (1 to 8), the `X-Forwarded-For` entry N hops from the right: the socket address and the N−1 rightmost entries are trusted proxies. N is the number of reverse proxies in front of the server that append to the header; the proxy nearest the client must overwrite or append. Entries further left are chosen by the client and never used. Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
+| Time | Milliseconds since the epoch from the server clock. |
+| CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type`. |
+| Logs | One line per request: `requestId`, method, route template, status, latency. Never an address, username, token, header, query string or body. |
+
+### 8.2 Routes
+
+18 routes (plan 03 adds three, §9.1). "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
+Errors lists the codes the route can answer beyond the ones every route can: `invalid_request` for a body that
+fails validation, `too_large` over the body limit, and `internal` for a server fault (garbage input never causes
+one). A route marked hashing can also answer `busy` (§8.7), and a route marked limited can answer `rate_limited`.
+
+| Method and path | Auth | Request | Response | Errors |
+|---|---|---|---|---|
+| `GET /v1/health` | none | none | `200 {ok: true}` | none |
+| `GET /v1/signup/challenge` | none | none | `200 SignupChallengeResponse` (`challenge`, `difficultyBits`, `expiresAt`) | none |
+| `POST /v1/accounts` | none | `CreateAccountRequest` (`username`, `salt`, `authKey`, `recoveryAuthKey`, `identityKey`, `pow {challenge, nonce}`) | `200 {totp: {secret, otpauthUri}}` | `invalid_pow` 400, `username_unavailable` 409, `rate_limited`, `busy` |
+| `POST /v1/accounts/confirm` | none | `ConfirmAccountRequest` (`username`, `authKey`, `code`, `signedPreKey`, `oneTimePreKeys`, `signedDeviceList`, `backup`) | `200 {token, deviceId}` (`deviceId` is 1) | `invalid_credentials` (unknown, active or expired name, wrong `authKey` or code), `bad_signature` 422, `rate_limited`, `busy` |
+| `POST /v1/auth/salt` | none | `{username}` | `200 {salt}`: the stored salt of an active account, otherwise the fake salt | `rate_limited` (60 a minute per IP prefix) |
+| `POST /v1/login` | none | `{username, authKey, code}` | `200 {token, deviceId}` | `invalid_credentials` (every failure alike), `too_many_devices` 409, `rate_limited`, `busy` |
+| `GET /v1/devices` | Bearer | none | `200 {devices: [{id, createdAt}], deviceList: SignedDeviceListWire or null, deviceListVersion}` | `invalid_credentials` |
+| `DELETE /v1/devices/:id` | Bearer | `:id` is a canonical decimal in 0 … 2^32−1 | `204`, also when the account has no such device | `invalid_credentials`, `invalid_request` (bad id) |
+| `PUT /v1/device-list` | Bearer | `SignedDeviceListWire` (`username`, `version`, `deviceIds`, `signature`) | `200 {version}` | `invalid_credentials`, `bad_signature` 422 (also a `username` that is not the account's), `stale_device_list` 409, `unknown_device` 422 |
+| `PUT /v1/keys` | Bearer | `{signedPreKey?, oneTimePreKeys?}` for the calling device | `200 {oneTimePreKeys: n}`, the stored count | `invalid_credentials`, `bad_signature` 422, `duplicate_prekey` 409; `invalid_request` also when the device would hold more than 200 |
+| `GET /v1/keys/count` | Bearer | none | `200 {oneTimePreKeys: n}` | `invalid_credentials` |
+| `PUT /v1/backup` | Bearer | `{backup, baseVersion}` | `200 {version}` | `invalid_credentials`, `version_conflict` 409; 6 MiB limit |
+| `GET /v1/backup` | Bearer | none | `200 {backup, version}` | `invalid_credentials` |
+| `PUT /v1/password` | Bearer | `{currentAuthKey, newSalt, newAuthKey}` | `204` | `invalid_credentials` (wrong `currentAuthKey`), `rate_limited`, `busy` |
+| `PUT /v1/recovery` | Bearer | `{currentAuthKey, newRecoveryAuthKey, backup, baseVersion}` | `200 {version}` | `invalid_credentials`, `version_conflict` 409, `rate_limited`, `busy`; 6 MiB limit |
+| `POST /v1/recovery/start` | none | `{username, recoveryAuthKey}` | `200 {totp: {secret, otpauthUri}, backup, backupVersion, deviceListVersion}` | `invalid_credentials` (every failure alike), `rate_limited` |
+| `POST /v1/recovery/finish` | none | `RecoveryFinishRequest` (`username`, `recoveryAuthKey`, `newSalt`, `newAuthKey`, `code`, `signedPreKey`, `oneTimePreKeys`, `signedDeviceList`, `backup`, `backupBaseVersion`) | `200 {token, deviceId}` | `invalid_credentials`, `bad_signature` 422, `stale_device_list` 409, `version_conflict` 409, `rate_limited`, `busy`; 6 MiB limit |
+| `DELETE /v1/account` | Bearer | `{authKey, code}` | `204` | `invalid_credentials`, `rate_limited`, `busy` |
+
+Notes on single routes:
+
+- Every Bearer route that writes (`PUT /v1/backup`, `PUT /v1/password`, `PUT /v1/recovery`, `PUT /v1/device-list`,
+  `DELETE /v1/devices/:id`, `DELETE /v1/account`) runs in a transaction that first locks the account row and then
+  checks, in a new statement, that the caller's device still exists; `PUT /v1/keys` locks the caller's device row
+  instead. A token whose device was removed, or whose account was reset by recovery or deleted, after the token was
+  checked but before the write took the lock gets `401 invalid_credentials` and changes nothing, even when its
+  `baseVersion` or list version would now match. That `401` is not a credential failure and does not count toward
+  the limits. `DELETE /v1/devices/:id` stays `204` for a target that is already gone, as long as the caller's own
+  device exists.
+- `version_conflict` and `stale_device_list` carry no current version, only the code. The client re-reads
+  `GET /v1/backup` or `GET /v1/devices`.
+- `PUT /v1/keys`: a signed prekey is `{id, publicKey, signature}` with `id` in 0 … 2^32−1, and its signature is
+  checked against the account's identity key (§4.2). It replaces the device's current one. One-time prekeys are at
+  most 100 per request and 200 stored per device, with ids in 1 … 2^32−1, unique per device.
+- `PUT /v1/backup`, `PUT /v1/recovery`: the box must start `0x01` and be 41 bytes to 4 MiB (4 194 304). The server
+  cannot decrypt it. `baseVersion` must equal the stored version; the stored version then increases by one.
+  `PUT /v1/recovery` replaces the recovery verifier and the backup in one statement.
+- `PUT /v1/password`: the current `authKey` is required, so a stolen token alone cannot change the password. No
+  other device is signed out.
+- `POST /v1/accounts`: the `totp.secret` is 20 random bytes in unpadded base32 (32 characters), and `otpauthUri` is
+  `otpauth://totp/Orbit:<username>?secret=<secret>&issuer=Orbit&algorithm=SHA1&digits=6&period=30`. The secret is
+  shown here and by `recovery/start` only. A pending account expires after 3 600 000 ms.
+- `POST /v1/accounts/confirm` is `401` for a name that is unknown, already active, deleted or past its expiry, so a
+  client cannot learn which. It needs `version` 1 and `deviceIds` exactly `[1]` in the list, for the account's own
+  name, a signed prekey signed by the identity key, and a backup.
+- `DELETE /v1/account` retires the name: its `HMAC-SHA-256` under the retired-name subkey goes into
+  `retired_usernames`, and `POST /v1/accounts` answers `409 username_unavailable` for it from then on.
+
+### 8.3 Error codes
+
+Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `invalid_request` | 400 | Body fails the schema, wrong length or encoding, malformed URL, unsupported media type. Also an unknown route, with status 404. |
+| `invalid_credentials` | 401 | Any wrong or unknown username, password, code or recovery key. Also a missing or unknown token, or one revoked before its write took the account lock. |
+| `invalid_pow` | 400 | Bad, forged, expired or already used challenge, or a wrong nonce. |
+| `username_unavailable` | 409 | Taken, pending or retired. The three cases are indistinguishable. |
+| `version_conflict` | 409 | Backup `baseVersion` (or `backupBaseVersion`) differs from the stored version. |
+| `stale_device_list` | 409 | List version is not the stored version + 1. For a send (§9.3): the request's `deviceListVersion` or its set of envelopes does not match the recipient's current deliverable devices. |
+| `duplicate_prekey` | 409 | A one-time prekey id is already stored for the device. |
+| `too_many_devices` | 409 | The account already has 64 device rows. |
+| `unknown_device` | 422 | A listed device id is not a device of this account. |
+| `bad_signature` | 422 | A prekey or device-list signature does not verify. |
+| `too_large` | 413 | Body over the limit. |
+| `rate_limited` | 429 | A limiter tripped. `Retry-After` is set. |
+| `not_found` | 404 | Plan 03: no active account has this name (§9). Unknown, pending, retired and invalid names are the same answer. |
+| `queue_full` | 429 | Plan 03: a target device already holds the per-device maximum of queued envelopes (§9.3). No `Retry-After`. |
+| `busy` | 503 | The password-hashing queue is full, or its workers cannot start. |
+| `internal` | 500 | An unexpected server fault. Not caused by malformed input; the hardening tests send garbage to every route and expect none. |
+
+### 8.4 Sign-up challenge
+
+`GET /v1/signup/challenge` returns a stateless, MAC-signed challenge. The server stores nothing when it issues one.
+
+```
+challenge = 0x01 ‖ u64be(expiresAt) ‖ random16 ‖ HMAC-SHA-256(powKey, 0x01 ‖ u64be(expiresAt) ‖ random16)
+```
+
+That is 57 bytes, 76 base64url characters. `powKey` is the PoW subkey (§8.6), `expiresAt` is the server time in ms plus
+300 000. The solver finds an integer `nonce ≥ 0` such that
+`leadingZeroBits(SHA-256(challenge bytes ‖ u64be(nonce))) ≥ difficultyBits` (default 20), as in §4.14, over the 57
+decoded bytes. `POST /v1/accounts` redeems it. Redeeming fails (`invalid_pow`) unless, in this order: the text is
+the canonical encoding of 57 bytes, the MAC verifies, the version byte is `0x01`, `now < expiresAt`, the challenge is
+not in the spent set, and the nonce solves it. A redeemed challenge stays in an in-memory spent set until it expires.
+
+### 8.5 Sequences
+
+**Sign-up.** The client picks a username, a 16-byte salt and a recovery code, derives `authKey`
+(`Argon2id(password, salt)`, §4.11), `recoveryAuthKey` and the backup key, and generates its identity key.
+
+1. `GET /v1/signup/challenge`, solve it.
+2. `POST /v1/accounts`. Checks in order: the per-IP-prefix sign-up limit (every request that reaches the route
+   counts), body shape, challenge, then one server-side password hash (so a taken name costs the same work as a free
+   one), then the insert. The retired-name table is checked before and again after the insert (an insert that waited
+   behind an account deletion of the same name sees the committed retirement and is rolled back as
+   `409 username_unavailable`). The account is `pending`.
+3. The user adds the authenticator secret and reads a code. `POST /v1/accounts/confirm` checks `authKey`, then the
+   code (read-only), then the shapes and signatures, and only then in one transaction consumes the code's step,
+   activates the account, creates device 1 with its prekeys, stores list version 1 `[1]` and backup version 1, and
+   returns the token. A request with a wrong code or a bad signature changes nothing.
+
+**Login (one request).**
+
+1. `POST /v1/auth/salt` gives the 16-byte salt (real or fake, same shape) and the client derives `authKey`.
+2. `POST /v1/login {username, authKey, code}`. In order: the failure guard reserves an attempt (limited is `429`,
+   the same for known and unknown names); one server-side hash runs against the stored verifier, or against a
+   fixed dummy for an unknown, pending, deleted or invalid name; then the code is checked read-only against the
+   decrypted secret; any failure is `401 invalid_credentials`. On success one transaction locks the account row,
+   re-reads the password verifier, its KDF parameters and the TOTP secret (if a recovery reset or password change
+   replaced any of them since the checks above, the login fails as a wrong password would, counted), consumes the
+   TOTP step (a code is accepted only for a step above `last_totp_step`), enforces the 64-device limit
+   and creates the device and token.
+3. The new device has no prekeys and is not in the signed device list. An existing device publishes a new signed
+   list that names it (`PUT /v1/device-list`).
+
+**Recovery.** A user with the recovery code but not the password or the authenticator.
+
+1. `POST /v1/recovery/start {username, recoveryAuthKey}`. If the verifier matches, the server stores a fresh pending
+   TOTP secret (overwriting an earlier one) and returns it with the backup, `backupVersion` and `deviceListVersion`.
+   The client decrypts the backup with the key derived from the recovery code to get the identity key.
+2. `POST /v1/recovery/finish`. The server runs, in this order:
+   1. cheap shape checks (field decoding, versions, the list's username), each a `400` for every account;
+   2. the failure ticket (`429` when limited);
+   3. the recovery-key comparison, run for every username, against a dummy for any name that is not an active
+      account;
+   4. the pending secret (none, for example before any `start`, is `401`);
+   5. a read-only check of the code against the pending secret;
+   6. the heavy decoding (prekeys, backup) and the signature checks on the signed prekey and device list, then the
+      list version (stored + 1), the list's single id (the id the account's counter hands out next) and
+      `backupBaseVersion`;
+   7. the Argon2 hash of the new `authKey`;
+   8. one transaction under the account row lock that re-checks the recovery key and the pending secret, consumes the
+      TOTP step against the pending secret, deletes every device (tokens and prekeys go with them), creates the new
+      device, and stores the new salt and verifier, the promoted TOTP secret, the new list and the new backup
+      (version + 1). A failure anywhere rolls all of it back.
+3. Old tokens, the old password and the old authenticator are dead. The recovery code stays valid; the client should
+   offer `PUT /v1/recovery` to replace it.
+
+**Password change, recovery-code regeneration, account deletion** need a token and also the current `authKey`
+(deletion also needs a fresh code). They share the failure guard keyed by the account's username, and deletion removes
+the account, its devices and prekeys in one transaction.
+
+### 8.6 Server secrets and subkeys
+
+`ORBIT_MASTER_KEY` is 32 bytes (base64url). Subkeys are `HKDF(master, empty salt, info, 32)` (§1).
+
+| Subkey | Info label | Used for |
+|---|---|---|
+| fake-salt key | `Orbit_Server_FakeSalt_v1` | `HMAC-SHA-256(key, utf8(name))[0..16]`: the salt returned for any name without an active account. `name` is the normalised username, or for input that is not a valid username its raw spelling with only ASCII `A–Z` lowercased (a Unicode lowercase would map U+212A to `k` and collide with a real name). |
+| PoW key | `Orbit_Server_PowChallenge_v1` | The MAC on sign-up challenges (§8.4) |
+| retired-name key | `Orbit_Server_RetiredName_v1` | `HMAC-SHA-256(key, utf8(username))`, the only trace of a deleted username |
+| TOTP key | `Orbit_Server_TotpKey_v1` | Encrypts TOTP secrets at rest |
+
+Other stored values:
+
+| Value | Construction |
+|---|---|
+| TOTP secret at rest | XChaCha20-Poly1305 box (§1) under the TOTP key, associated data `Orbit_Server_Totp_v1` ‖ utf8(accountId) |
+| TOTP | RFC 6238: HMAC-SHA-1 (from `node:crypto`), 6 digits, 30 s step, 20-byte secret. Steps `t-1`, `t`, `t+1` are accepted, all three compared in constant time. The step used must be above the account's `last_totp_step`, and the row is updated in the same statement, so one code works once and codes cannot go backwards. |
+| Password verifier | `Argon2id(authKey, kdfSalt)` with a random 16-byte `kdfSalt`, ops 2, 19 922 944 bytes (19 MiB) by default, stored per row with its parameters. It runs in a worker thread. |
+| Recovery verifier | `SHA-256(utf8("Orbit_Server_RecoveryVerifier_v1") ‖ recoveryAuthKey)`, compared by hashing both sides and using `timingSafeEqual` |
+| Session token | 32 random bytes; the database holds `SHA-256(token)` |
+
+### 8.7 Limits
+
+| Item | Value |
+|---|---|
+| Devices per account | 64 (a 65th login is `409 too_many_devices`). Device ids come from a counter and are never reused. |
+| One-time prekeys | 100 per request, 200 stored per device |
+| Backup box | starts `0x01`, 41 bytes to 4 194 304 |
+| Sign-up | 5 per hour per IP prefix. Counted before the body is read, so malformed and oversized requests count. A request that is turned away is not counted again. |
+| Failures | 10 per rolling hour per username key and 30 per rolling hour per IP prefix. The attempt is reserved before hashing, so attempts still in flight count toward the limits. `ticket.fail()` records a failure, anything else releases the reservation. Used by login, sign-up confirm, password change, recovery-code regeneration, recovery start and finish, and account deletion. The username key is the normalised name, or the ASCII-lowercased raw string for an invalid name; it exists for unknown names too. While limited, correct credentials also get `429`. |
+| Salt lookups | 60 per minute per IP prefix, counted for every request that reaches the route |
+| Limiter memory | Each limiter holds at most 10 000 keys (§8.9 on eviction) |
+| Password hashing | Pool of `worker_threads` (default the available parallelism capped at 4, at least 1), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
+| Pending account lifetime | 3 600 000 ms |
+| Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
+
+### 8.8 Device list semantics
+
+- The signed list is the only source of device membership. The server stores and serves it; it holds no key to sign
+  one and cannot add a device to it.
+- `PUT /v1/device-list` accepts a list only when its username is the account's, its signature verifies under the
+  stored identity key, its version is exactly the stored version + 1 (the first list is version 1), and every listed
+  id is a device row of this account. The version check and the write are one compare-and-set, so of two writers
+  with the same version one gets `409`. A rejected list does not use up its version.
+- `DELETE /v1/devices/:id` removes the device row, its token and its prekeys, and nothing else. It works on the
+  caller's own device (that is logout). The signed list is unchanged, so a deleted device can stay named in the list
+  until the owner signs a new one.
+- A login creates a device that has no prekeys and is not in the list until an existing device publishes a list that
+  names it.
+- Device ids repeat across accounts. Every device query is keyed by `(account, id)`.
+
+### 8.9 Known limitations (plan 02)
+
+1. **Per-account lockout can be used against the owner.** The failure counters are keyed by username, so anyone who
+   knows a name can fail on purpose and lock that account out of login, recovery start and finish, password change,
+   recovery-code regeneration and account deletion (all share the counter) for up to an hour per limit window. The
+   per-IP limit and the one-hour window bound it. Devices that are already signed in keep working for everything
+   that does not need the counter (messages in later plans, backup, keys, device list). In-flight attempts count
+   toward the limits, so a burst can trip them before any failure is recorded.
+2. **No master-key rotation.** Changing `ORBIT_MASTER_KEY` changes every fake salt, makes stored TOTP secrets
+   undecryptable and makes every retired username available again. Back the key up; losing it loses all accounts.
+3. **Tokens never expire.** The server keeps no last-seen data. A token ends only when its device is removed, after a
+   recovery reset, or when the account is deleted.
+4. **TOTP step monotonicity rejects a second login in the same step.** A code is accepted only for a step above the
+   last one used, so two sign-ins or a sign-in and a deletion within one 30 s window (or a code from step `t`
+   after one from `t+1`) fail. The client must wait for the next code.
+5. **The username counter map evicts the oldest keys under a flood.** At 10 000 keys a limiter makes room by dropping
+   expired keys, then the oldest key that is not limited, and only then the oldest key. An attacker who fills the
+   map with limited keys (10 failures each for usernames) can push one out.
+6. **`POST /v1/recovery/finish` takes up to 6 MiB without authentication.** The body is read and schema-validated
+   before the failure guard runs, so this is a bandwidth-bounded resource exposure. The same limit applies to
+   `PUT /v1/backup` and `PUT /v1/recovery`, which need a token.
+7. **A deleted device can stay named in the signed list** until the owner re-signs it (§8.8).
+8. **Rate limiters are in memory and per process.** A restart resets them, and several instances do not share them.
+   The pending-sign-up sweeper and the spent-challenge set are per process too, so with several instances a solved
+   challenge can be redeemed once on each.
+9. **A pending sign-up holds its username for an hour**, so a name can be reserved briefly without ever being
+   confirmed. The per-IP sign-up limit bounds how many.
+10. **`version_conflict` carries no current version** (design §5.9); the client re-reads it with a `GET`.
+11. **`ORBIT_TRUST_PROXY` relies on a correct hop count and a closed network.** The address used for the IP limits is
+    the `X-Forwarded-For` entry N hops from the right. That is unforgeable only if exactly N proxies append to the
+    header and the server cannot be reached around them; with N too high, or a client talking to the server
+    directly, the client chooses the address and the IP limits (not the per-username ones) can be sidestepped. With
+    N too low, every client behind one proxy shares a prefix.
+12. **One account holder can fill the hashing queue.** Whoever holds a token and the current password can send
+    `PUT /v1/password` or `PUT /v1/recovery` over and over: each runs a password hash, and the failure ticket is
+    released on success and on `409`, so nothing throttles them. That can keep the shared queue full and give other
+    users `503 busy`. It is limited to account holders (a token and the password are needed); a per-account cap on
+    hashing is deferred.
+
+## 9. Message relay (plan 03)
+
+Plan 03 adds the part of the server that moves messages: prekey bundles, sending, a per-device queue and a WebSocket
+that delivers queued envelopes. Fetch and send are HTTP; the WebSocket is only for receiving and acknowledging. The
+code is `apps/server/src/routes/bundles.ts`, `routes/messages.ts`, `routes/ws.ts`, `queue.ts` and `delivery.ts`; the
+wire types, schemas, limits and close codes are in `packages/protocol` (`BundleResponse`, `SendMessagesRequest`,
+`WsClientFrame`, `WsServerFrame`, `LIMITS`, `WS_CLOSE`). Everything in §8.1 still applies (JSON, canonical base64url,
+Bearer tokens, error bodies, `Retry-After`, no input in logs). The server never parses an envelope: it stores the
+decoded bytes of the sealed-sender envelope (§4.9) and hands them back. A row holds only the recipient account and
+device, the bytes and an expiry, never a sender.
+
+### 9.1 Routes
+
+"Bearer" means a device token is required (the WebSocket authenticates with its first frame instead). Errors lists
+codes beyond `invalid_credentials` (a bad token on a Bearer route) and `internal`.
+
+| Method and path | Auth | Request | Response | Errors |
+|---|---|---|---|---|
+| `GET /v1/bundles/:username` | Bearer | none | `200 BundleResponse` (`identityKey`, `deviceList`, `devices`) | `not_found` 404, `rate_limited` 429 |
+| `POST /v1/messages/:username` | Bearer | `SendMessagesRequest` (`deviceListVersion`, `messages: [{deviceId, envelope}]`) | `204` | `invalid_request` 400, `too_large` 413, `not_found` 404, `stale_device_list` 409, `queue_full` 429, `rate_limited` 429 |
+| `GET /v1/messages/ws` | first frame | WebSocket upgrade, then `WsClientFrame` | `WsServerFrame` frames (§9.5) | `rate_limited` 429 before the upgrade; a request that is not an upgrade is `404 invalid_request` |
+
+With 18 routes from plan 02 (§8.2) the server has 21. `:username` is matched case-insensitively on its ASCII
+letters (`Bob` finds `bob`). Any value that is not a valid username (`^[A-Za-z0-9_]{3,32}$`), including one thousands
+of characters long or with a NUL, is the same `404 not_found` as a name nobody holds. Fastify's `maxParamLength` is
+raised to 16 384 so that such names reach the handler and are counted by the limiters. Node's own limit on the request
+line and headers (16 KiB) is the real ceiling over HTTP: a request beyond it is rejected by the HTTP server itself with
+`431` (its own body, not the uniform `{error}`) before any routing, for every route alike, and counts against nothing.
+An `app.inject` call has no such limit; a path parameter over 16 384 characters there is `400 invalid_request`.
+
+### 9.2 Prekey bundles
+
+`GET /v1/bundles/:username` returns what a sender needs to start a session with every device of an account:
+
+```
+BundleResponse = {
+  identityKey,                                   // the account's identity public key
+  deviceList: {username, version, deviceIds, signature},   // the signed list as stored (§8.8)
+  devices: [{deviceId, signedPreKey: {id, publicKey, signature}, oneTimePreKey?: {id, publicKey}}]   // ascending deviceId
+}
+```
+
+- `devices` holds each device that is both named in the stored signed list and has a signed prekey. A device that is
+  listed but has not uploaded a signed prekey, or that has a row but is not listed, is absent. The client verifies the
+  list and every signed prekey itself (§4.2, §4.12); the server only selects and consumes.
+- One one-time prekey per listed device is consumed by every fetch, in one `DELETE … RETURNING` statement that takes
+  the oldest key with `FOR UPDATE SKIP LOCKED`, so concurrent fetches never receive the same key. A device with none
+  left gets no `oneTimePreKey` (the X3DH variant without one-time key). Devices that are not returned are never
+  touched.
+- A fetch of your own username returns your other devices: the calling device is excluded.
+- A name that is unknown, pending, deleted or retired, or that is not a valid username, is `404 not_found` with the
+  same body in every case. An account whose signed list is missing is the same `404`.
+- The fetch changes only the one-time prekey table, so it takes no account lock.
+
+Limits (in memory, §9.7). They run before the name is looked at, so every request costs the same whatever the name:
+the per-account limit of 60 an hour and the per-IP-prefix limit of 300 an hour are checked first, then the limit of 30
+distinct target names an hour per account. The distinct-target key is the caller's account id plus a SHA-256 digest of
+the ASCII-lowercased name (`nameKey`), so a very long name does not grow limiter memory, and fetching a name the
+caller has already fetched this hour is not a new target. A request turned away by any of the three records nothing
+more. A request that passes counts toward the 60 and the 300 whether the answer is `200` or `404`.
+
+### 9.3 Sending
+
+`POST /v1/messages/:username` carries `{deviceListVersion, messages: [{deviceId, envelope}]}`. One request addresses
+one account. Copies for the sender's own other devices are a second request to the sender's own username.
+
+**Deliverable set.** The listed devices of the recipient's stored signed list that exist as device rows and have a
+signed prekey, minus the calling device when the recipient is the caller's own account. By construction it equals the
+`devices` of a bundle fetched at the same list version. The request is accepted only if `deviceListVersion` equals
+the stored list version and `messages` holds exactly one envelope for every device of the deliverable set, no more
+and no fewer. Anything else is `409 stale_device_list` and nothing is stored. The client procedure is: fetch the
+bundle again, verify it, create or reuse sessions and encrypt again for exactly the devices it lists, and resend with
+the bundle's `deviceList.version`. A 409 also happens when a device uploaded its first signed prekey, was removed or
+a new list was published between the bundle fetch and the send.
+
+**Empty set.** If the deliverable set is empty (for example sending to yourself from your only device) and
+`messages` is `[]`, the send is a `204` no-op and nothing is stored. With an empty set and a non-empty `messages`, or
+the reverse, the answer is `409 stale_device_list`.
+
+**Envelopes.** `envelope` is unpadded canonical base64url that decodes to 73 to 65 536 bytes
+(`LIMITS.minEnvelopeBytes`, `maxEnvelopeBytes`); at most 64 messages (`LIMITS.maxMessagesPerSend`, the device limit);
+the same `deviceId` twice is `400 invalid_request`, as is an envelope outside the size window or a body that fails
+the schema (unknown fields, wrong types). The body limit is 6 291 456 bytes, the same constant as `PUT /v1/backup`;
+over it is `413 too_large`. A `deviceId` is an integer in 0 … 2^32−1; one that is not in the deliverable set is
+`409 stale_device_list`.
+
+**Storage.** One transaction inserts every envelope or none (all-or-nothing). `expires_at` is the injected clock plus
+30 days (2 592 000 000 ms). The transaction locks the deliverable device rows `FOR UPDATE` in id order in the same
+statement that selects them, then re-reads the account's list version in a new statement; a device removal, a
+device-list update or a signed-prekey change either committed before that read, in which case the send sees it, or
+waits for the send. The send takes no lock on the account row, so a stream of sends cannot starve the recipient's own
+writes. Because concurrent sends to one device take turns on its row, the queue bound below is checked and filled
+exactly, and one device's envelope ids commit in id order (§9.5 relies on that). A foreign-key violation, which the
+locks should make impossible, is `409 stale_device_list`, never a `500`. Id order only prevents deadlocks if every
+writer that locks several device rows takes them in id order, so the device-list update, the recovery reset and the
+account deletion do too. A deadlock the database still detects (`40P01`) rolls the send back and is also
+`409 stale_device_list`: the client fetches the list again and retries.
+
+**Queue bound.** If any target device already holds `ORBIT_QUEUE_MAX_PER_DEVICE` envelopes (default 5 000; expired
+rows that the sweeper has not yet deleted still count), the whole send is `429 queue_full`, nothing is stored, and no
+`Retry-After` is sent: the queue empties when the device acknowledges.
+
+**Notification.** After the transaction commits, `notifier.notify(accountId, deviceId)` is called for each device. A
+notifier that throws cannot undo the send; the failure is logged (§9.9) and the answer is still `204`. A `204`
+means the envelopes are in Postgres, not that any device has read them.
+
+**Limits** (§9.7). The 120 a minute per sender account limit runs first, for every request that reaches the handler;
+requests rejected by schema validation or the body limit never reach it. The 50 distinct recipients an hour limit
+(key: sender account id plus the digest of the lowercased name) is applied at each point where the outcome is not an
+empty no-op: an invalid name, an unknown recipient, a stale version, a stale or mismatching set, `queue_full` and a
+successful send all count the recipient and can answer `429 rate_limited` instead. Not counted against the
+recipient limit: an empty no-op, and `400` for an envelope size or a duplicate `deviceId` with a valid name (those
+are rejected before the recipient is looked up). A request refused by the recipient limit records no new recipient (the 120 a minute counter has already counted it). Because every send is
+authenticated until plan 07, these two limits are what stand in for the first-contact rate limit of the parent spec
+(§5.6).
+
+**Duplicates.** There are no idempotency keys. A send whose answer was lost and that is retried can store a second
+copy of an envelope; the Double Ratchet rejects it at the receiver (`duplicate_message`, §6).
+
+### 9.4 Storage and expiry
+
+`envelopes (id bigserial primary key, account_id, device_id, body bytea, expires_at bigint)`, with a foreign key
+`(account_id, device_id)` to `devices` `ON DELETE CASCADE` and an index on `(account_id, device_id, id)`. Deleting a
+device, recovery (which deletes every device) and deleting the account all remove the queue by cascade. An envelope
+leaves the queue when its device acknowledges it (§9.5) or after 30 days: delivery skips rows with
+`expires_at <= now`, and a sweeper deletes them once a minute (the same pattern as the pending-sign-up sweeper).
+`id` is a counter of the database, so it is ordered per device but not a timestamp and not comparable across
+databases.
+
+### 9.5 WebSocket
+
+`GET /v1/messages/ws` upgrades to a WebSocket. Frames are JSON text; bytes are unpadded base64url. A binary frame is a
+protocol error.
+
+**Connecting.** Browsers cannot set headers on a WebSocket and a token in the URL would reach logs, so the client's
+first frame is `{"type":"auth","token":"<43-character session token>"}`. If it does not arrive within 5 000 ms
+(`ORBIT_WS_AUTH_TIMEOUT_MS`), the socket closes with 4002. A socket that is not yet authenticated costs a slot: at
+most 256 in total and 8 per IP prefix; beyond that the upgrade request gets `429 rate_limited` (`Retry-After` the
+timeout in whole seconds, 5 by default) before the upgrade. A slot is taken when the request arrives and released when
+the socket authenticates or when its TCP connection is gone, whichever is first. A socket that is closing but whose
+peer has not completed the close handshake therefore still counts; the handshake is given 5 000 ms
+(`WS_CLOSE_TIMEOUT_MS`) before the connection is destroyed.
+
+**Frames.**
+
+| Direction | Frame | Meaning |
+|---|---|---|
+| client → server | `{"type":"auth","token"}` | Must be first. A token that is malformed, unknown or of a deleted account closes with 4002, as does a first frame of type `auth` whose `token` is not a string. |
+| server → client | `{"type":"ready"}` | Authentication succeeded and this socket is the device's one live socket. |
+| server → client | `{"type":"envelope","id","envelope"}` | A queued envelope. `id` is the queue id (a positive integer), `envelope` the base64url bytes. |
+| server → client | `{"type":"queue_empty"}` | The backlog is drained: every envelope that was queued has been sent on this connection. Sent once per connection; later arrivals follow as `envelope` frames without another `queue_empty`. |
+| client → server | `{"type":"ack","ids":[…]}` | 1 to 100 (`LIMITS.maxAckIds`) integers of at least 1 (`Number.isSafeInteger`); deletes those envelopes. |
+
+**Close codes.**
+
+| Code | Name | When |
+|---|---|---|
+| 4000 | replaced | Another socket of the same device authenticated. The older socket is closed. |
+| 4001 | revoked | The device was removed, the account's devices were reset by recovery, or the account was deleted (§9.6). |
+| 4002 | unauthorized | No auth frame within the timeout, an unknown or malformed token, or a first auth frame without a string `token`. |
+| 4003 | protocol | Invalid JSON or a JSON value that is not an object, a binary frame, an unknown `type`, any frame other than `ack` after `ready` (including a second `auth`), a first frame that is not `auth`, a second `auth` while the first is being checked, an `ack` with `ids` that is not an array of 1 to 100 safe integers of at least 1. |
+| 4004 | slow consumer | The socket's outbound buffer stayed above 1 048 576 bytes for a whole ping interval (see back-pressure below). |
+| 1009 | (protocol level) | A frame over 8 192 bytes (the `ws` library's `maxPayload`). The plugin's error handler then terminates the socket, so a client may see 1009 or 1006. |
+| 1011 | internal error | A database error while authenticating, delivering or acknowledging. The socket closes and the envelopes are delivered again on reconnect. |
+| 1006 | (no close frame) | Never sent by the server: it is what a client reports when the server terminated the connection. This happens when a ping goes unanswered, when a write to the socket fails, possibly on a frame over the size limit, and on server shutdown, which terminates every socket instead of asking it to close. |
+
+Close reasons are fixed words (`replaced`, `revoked`, `unauthorized`, `protocol`, `slow_consumer`, `internal`) and
+never depend on the client.
+
+**Delivery.** After `ready` the server sends the device's queued envelopes in ascending `id` order, never more than
+a window of unacknowledged ones (`ORBIT_WS_ACK_WINDOW`, default 100) on one connection. When the window is full the
+server waits for acknowledgements and sends more as they free room. `queue_empty` follows the last backlog
+envelope, or `ready` if there was none. The server reads the queue from Postgres with an `id > lastSentId` cursor;
+this is correct because one device's ids commit in id order (§9.3). Envelopes whose `expires_at` has passed are not
+sent.
+
+**Acknowledgement.** An `ack` deletes the named envelopes of this device and frees window. It only counts for ids that
+were sent on the current connection and are still unacknowledged. An id that is unknown, belongs to another device,
+repeats an earlier ack, or has not been delivered on this connection is silently ignored: it deletes nothing and does
+not close the socket. This includes an ack sent right after `ready` for an envelope that the new connection has not
+yet re-sent: it is ignored, and the envelope will arrive again. Unacknowledged envelopes are sent again, in id order,
+on the next connection. Clients must therefore deduplicate by `id` (and the ratchet rejects true duplicates), and
+acknowledge again whatever arrives again. Acks may name ids in any order; if the delete fails the socket closes (1011).
+
+**One socket per device.** A new authenticated socket for a device closes the older one with 4000.
+
+**Keep-alive and back-pressure.** The server pings every 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`); a socket that has
+not answered the previous ping when the next one is due is terminated, so a silent peer is gone within two intervals.
+1 048 576 bytes is a high-water mark for the socket's outbound buffer, not a limit that closes: the server reads
+envelopes in batches of at most 16 and checks `bufferedAmount` after each one it writes. Once it is above the mark the
+server writes nothing more until everything written so far has been flushed to the network, then pumps again (once;
+acknowledgements and notifications that arrive meanwhile are still read and applied, they just do not start a second
+pump). So a client that reads and acknowledges, however large its backlog, is never closed for this. If the buffer has
+not drained for one ping interval the socket is a slow consumer and closes with 4004. A buffer holds at most the mark
+plus the one envelope that crossed it (the last envelope can overshoot). Once the server has started closing a socket,
+frames from the client, an `ack` included, are dropped; the envelopes it named are delivered again on the next
+connection. A socket that has also stopped answering pings is terminated by the ping rule first or soon after.
+
+### 9.6 Revocation
+
+After the transaction commits (never before), the routes tell the notifier to close sockets with 4001:
+`DELETE /v1/devices/:id` closes that device's socket, and only if a row was deleted (a repeat of a removal closes
+nothing); a completed `POST /v1/recovery/finish` closes every socket of the account (all belonged to devices that were
+deleted); `DELETE /v1/account` closes every socket of the account. The last two always do so after their commit. The queues of the removed devices go by cascade (§9.4).
+
+### 9.7 Limits
+
+| Item | Value |
+|---|---|
+| Envelope size (decoded) | 73 to 65 536 bytes |
+| Envelopes per send | at most 64, exactly one per deliverable device |
+| Send body | 6 291 456 bytes, over it `413 too_large` |
+| Envelope lifetime | 30 days (2 592 000 000 ms) from receipt on the server clock |
+| Queue per device | 5 000 envelopes (`ORBIT_QUEUE_MAX_PER_DEVICE`), then `429 queue_full` |
+| Bundle fetches | 60 an hour per caller account (`ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR`); 30 distinct target names an hour per caller account (`ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR`); 300 an hour per IP prefix (`ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR`) |
+| Sends | 120 a minute per sender account (`ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE`); 50 distinct recipient names an hour per sender account (`ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR`) |
+| WebSocket unacknowledged window | 100 (`ORBIT_WS_ACK_WINDOW`, 1 to 1000) |
+| WebSocket auth timeout | 5 000 ms (`ORBIT_WS_AUTH_TIMEOUT_MS`) |
+| WebSocket ping interval | 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`) |
+| Unauthenticated sockets | 256 in total, 8 per IP prefix; excess is `429 rate_limited` before the upgrade |
+| Inbound frame | 8 192 bytes; 100 ids per `ack` |
+| Outbound buffer | high-water mark 1 048 576 bytes: sending pauses above it; 4004 if it has not drained for one ping interval |
+| Close handshake timeout | 5 000 ms (not configurable from the environment) |
+
+The limiters are the same in-memory sliding-window counters as §8.7 (at most 10 000 keys each, with the eviction of
+§8.9). A limiter that trips answers `429 rate_limited` with `Retry-After`.
+
+### 9.8 Notifier interface
+
+`apps/server/src/delivery.ts` defines the seam for a later multi-node setup; the context holds one `DeliveryNotifier`
+(`ctx.notifier`, replaceable through `AppDeps`).
+
+```ts
+type CloseReason = 'replaced' | 'revoked';
+interface DeliveryListener { notify(): void; close(reason: CloseReason): void }
+interface DeliveryNotifier {
+  register(accountId: string, deviceId: number, listener: DeliveryListener): () => void;
+  notify(accountId: string, deviceId: number): void;
+  close(accountId: string, deviceId: number, reason: 'revoked'): void;
+  closeAccount(accountId: string, reason: 'revoked'): void;
+}
+```
+
+- `register` makes the listener the only one for the device; an existing one is closed with `'replaced'`. It returns an
+  unregister function, which does nothing if the listener has since been replaced.
+- `notify` is a hint without payload: the listener re-reads the queue from Postgres, which is the single source of
+  truth. A lost hint delays live delivery until the next notify, acknowledgement or connection; it never loses data.
+- `close` and `closeAccount` close the matching listeners with `'revoked'`.
+- Implementations must never throw. The in-process one swallows listener exceptions, so one bad socket cannot break a
+  send or a revocation, and has no logger by design. The send route still guards `notify` and logs a failure (§9.3).
+
+`InProcessNotifier` keeps a map of listeners in one process. Replacing it (for example with Postgres `LISTEN/NOTIFY`)
+is the only change that several server nodes need in this layer.
+
+### 9.9 Log policy
+
+The log line per request is as in §8.1. Relay code adds only fixed messages with a short `code` field (a SQLSTATE or
+Node or Fastify error code, or `null`): `delivery notification failed`, `envelope sweep failed`, `websocket error`
+(warning level, mostly client-caused), `websocket authentication failed`, `websocket delivery failed`,
+`websocket acknowledgement failed`. Logs never contain usernames, IP addresses, tokens, device or account ids,
+envelopes or bodies, and close reasons are fixed words.
+
+### 9.10 Known limitations (plan 03)
+
+1. **Authenticated sends reveal the sender to the server** until plan 07 adds the sealed-sender endpoint. The
+   envelope itself does not name the sender and the server stores no sender, but the request is made with the sender's
+   token and the limiters key on the sender's account.
+2. **A retried send can duplicate an envelope.** There are no idempotency keys; the ratchet rejects the copy.
+3. **Bundle fetch tells an authenticated caller whether a username exists** (`200` or `404`), as does a send. Both
+   are rate limited (§9.7), which bounds enumeration but does not prevent it.
+4. **Prekey exhaustion is limited but not impossible.** Each fetch consumes one one-time prekey per device; a caller
+   can drain a victim's stock at the bundle limits (60 fetches an hour), and a device with none left falls back to
+   X3DH without a one-time key. Several accounts multiply the rate.
+5. **One node only.** The notifier, the limiters and the unauthenticated-socket counters are in process, so several
+   instances need a new notifier (§9.8) and do not share limits (§8.9, item 8).
+6. **Envelope ids are per database and ordered, not timestamps.** They say nothing about when a message was sent and
+   cannot be compared across servers.
+7. **A device that never reconnects loses its envelopes after 30 days.** Expiry is not signalled to sender or
+   recipient.
+8. **Revocation racing authentication is closed by a second check, in one process.** A socket checks its token,
+   registers with the notifier, checks the token again and only then sends `ready`; if the device is gone by then
+   it closes with 4001. A revocation committing after the registration closes the socket through the notifier. The
+   residual is the instant between a revocation's commit and its notifier call, as for every revocation (§9.6).
+9. **Shutdown and ping timeouts terminate sockets without a close frame**; clients see 1006 and reconnect. An
+   oversized frame also ends in 1009 or 1006 (§9.5).
+10. **Expired envelopes count toward the queue bound until the sweeper deletes them** (at most a minute after expiry).
+11. **A closing unauthenticated socket holds its slot until the TCP connection is gone**, up to the 5 000 ms close
+    handshake timeout, so a burst of failed authentications can briefly exhaust the caps for that IP prefix (8) or
+    for everyone (256).

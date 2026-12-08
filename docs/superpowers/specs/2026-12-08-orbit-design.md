@@ -238,7 +238,9 @@ whenever contacts, groups or settings change. The server cannot read it.
 ### 5.6 Messaging and the server's view
 
 - Clients connect over TLS 1.3 to a WebSocket, which delivers messages in real
-  time. Sending also uses the WebSocket.
+  time. Sending uses HTTP; the WebSocket delivers queued envelopes to the device
+  and receives acknowledgements. (Plan 03 chose this; see
+  `2026-12-08-orbit-03-message-relay-design.md`.)
 - The server keeps a **per-device queue of opaque envelopes**. An envelope is
   deleted when the device acknowledges it, or after 30 days.
 - **Sealed sender:**

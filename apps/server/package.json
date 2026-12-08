@@ -1,0 +1,29 @@
+{
+  "name": "@orbit/server",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/cors": "11.4.3",
+    "@fastify/websocket": "11.3.8",
+    "@orbit/crypto": "workspace:*",
+    "@orbit/protocol": "workspace:*",
+    "fastify": "5.12.8",
+    "libsodium-wrappers-sumo": "0.8.4",
+    "pg": "8.23.1",
+    "tsx": "4.23.15",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "22",
+    "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
+    "vitest": "5.1.2"
+  }
+}
