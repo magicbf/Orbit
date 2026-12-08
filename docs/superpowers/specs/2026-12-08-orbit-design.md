@@ -400,6 +400,29 @@ stand out.
 - Gradients give depth, for example a ring that passes behind the planet at the
   back and in front at the front.
 
+**Chosen concept (owner's decision): the "encrypted network" globe with a
+dramatic perspective ring.** The reference file is
+`docs/design/orbit-logo-concept.svg`.
+- **The sphere** is a purple globe:
+  - latitude and longitude grid lines
+  - a few glowing nodes joined like a constellation, suggesting messages
+    travelling securely around the world
+  - a lit rim, a soft atmospheric glow, and a glossy highlight at the top left
+- **The ring is drawn in strong 3D perspective:**
+  - steep tilt (about −24°)
+  - thin and faded where it passes behind the globe; thick, bright and fully
+    saturated in front
+  - a subtle highlight along its upper edge
+  - a soft shadow cast across the globe
+- **The triangle arrows are sized by distance:** two large ones in front and two
+  small, faded ones behind. All point the same way round the orbit.
+- **The envelope** rides the front of the ring, sized for its distance, with a
+  short trail of dots behind it.
+- **Sparkles** around the mark are larger near the viewer and smaller far away.
+
+The concept file is a sketch. The builder refines it into the final artwork
+(cleaner curves, balanced proportions) without changing the idea.
+
 **Logo deliverables:**
 - A full detailed mark for the splash screen, onboarding and website.
 - A **simplified app icon** that stays clear at 29–48 px on iOS, Android and
@@ -450,6 +473,8 @@ wordmark. The wordmark may get custom letter-spacing or a subtle ring detail.
 - Visual direction: light theme, galaxy purple, elegant and simple. The logo is
   a detailed gradient mark with an envelope orbiting a planet or galaxy core on
   a ring, with triangle-shaped arrows (see 5.12).
+- Logo concept: the network globe with a dramatic perspective ring
+  (`docs/design/orbit-logo-concept.svg`).
 
 ## 7. Builder's calls (owner may override)
 
