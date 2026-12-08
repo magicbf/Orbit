@@ -1,0 +1,78 @@
+import type { Config } from './config';
+import { Credentials } from './credentials';
+import type { Pool } from './db';
+import type { PasswordHasher } from './hasher';
+import { PowService } from './pow';
+import { FailureGuard, SlidingWindowCounter } from './ratelimit';
+import { deriveServerKeys, type ServerKeys } from './secrets';
+
+export interface AppContext {
+  config: Config;
+  pool: Pool;
+  keys: ServerKeys;
+  now: () => number;
+  hasher: PasswordHasher;
+  credentials: Credentials;
+  pow: PowService;
+  failures: FailureGuard;
+  signupLimiter: SlidingWindowCounter;
+  saltLimiter: SlidingWindowCounter;
+}
+
+export interface AppDeps {
+  config: Config;
+  pool: Pool;
+  hasher: PasswordHasher;
+  now?: () => number;
+  logStream?: NodeJS.WritableStream;
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+/** Bound on distinct keys per limiter; a full map sweeps every key on insert, so keep it moderate. */
+const MAX_KEYS = 10_000;
+
+export function createContext(deps: AppDeps): AppContext {
+  const { config, pool, hasher } = deps;
+  const now = deps.now ?? Date.now;
+  const keys = deriveServerKeys(config.masterKey);
+  const { limits } = config;
+  return {
+    config,
+    pool,
+    keys,
+    now,
+    hasher,
+    credentials: new Credentials(hasher, {
+      opsLimit: config.hash.opsLimit,
+      memLimitBytes: config.hash.memLimitBytes,
+    }),
+    pow: new PowService({
+      key: keys.pow,
+      difficultyBits: config.powDifficultyBits,
+      ttlMs: config.powTtlMs,
+      now,
+    }),
+    failures: new FailureGuard(
+      {
+        perUsername: limits.failuresPerUsernamePerHour,
+        perIp: limits.failuresPerIpPerHour,
+        windowMs: HOUR_MS,
+        maxKeys: MAX_KEYS,
+      },
+      now,
+    ),
+    signupLimiter: new SlidingWindowCounter({
+      max: limits.signupPerHour,
+      windowMs: HOUR_MS,
+      maxKeys: MAX_KEYS,
+      now,
+    }),
+    saltLimiter: new SlidingWindowCounter({
+      max: limits.saltPerIpPerMinute,
+      windowMs: MINUTE_MS,
+      maxKeys: MAX_KEYS,
+      now,
+    }),
+  };
+}

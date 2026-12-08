@@ -5,6 +5,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
+    "start": "tsx src/main.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
@@ -14,7 +15,8 @@
     "@orbit/protocol": "workspace:*",
     "fastify": "5.12.8",
     "libsodium-wrappers-sumo": "0.8.4",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "tsx": "4.23.15"
   },
   "devDependencies": {
     "@types/node": "22",

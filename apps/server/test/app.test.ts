@@ -1,0 +1,320 @@
+import { randomUUID } from 'node:crypto';
+import { Writable } from 'node:stream';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { randomBytes, sha256, toBase64Url } from '@orbit/crypto';
+import { buildApp, requireDevice } from '../src/app';
+import { ApiError } from '../src/errors';
+import { createInlineHasher } from '../src/hasher';
+import { b64in } from '../src/wire';
+import { FakeClock } from './helpers/clock';
+import { testConfig } from './helpers/config';
+import { http } from './helpers/http';
+import { createTestDatabase, type TestDatabase } from './helpers/testdb';
+
+function logSink(): { stream: Writable; text: () => string } {
+  const chunks: string[] = [];
+  const stream = new Writable({
+    write(chunk, _enc, cb) {
+      chunks.push(String(chunk));
+      cb();
+    },
+  });
+  return { stream, text: () => chunks.join('') };
+}
+
+describe('app core', () => {
+  let db: TestDatabase;
+  const apps: FastifyInstance[] = [];
+
+  beforeAll(async () => {
+    db = await createTestDatabase();
+  });
+  afterEach(async () => {
+    await Promise.all(apps.splice(0).map((a) => a.close()));
+  });
+  afterAll(async () => {
+    await db.drop();
+  });
+
+  async function make(opts: { corsOrigins?: string[] } = {}) {
+    const log = logSink();
+    const clock = new FakeClock();
+    const app = await buildApp({
+      config: testConfig(opts.corsOrigins ? { corsOrigins: opts.corsOrigins } : {}),
+      pool: db.pool,
+      hasher: createInlineHasher(),
+      now: () => clock.now(),
+      logStream: log.stream,
+    });
+    apps.push(app);
+    return { app, log, clock };
+  }
+
+  it('answers GET /v1/health', async () => {
+    const { app } = await make();
+    const res = await http(app).get('/v1/health');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+  });
+
+  it('exposes the context built from the deps', async () => {
+    const { app, clock } = await make();
+    expect(app.ctx.pool).toBe(db.pool);
+    expect(app.ctx.now()).toBe(clock.now());
+    clock.advance(5);
+    expect(app.ctx.now()).toBe(1_800_000_000_005);
+    expect(app.ctx.keys.pow.length).toBe(32);
+  });
+
+  it('returns 404 invalid_request for an unknown route', async () => {
+    const { app } = await make();
+    const res = await http(app).get('/v1/nope');
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'invalid_request' });
+  });
+
+  it('maps ApiError to its status and sets Retry-After', async () => {
+    const { app } = await make();
+    app.get('/t/limited', async () => {
+      throw new ApiError('rate_limited', 7);
+    });
+    app.get('/t/conflict', async () => {
+      throw new ApiError('version_conflict');
+    });
+    const res = await http(app).get('/t/limited');
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({ error: 'rate_limited' });
+    expect(res.headers['retry-after']).toBe('7');
+    const res2 = await http(app).get('/t/conflict');
+    expect(res2.status).toBe(409);
+    expect(res2.body).toEqual({ error: 'version_conflict' });
+    expect(res2.headers['retry-after']).toBeUndefined();
+  });
+
+  it('turns any other error into 500 internal without logging its message', async () => {
+    const { app, log } = await make();
+    app.get('/t/throws', async () => {
+      throw new Error('boom with secret-token');
+    });
+    const res = await http(app).get('/t/throws');
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ error: 'internal' });
+    const out = log.text();
+    expect(out).toContain('"status":500');
+    expect(out).not.toContain('boom');
+    expect(out).not.toContain('secret-token');
+  });
+
+  describe('b64in', () => {
+    it('accepts a canonical 32-byte value', () => {
+      const raw = randomBytes(32);
+      expect(b64in(toBase64Url(raw), 32)).toEqual(raw);
+    });
+
+    it.each([
+      ['padding', 'AAAA=', undefined],
+      ['non-url-safe characters', 'AA+/', undefined],
+      ['non-zero trailing bits', `${'A'.repeat(42)}B`, 32],
+      ['wrong length', toBase64Url(randomBytes(31)), 32],
+      ['empty when a length is expected', '', 32],
+    ])('rejects %s', (_name, value, len) => {
+      expect(() => b64in(value, len)).toThrow(ApiError);
+      try {
+        b64in(value, len);
+      } catch (e) {
+        expect((e as ApiError).code).toBe('invalid_request');
+      }
+    });
+  });
+
+  describe('requireDevice', () => {
+    async function insertDevice(token: string): Promise<{ accountId: string }> {
+      const accountId = randomUUID();
+      const b = Buffer.alloc(4, 1);
+      await db.pool.query(
+        `insert into accounts (id, username, state, salt, password_verifier, kdf_salt, kdf_ops, kdf_mem,
+           recovery_verifier, identity_key, totp_secret_enc, created_at)
+         values ($1, $2, 'active', $3, $3, $3, 1, 8388608, $3, $3, $3, 1)`,
+        [accountId, `u_${accountId.slice(0, 8)}`, b],
+      );
+      await db.pool.query(
+        'insert into devices (account_id, id, token_hash, created_at) values ($1, 1, $2, 1)',
+        [accountId, Buffer.from(sha256(b64in(token, 32)))],
+      );
+      return { accountId };
+    }
+
+    async function withWhoami() {
+      const m = await make();
+      m.app.get('/t/whoami', { preHandler: requireDevice }, async (req) => req.device);
+      return m;
+    }
+
+    it('rejects a missing, bare, unknown or deleted token with 401', async () => {
+      const { app } = await withWhoami();
+      const noHeader = await http(app).get('/t/whoami');
+      expect(noHeader.status).toBe(401);
+      expect(noHeader.body).toEqual({ error: 'invalid_credentials' });
+
+      const bare = await app.inject({ method: 'GET', url: '/t/whoami', headers: { authorization: 'Bearer' } });
+      expect(bare.statusCode).toBe(401);
+      expect(bare.json()).toEqual({ error: 'invalid_credentials' });
+
+      const malformed = await http(app).get('/t/whoami', undefined, 'not a token');
+      expect(malformed.status).toBe(401);
+
+      const random = await http(app).get('/t/whoami', undefined, toBase64Url(randomBytes(32)));
+      expect(random.status).toBe(401);
+      expect(random.body).toEqual({ error: 'invalid_credentials' });
+
+      const token = toBase64Url(randomBytes(32));
+      const { accountId } = await insertDevice(token);
+      await db.pool.query('delete from devices where account_id = $1', [accountId]);
+      const deleted = await http(app).get('/t/whoami', undefined, token);
+      expect(deleted.status).toBe(401);
+      expect(deleted.body).toEqual({ error: 'invalid_credentials' });
+    });
+
+    it('rejects a token whose account is not active', async () => {
+      const { app } = await withWhoami();
+      const token = toBase64Url(randomBytes(32));
+      const { accountId } = await insertDevice(token);
+      await db.pool.query("update accounts set state = 'pending' where id = $1", [accountId]);
+      const res = await http(app).get('/t/whoami', undefined, token);
+      expect(res.status).toBe(401);
+    });
+
+    it('accepts a valid device token and sets req.device', async () => {
+      const { app } = await withWhoami();
+      const token = toBase64Url(randomBytes(32));
+      const { accountId } = await insertDevice(token);
+      const res = await http(app).get('/t/whoami', undefined, token);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ accountId, deviceId: 1, username: `u_${accountId.slice(0, 8)}` });
+    });
+  });
+
+  it('keeps IPs, tokens, usernames, bodies and query strings out of the logs', async () => {
+    const { app, log } = await make();
+    app.post('/t/echo', async () => ({ ok: true }));
+    app.post('/t/fail', async () => {
+      throw new Error('fail');
+    });
+    app.post('/t/auth', { preHandler: requireDevice }, async () => ({ ok: true }));
+    const c = http(app);
+    const opts = { ip: '198.51.100.9' };
+    const body = { username: 'zed_user' };
+    const results = [
+      await c.post('/t/echo?q=secret', body, 'abc', opts),
+      await c.post('/t/fail?q=secret', body, 'abc', opts),
+      await c.post('/t/auth?q=secret', body, 'abc', opts),
+      await c.post('/v1/unknown?q=secret', body, 'abc', opts),
+      await c.post('/t/echo?q=secret', '{"username":"zed_user"', 'abc', opts),
+    ];
+    expect(results.map((r) => r.status)).toEqual([200, 500, 401, 404, 400]);
+    const out = log.text();
+    // The log is not empty: one line per request with the route template.
+    expect(out).toContain('"route":"/t/echo"');
+    expect(out).toContain('"status":401');
+    for (const banned of ['198.51.100.9', 'abc', 'zed_user', 'secret']) {
+      expect(out).not.toContain(banned);
+    }
+  });
+
+  it('rejects bodies over 64 KiB with 413 too_large', async () => {
+    const { app } = await make();
+    app.post('/t/echo', async () => ({ ok: true }));
+    const big = { pad: 'x'.repeat(65536) };
+    const res = await http(app).post('/t/echo', big);
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({ error: 'too_large' });
+    const ok = await http(app).post('/t/echo', { pad: 'x'.repeat(60000) });
+    expect(ok.status).toBe(200);
+  });
+
+  it('rejects invalid JSON, a wrong content type and schema failures with 400 invalid_request', async () => {
+    const { app } = await make();
+    app.post('/t/echo', async () => ({ ok: true }));
+    app.post(
+      '/t/schema',
+      {
+        schema: {
+          body: {
+            type: 'object',
+            required: ['a'],
+            additionalProperties: false,
+            properties: { a: { type: 'string' } },
+          },
+        },
+      },
+      async () => ({ ok: true }),
+    );
+    const badJson = await app.inject({
+      method: 'POST',
+      url: '/t/echo',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"a":',
+    });
+    expect(badJson.statusCode).toBe(400);
+    expect(badJson.json()).toEqual({ error: 'invalid_request' });
+
+    for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'application/octet-stream']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/t/echo',
+        headers: { 'content-type': type },
+        payload: '{"a":"b"}',
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: 'invalid_request' });
+    }
+
+    const schema = await http(app).post('/t/schema', { a: 1, b: 2 });
+    expect(schema.status).toBe(400);
+    expect(schema.body).toEqual({ error: 'invalid_request' });
+    // No type coercion: a number is not silently turned into the string the schema wants.
+    const coerced = await http(app).post('/t/schema', { a: 123456 });
+    expect(coerced.status).toBe(400);
+    const good = await http(app).post('/t/schema', { a: 'x' });
+    expect(good.status).toBe(200);
+  });
+
+  it('allows only the configured CORS origins', async () => {
+    const { app } = await make({ corsOrigins: ['https://app.example'] });
+    const other = await app.inject({
+      method: 'GET',
+      url: '/v1/health',
+      headers: { origin: 'https://evil.example' },
+    });
+    expect(other.headers['access-control-allow-origin']).toBeUndefined();
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/v1/health',
+      headers: { origin: 'https://app.example' },
+    });
+    expect(listed.headers['access-control-allow-origin']).toBe('https://app.example');
+  });
+
+  it('takes the client address from the socket unless trustProxy is on', async () => {
+    const seen: string[] = [];
+    for (const trustProxy of [false, true]) {
+      const app = await buildApp({
+        config: testConfig({ trustProxy }),
+        pool: db.pool,
+        hasher: createInlineHasher(),
+        logStream: logSink().stream,
+      });
+      apps.push(app);
+      app.get('/t/ip', async (req) => ({ ip: req.ip }));
+      const res = await app.inject({
+        method: 'GET',
+        url: '/t/ip',
+        remoteAddress: '10.0.0.1',
+        headers: { 'x-forwarded-for': '203.0.113.5' },
+      });
+      seen.push(res.json().ip);
+    }
+    expect(seen).toEqual(['10.0.0.1', '203.0.113.5']);
+  });
+});
