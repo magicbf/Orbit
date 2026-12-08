@@ -165,6 +165,57 @@ describe('SlidingWindowCounter', () => {
     expect(c.count('fourth')).toBe(1);
   });
 
+  it('keeps a limited key when flooded with fresh non-limited keys', () => {
+    const clock = fakeClock();
+    const c = new SlidingWindowCounter({ max: 5, windowMs, maxKeys: 10, now: clock.now });
+    for (let i = 0; i < 5; i++) c.add('victim');
+    expect(c.isLimited('victim')).toBe(true);
+    for (let i = 0; i < 1000; i++) {
+      c.add(`fake${i}`);
+      expect(c.size()).toBeLessThanOrEqual(10);
+    }
+    expect(c.isLimited('victim')).toBe(true);
+    expect(c.size()).toBe(10);
+  });
+
+  it('evicts an expired key inserted later before an older live key', () => {
+    const clock = fakeClock();
+    const c = new SlidingWindowCounter({ max: 5, windowMs, maxKeys: 3, now: clock.now });
+    c.add('old');
+    clock.advance(10);
+    c.add('young');
+    clock.advance(10);
+    c.add('third');
+    clock.advance(windowMs - 21);
+    c.add('old'); // keeps the earliest-inserted key live
+    clock.advance(12); // 'young' has expired; 'old' (re-hit), 'third' are live
+    expect(c.count('old')).toBe(1);
+    c.add('fourth');
+    expect(c.size()).toBe(3);
+    expect(c.count('old')).toBe(1);
+    expect(c.count('third')).toBe(1);
+    expect(c.count('fourth')).toBe(1);
+    expect(c.count('young')).toBe(0);
+  });
+
+  it('evicts the oldest-inserted key when every key is limited, and keeps the bound', () => {
+    const clock = fakeClock();
+    const c = new SlidingWindowCounter({ max: 1, windowMs, maxKeys: 3, now: clock.now });
+    c.add('a');
+    c.add('b');
+    c.add('c');
+    c.add('d');
+    expect(c.size()).toBe(3);
+    expect(c.count('a')).toBe(0);
+    expect(c.isLimited('b')).toBe(true);
+    expect(c.isLimited('c')).toBe(true);
+    expect(c.isLimited('d')).toBe(true);
+    for (let i = 0; i < 100; i++) {
+      c.add(`x${i}`);
+      expect(c.size()).toBeLessThanOrEqual(3);
+    }
+  });
+
   it('does not grow an existing key past max entries', () => {
     const clock = fakeClock();
     const c = new SlidingWindowCounter({ max: 3, windowMs, maxKeys: 10, now: clock.now });
@@ -241,5 +292,14 @@ describe('FailureGuard', () => {
     g.fail('203.0.113', 'x');
     expect(g.retryAfter('y', '203.0.113')).toBe(0);
     expect(g.retryAfter('203.0.113', 'z')).toBeGreaterThan(0);
+  });
+
+  it('keeps a locked username locked through a flood of fake usernames and ip prefixes', () => {
+    const clock = fakeClock();
+    const g = new FailureGuard({ ...cfg, maxKeys: 100 }, clock.now);
+    for (let i = 0; i < 10; i++) g.fail('alice', '198.51.100');
+    expect(g.retryAfter('alice', '192.0.2')).toBeGreaterThan(0);
+    for (let i = 0; i < 5000; i++) g.fail(`fake${i}`, `10.${i % 250}.${Math.floor(i / 250)}`);
+    expect(g.retryAfter('alice', '192.0.2')).toBeGreaterThan(0);
   });
 });

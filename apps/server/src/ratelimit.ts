@@ -87,11 +87,16 @@ export interface SlidingWindowOptions {
 
 /**
  * Counts events per key over a sliding window. Any string is a valid key. At most
- * `maxKeys` keys are held: when a new key would exceed that, keys with no live
- * entries are dropped first, then the oldest-inserted key. Each key holds at most
- * `max` timestamps (the newest ones), which does not change `isLimited` or
- * `retryAfterSeconds` but keeps memory per key bounded; `count` therefore
- * saturates at `max`.
+ * `maxKeys` keys are held: when a new key would exceed that, room is made in this
+ * order: (1) every key whose entries have all expired; (2) the oldest-inserted key
+ * that is not currently limited; (3) only if every key is limited, the
+ * oldest-inserted key. A currently limited key therefore survives a flood of fresh
+ * keys. Residual weakness: an attacker who fills the whole map with currently
+ * limited keys (costing `max` hits per key) can still push one out. Keep `maxKeys`
+ * moderate, because a full map sweeps all keys for every new key. Each key holds at
+ * most `max` timestamps (the newest ones), which does not change `isLimited` or
+ * `retryAfterSeconds` but keeps memory per key bounded; `count` therefore saturates
+ * at `max`.
  */
 export class SlidingWindowCounter {
   private readonly hits = new Map<string, number[]>();
@@ -152,6 +157,13 @@ export class SlidingWindowCounter {
   private makeRoom(now: number): void {
     for (const key of [...this.hits.keys()]) this.live(key, now);
     if (this.hits.size < this.opts.maxKeys) return;
+    // Map iteration order is insertion order. Prefer the oldest key that is not limited.
+    for (const [key, list] of this.hits) {
+      if (list.length < this.opts.max) {
+        this.hits.delete(key);
+        return;
+      }
+    }
     const oldest = this.hits.keys().next();
     if (!oldest.done) this.hits.delete(oldest.value);
   }
