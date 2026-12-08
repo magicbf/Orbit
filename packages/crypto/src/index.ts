@@ -1,3 +1,4 @@
 export * from './errors';
 export * from './sodium';
 export * from './bytes';
+export * from './primitives';
