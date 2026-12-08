@@ -47,7 +47,14 @@ interface Job {
 interface Slot {
   worker: Worker;
   job: Job | null;
+  /** Deaths in a row without the worker ever answering. */
+  failures: number;
+  /** Given up on: the worker keeps dying before it can answer. */
+  dead: boolean;
 }
+
+/** A slot is given up on after this many consecutive deaths without a reply. */
+const MAX_START_FAILURES = 3;
 
 export interface PoolHasher extends PasswordHasher {
   close(): Promise<void>;
@@ -55,14 +62,20 @@ export interface PoolHasher extends PasswordHasher {
   killWorkersForTest(): void;
 }
 
-export function createPoolHasher(opts: { workers: number; queueMax: number }): PoolHasher {
-  const workerUrl = new URL('./hasher-worker.mjs', import.meta.url);
+export function createPoolHasher(opts: {
+  workers: number;
+  queueMax: number;
+  /** Worker entry override, only for tests that need a worker that cannot start. */
+  workerUrl?: URL;
+}): PoolHasher {
+  const workerUrl = opts.workerUrl ?? new URL('./hasher-worker.mjs', import.meta.url);
+  const startFailure = (): Error => new Error('hashing workers failed to start');
   const queue: Job[] = [];
   let closed = false;
   let nextId = 0;
 
   const spawn = (): Slot => {
-    const slot: Slot = { worker: new Worker(workerUrl), job: null };
+    const slot: Slot = { worker: new Worker(workerUrl), job: null, failures: 0, dead: false };
     attach(slot);
     return slot;
   };
@@ -70,8 +83,10 @@ export function createPoolHasher(opts: { workers: number; queueMax: number }): P
   const attach = (slot: Slot): void => {
     const worker = slot.worker;
     worker.on('message', (msg: { id: number; out?: Uint8Array; error?: string }) => {
+      if (slot.worker !== worker) return;
+      slot.failures = 0;
       const job = slot.job;
-      if (slot.worker !== worker || job === null || job.id !== msg.id) return;
+      if (job === null || job.id !== msg.id) return;
       slot.job = null;
       if (msg.out !== undefined) job.resolve(new Uint8Array(msg.out));
       else job.reject(new Error(msg.error ?? 'hash failed'));
@@ -81,6 +96,13 @@ export function createPoolHasher(opts: { workers: number; queueMax: number }): P
       if (slot.worker !== worker || closed) return;
       const job = slot.job;
       slot.job = null;
+      slot.failures += 1;
+      if (slot.failures >= MAX_START_FAILURES) {
+        slot.dead = true;
+        job?.reject(startFailure());
+        if (slots.every((s) => s.dead)) rejectQueued();
+        return;
+      }
       job?.reject(err);
       slot.worker = new Worker(workerUrl);
       attach(slot);
@@ -91,6 +113,10 @@ export function createPoolHasher(opts: { workers: number; queueMax: number }): P
   };
 
   const slots: Slot[] = Array.from({ length: opts.workers }, spawn);
+
+  const rejectQueued = (): void => {
+    for (const job of queue.splice(0)) job.reject(startFailure());
+  };
 
   const dispatch = (slot: Slot, job: Job): void => {
     slot.job = job;
@@ -109,7 +135,7 @@ export function createPoolHasher(opts: { workers: number; queueMax: number }): P
   const pump = (): void => {
     for (const slot of slots) {
       if (closed) return;
-      if (slot.job !== null) continue;
+      if (slot.dead || slot.job !== null) continue;
       const job = queue.shift();
       if (job === undefined) return;
       dispatch(slot, job);
@@ -119,8 +145,9 @@ export function createPoolHasher(opts: { workers: number; queueMax: number }): P
   return {
     hash(secret, salt16, opsLimit, memLimitBytes) {
       if (closed) return Promise.reject(new Error('hasher closed'));
+      if (slots.every((s) => s.dead)) return Promise.reject(startFailure());
       return new Promise<Bytes>((resolve, reject) => {
-        const idle = slots.find((s) => s.job === null);
+        const idle = slots.find((s) => !s.dead && s.job === null);
         if (idle === undefined && queue.length >= opts.queueMax) {
           reject(new BusyError());
           return;

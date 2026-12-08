@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from '@orbit/crypto';
 import { BusyError, createInlineHasher, createPoolHasher } from '../src/hasher';
 
@@ -6,7 +9,7 @@ const MIB = 1024 * 1024;
 
 type Pool = ReturnType<typeof createPoolHasher>;
 const pools: Pool[] = [];
-function pool(opts: { workers: number; queueMax: number }): Pool {
+function pool(opts: Parameters<typeof createPoolHasher>[0]): Pool {
   const p = createPoolHasher(opts);
   pools.push(p);
   return p;
@@ -53,18 +56,23 @@ describe('pool hasher', () => {
     const salt = randomBytes(16);
     let last = performance.now();
     let maxGap = 0;
+    let ticks = 0;
     const timer = setInterval(() => {
       const now = performance.now();
       maxGap = Math.max(maxGap, now - last);
       last = now;
+      ticks += 1;
     }, 10);
     try {
       await Promise.all(
         [1, 2, 3, 4].map((i) => p.hash(new Uint8Array(32).fill(i), salt, 3, 64 * MIB)),
       );
+      // A blocked loop never ticks, so the final gap (last tick to now) must count too.
+      maxGap = Math.max(maxGap, performance.now() - last);
     } finally {
       clearInterval(timer);
     }
+    expect(ticks).toBeGreaterThan(20);
     expect(maxGap).toBeLessThan(500);
   });
 
@@ -88,6 +96,32 @@ describe('pool hasher', () => {
     // The queued job runs on the replacement worker.
     expect((await queued).length).toBe(32);
     expect((await p.hash(randomBytes(32), salt, 1, 8 * MIB)).length).toBe(32);
+  });
+
+  it('gives up on workers that cannot start instead of respawning forever', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-hasher-'));
+    const log = join(dir, 'spawns');
+    writeFileSync(log, '');
+    process.env.ORBIT_TEST_SPAWN_LOG = log;
+    try {
+      const p = pool({
+        workers: 1,
+        queueMax: 4,
+        workerUrl: new URL('./helpers/failing-worker.mjs', import.meta.url),
+      });
+      const args = [new Uint8Array(32), new Uint8Array(16), 1, 8 * MIB] as const;
+      // Jobs queued while the slot is still dying all reject, never hang.
+      const early = [p.hash(...args), p.hash(...args)].map((j) => j.then(() => null, (e: unknown) => e));
+      for (const e of await Promise.all(early)) expect(e).toBeInstanceOf(Error);
+      await vi.waitFor(() => expect(readFileSync(log, 'utf8').length).toBe(3));
+      // Once given up on, no more spawns, and hash() fails immediately with a clear error.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(readFileSync(log, 'utf8').length).toBe(3);
+      await expect(p.hash(...args)).rejects.toThrow('hashing workers failed to start');
+    } finally {
+      delete process.env.ORBIT_TEST_SPAWN_LOG;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('close() terminates the workers and later hash calls reject', async () => {
