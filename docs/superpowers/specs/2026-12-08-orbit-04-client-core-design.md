@@ -131,7 +131,7 @@ Key namespaces (the builder names them): `account` (username, device id, token, 
 prekey ids, signed-prekey history, one-time prekey private keys, backup version), `contact/<username>` (pinned
 identity key, `trusted | changed`, cached verified device list version and deliverable device ids), `session/<username>/
 <deviceId>` (serialised session, §4.5 of `docs/protocol.md`), `message/<conversation>/<time>-<id>` (text, direction,
-status, sender claim), `seen/<sender>/<messageId>` (receive-side dedup, pruned after 30 days), `outbox/<id>`,
+status, sender claim), `seen/<sender>/<messageId>` (receive-side dedup, pruned after 30 days), `outbox/<id>` (the message id, its per-device envelope bytes once encrypted, attempt count, next-retry time),
 `held/<username>/<n>` (§4.8), `pending-signup`.
 
 ### 4.5 Ordering and atomicity rules (the core of the plan)
@@ -149,12 +149,20 @@ without a second copy. An envelope that cannot be opened or decrypted for any ot
 (it can never become decryptable and must not block the queue) and reported once through `undecryptable`.
 
 **Send.** `send()` writes the message (status `queued`) and its outbox entry in one `batch`, then returns. The outbox
-loop encrypts per device on in-memory session copies, POSTs, and **only on `204`** writes the advanced sessions, marks
-the message `sent` and removes the outbox entry in one `batch`. A definite refusal (`409`, `404`, `4xx`) discards the
-in-memory advance. A network failure or timeout, where the server may or may not have stored the envelopes, leaves the
-entry queued and retries later; the retry encrypts again with the next ratchet counter. Because the plaintext carries a
-random message id, the recipient's `seen` check shows the message once. Each retry may consume another one-time prekey
-of the recipient when a new session had to be built; the recipient's bundle limits bound that cost.
+loop then, for each device that has no stored envelope yet for this message, encrypts on an in-memory session copy and
+writes, in **one `batch`**, the advanced session and the resulting envelope bytes into the outbox entry. Only then does
+it POST. Encrypting is thus separate from delivering: a ratchet counter is never used twice, whatever happens to the
+request. The POST is a pure, repeatable network step that sends the stored envelopes:
+- `204`: one `batch` marks the message `sent` and removes the outbox entry (the stored envelopes are deleted).
+- Network failure or timeout (the server may or may not have stored them): the entry stays; the retry re-sends the
+  **same envelope bytes**. A duplicate that reaches the recipient is rejected by their ratchet as `duplicate_message`
+  and acknowledged, and the message id in the content is a second guard.
+- A definite refusal follows the outbox state machine of §4.7.
+- When the deliverable device set changes (`409`), envelopes already stored for devices that are still deliverable are
+  kept, envelopes for devices no longer deliverable are dropped (their ratchet counter simply goes unused), and the
+  missing ones are created and stored; then the POST is repeated with the new version.
+A new session is built from a fetched bundle (consuming one of the recipient's one-time prekeys once); its first
+envelope is type 2 and is stored in the outbox like any other, so a retry never builds a second session.
 
 ### 4.6 Inner message format (`packages/protocol`, documented in `docs/protocol.md` §10)
 
@@ -187,23 +195,43 @@ from the last bundle.
 - **Receiving a sync copy.** A sealed envelope whose sender is the account's own username and whose content has
   `syncTo` is stored as an outgoing message in that conversation.
 
+**Outbox state machine.** A message is `queued`, `sent` or `failed`.
+- `queued`: will be retried automatically with a timer (5 s, doubling, capped at 5 minutes, reset on success). Reasons:
+  network failure, `5xx`, `busy`, `429 rate_limited` (waits at least the server's `Retry-After`), `queue_full` (the
+  recipient's queue is full; waits at least 1 minute), `409 stale_device_list` after three immediate attempts
+  (§4.7 above), and `identity_changed` (waits for the user, §4.8).
+- `failed` (needs the user, reported through the `sent` event with a reason): `404 not_found` (`unknown_recipient`),
+  any other `4xx` (`400`, `413`: a bug or a message that is too large), and an identity change the user rejected.
+  `client.retry(id)` puts a failed message back to `queued`; `client.discard(id)` deletes a queued or failed message
+  and its stored envelopes.
+- A message with no explicit cancel stays queued until it succeeds or fails; there is no automatic expiry in this plan.
+- Retries use the cached device set, so they do not spend bundle fetches; a bundle is fetched only for a `409` or for a
+  device with no session.
+
 ### 4.8 Identity pinning
 
-The first identity key seen for a username (from a verified bundle, or from the key of the first message received) is
-pinned. Afterwards:
+The first identity key seen for a username is pinned: from a verified bundle when the user starts the conversation, or
+from the first message received when a stranger writes first. The sender's name inside a sealed envelope is not
+authenticated (`docs/protocol.md` §7), and the server offers no way to check it without consuming a prekey, so a
+stranger's first message pins whatever key it came with. This is a known limitation of this plan, closed in plan 07
+when strangers land in message requests and are checked before they are accepted. A message from a stored contact is
+never trusted on the claim alone: it must come from the pinned key.
 
-- A bundle whose identity key differs sets the contact to `changed`, raises `identityChanged`, and makes `send()` to
-  that user fail with `identity_changed` (queued messages wait). Nothing is sent to the new key.
-- An incoming message whose key differs from the pin is **held**: its sealed envelope bytes are kept in the store (the
-  matching one-time prekey is kept too), the envelope is acknowledged so the server queue drains, and
-  `identityChanged` is raised. At most 100 held envelopes are kept per contact; the oldest is dropped past that.
-- `identity.accept(username)` re-pins the new key, deletes the old sessions with that user, processes the held
-  envelopes through the normal receive path and lets sending resume. `identity.reject(username)` deletes the held
-  envelopes and keeps the contact blocked until accepted.
+- A bundle whose identity key differs from the pin sets the contact to `changed`, raises `identityChanged`, and makes
+  `send()` to that user wait (status `queued`, reason `identity_changed`). Nothing is sent to the new key.
+- An incoming message from a username whose key differs from its pin is **held**: its sealed envelope bytes are kept in
+  the store (and the one-time prekey it used is kept), the envelope is acknowledged so the server queue drains, and
+  `identityChanged` is raised once per contact. At most 10 held envelopes are kept per contact (further ones are
+  acknowledged and dropped), so a forger cannot grow the store.
+- `identity.accept(username)` re-pins the new key, deletes the old sessions with that user, processes the held envelopes
+  through the normal receive path and lets queued messages go. `identity.reject(username)` deletes the held envelopes,
+  fails the queued messages to that user (`failed`) and keeps the contact blocked until accepted.
 
-This is stricter than the parent spec (which blocks only verified contacts), because the verification state does not
-exist yet; the safety-code plan can relax it. A first message from a username with no pin creates the contact and pins
-its key (the message-requests plan, 07, will add the stranger handling).
+On the server as it stands an honest server never serves a changed identity key (no route changes it; recovery keeps
+it). The feature protects against a hostile server, a forged claim and the identity reset that the linking and recovery
+plan (06) adds. The tests drive it with a `Transport` wrapper that rewrites a bundle and with sealed envelopes built
+by hand from a second identity. It is stricter than the parent spec (which blocks only verified contacts) because the
+verification state does not exist yet.
 
 ### 4.9 Connection, delivery and reconnect
 
@@ -218,21 +246,30 @@ affected loop for the server's `Retry-After` and raises `rateLimited`.
 
 - **Sign-up.** `signUpBegin` generates the salt, the recovery code, the identity key pair and the two derived keys
   (`derivePasswordAuthKey`, `deriveRecoveryKeys`), solves the proof of work, posts `/v1/accounts`, and stores the
-  identity and username as `pending-signup`. The password is not stored: `signUpConfirm` asks for it again and
+  identity, the username and the **already encrypted backup** (the recovery code is not stored, so the backup key is used
+  once, at this step) as `pending-signup`. The password is not stored: `signUpConfirm` asks for it again and
   re-derives. `signUpConfirm` posts `/v1/accounts/confirm` with a signed prekey, 100 one-time prekeys, the signed
   device list `[1]` at version 1 and the backup (`encryptBackup` over `{v:1, identityPrivateKey}`), then stores the
   account. A reload between the two steps resumes; `signUpBegin` again abandons the pending account (the server expires
   it).
 - **Login.** `login` fetches the salt, derives the key, posts `/v1/login`. The identity private key is **not** on the
-  server (only its encrypted backup is), so a store that does not already hold this account's identity (a brand-new device) fails with
-  `identity_required`: obtaining the key is linking or recovery (plan 06). Re-login on a device that still holds the
-  identity works, then the client uploads fresh prekeys. Tests simulate a second device by copying the identity
-  between stores, exactly the data linking will transfer.
+  server (only its encrypted backup is), so a store that does not already hold this account's identity (a brand-new
+  device) fails with `identity_required`: obtaining the key is linking or recovery (plan 06). On a device that still
+  holds the identity, login (1) uploads a signed prekey and one-time prekeys for the new device id, (2) reads
+  `GET /v1/devices`, verifies the stored list with the identity key, and (3) publishes a list at the next version that
+  adds the new device id (and removes this physical device's previous id if `logout` could not). A device holding the
+  identity key may add itself, which is exactly the trust linking transfers. Tests build a second device by copying the
+  identity between stores.
+- **Logout** `logout({ wipe? })`: deletes this device on the server (`DELETE /v1/devices/<own id>`) and, if other devices
+  remain, publishes a list without it (when it is the only device the list stays as it is, a known limitation of the
+  server, `docs/protocol.md` §8.9). Locally it removes the token, device id, all sessions and prekeys (a new device id
+  means new sessions) and keeps the identity, contacts and message history; `wipe: true` removes everything. If the
+  network call fails the local logout still completes and the leftover (the old device id) is remembered and repaired at
+  the next login. Stored envelopes of messages still queued are discarded (they belong to the old device's sessions) and
+  are encrypted again from the new device after login.
 - **Prekey upkeep.** After start and after each acknowledged batch, if the server reports fewer than 20 one-time
   prekeys the client uploads 80 more (ids continue from the stored counter). The signed prekey rotates every 7 days; the
   previous one's private key is kept 31 days, because envelopes can wait on the server for 30 days.
-- **Logout** deletes the token and cached session data on request; the identity key is deleted too unless the app asks
-  to keep it (web "trust this browser" is the web app's decision).
 
 ### 4.11 Concurrency and timing
 
@@ -252,14 +289,20 @@ prekey checks, `seen` pruning) use the injected clock where tests need to contro
 Against the real server (Fastify `listen` on an ephemeral port) and real Postgres, as the server's own tests do; two or
 three clients, each with its own `MemoryStore`; a fake clock where time matters. At least:
 - first contact in both directions; type 2 then type 1 progression; offline recipient receives on connect.
-- crash points: abort the process-equivalent between decrypt and `batch`, and between `batch` and acknowledgement, using
-  a `Store` wrapper that fails or stops at a chosen operation: no loss, no duplicate.
-- a send whose response is lost (transport drops the reply after the server stored it) retries and the recipient shows
-  one message.
-- `409 stale_device_list`: the recipient adds a device between fetch and send; the retry delivers to both devices.
-- own-device sync copy; a second device built by copying the identity.
-- identity change: the recipient resets via server recovery with a new identity; sends fail with `identity_changed`,
-  the new key's messages are held; accept and reject both behave as specified.
+- crash points: stop the process-equivalent between decrypt and `batch`, between `batch` and acknowledgement, between
+  encryption and POST, and between POST and the `sent` batch, using a `Store` wrapper that fails or stops at a chosen
+  operation: no loss, no duplicate, and no ratchet counter used twice.
+- a send whose response is lost (transport drops the reply after the server stored it) is retried with the **same
+  envelope bytes**; a second message to the same user sent meanwhile uses the next counter; the recipient shows each
+  message once.
+- `409 stale_device_list`: the recipient adds a device between fetch and send; the retry keeps the existing envelope,
+  adds one for the new device and delivers to both.
+- outbox states: `404` fails with `unknown_recipient`; `queue_full` and `429` wait; `retry` and `discard` work.
+- own-device sync copy; a second device built by copying the identity: login publishes the list that adds it, logout
+  removes it, senders recover through one `409`.
+- identity change (driven by a `Transport` wrapper that rewrites a bundle and by hand-built envelopes from a second
+  identity, since the honest server cannot change an identity key): sends wait with `identity_changed`, the new key's
+  messages are held (at most 10), accept and reject both behave as specified; a stranger's first message pins its key.
 - revocation: `4001` raises `signedOut`; `4000` raises `replaced`; reconnect after a server-side socket drop.
 - prekey top-up and signed-prekey rotation with the fake clock; `rateLimited` pauses and resumes.
 - garbage from the server (malformed frames, a bad bundle, a list older than the cached one, a bundle with an extra
@@ -283,3 +326,23 @@ authenticator is the user's phone; the exact `OrbitError` code list.
 - Messages carry a random id and the receiver deduplicates; padding to 256-byte buckets; 8 000 UTF-16 unit text cap.
 - A failed definite send is retried only when the user or a timer asks again; there is no automatic expiry of a queued
   message in this plan.
+- The sender claim of a stranger's first message is trusted (pinned) in this plan, because verifying it costs a prekey
+  and no read-only identity route exists; plan 07 closes it with message requests. A stored contact's messages must
+  match the pin.
+- Encrypted envelopes are stored in the outbox with the advanced session in one batch, before any POST, so a retry
+  re-sends identical bytes and never reuses a ratchet counter.
+- `login` on a device that holds the identity uploads keys and publishes the list that adds itself; `logout` deletes the
+  device on the server and republishes without it. A brand-new device cannot log in yet (`identity_required`).
+- The outbox keeps a message `queued` through transient refusals and marks it `failed` only for `404`, other `4xx` and a
+  rejected identity change; `retry` and `discard` are in the public API.
+- `pending-signup` stores the identity, username and the already-encrypted backup, never the password or recovery code.
+
+## 9. Known limitations (to be documented in `docs/protocol.md` §10)
+
+- A stranger's claimed username is not verified until plan 07 (message requests); the first key is pinned as it comes.
+- The honest server never changes an identity key yet, so identity-change handling is exercised only by tests and by a
+  hostile server until plan 06.
+- A brand-new device cannot join without linking or recovery (plan 06).
+- Only text, one device-list version cached per contact, no history for new devices, no automatic expiry of queued
+  sends, and the store is the app's to encrypt.
+
