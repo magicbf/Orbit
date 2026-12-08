@@ -8,3 +8,4 @@ export * from './ratchet';
 export * from './session';
 export * from './senderkeys';
 export * from './sealed';
+export * from './safety';
