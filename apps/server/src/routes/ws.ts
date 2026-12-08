@@ -262,8 +262,9 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
       }
       clearTimeout(authTimer);
       releaseSlot();
-      device = found;
-      state = 'ready';
+      // `device` and `state` stay unset until the re-check below has passed: until then a
+      // notification (the listener is live) or a frame from the client must not start the pump or
+      // an ack, so nothing can be sent before `ready`.
       const listener: DeliveryListener = {
         notify: trigger,
         close: (reason) => closeWith(reason === 'replaced' ? WS_CLOSE.replaced : WS_CLOSE.revoked),
@@ -284,6 +285,8 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
         closeWith(WS_CLOSE.revoked);
         return;
       }
+      device = found;
+      state = 'ready';
       send({ type: 'ready' });
       pingTimer = setInterval(() => {
         if (awaitingPong) {
@@ -300,6 +303,8 @@ export async function registerWsRoutes(app: FastifyInstance): Promise<void> {
           socket.terminate();
         }
       }, pingIntervalMs);
+      // The first pump reads the queue from the database, so a notification that arrived during
+      // the re-check (and was ignored) is not lost.
       trigger();
     };
 

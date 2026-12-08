@@ -398,6 +398,42 @@ describe('GET /v1/messages/ws', () => {
       await waitFor(() => e.notifier.live.size === 0, 5000, 'unregister');
     });
 
+    it('sends ready before any envelope even when a notification arrives during the revocation re-check', async () => {
+      let lookups = 0;
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const holding = new Proxy(db.pool, {
+        get(target, prop, receiver) {
+          if (prop === 'query') {
+            return async (text: unknown, ...rest: unknown[]) => {
+              // Hold the socket's second token lookup (the re-check after registering).
+              if (typeof text === 'string' && text.includes('token_hash')) {
+                lookups += 1;
+                if (lookups === 2) await gate;
+              }
+              return (target.query as (...a: unknown[]) => Promise<unknown>)(text, ...rest);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const e = await setup(config(), holding);
+      lookups = 0;
+      const s = await openSocket(e.app, { token: e.tb });
+      await waitFor(() => lookups === 2 && e.notifier.live.size === 1, 5000, 're-check in flight');
+      // The listener is registered and the re-check is pending: a send now notifies it.
+      const [stored] = await queue(e, 1);
+      e.app.ctx.notifier.notify(e.bobId, 1);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(s.frames).toEqual([]);
+      release();
+      await s.waitFor((x) => x.frames.some((f) => f.type === 'queue_empty'));
+      expect(s.frames.map((f) => f.type)).toEqual(['ready', 'envelope', 'queue_empty']);
+      expect(s.envelopes()[0]!.id).toBe(stored![0]);
+      expect(s.closed).toBeNull();
+    });
+
     it('closes with 4001 when the notifier revokes the device or the account', async () => {
       const e = await setup();
       const s1 = await connect(e);
