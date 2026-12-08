@@ -1,0 +1,22 @@
+{
+  "name": "@orbit/crypto",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "libsodium-wrappers-sumo": "0.8.4"
+  },
+  "devDependencies": {
+    "@types/libsodium-wrappers-sumo": "0.8.2",
+    "@types/node": "22",
+    "vitest": "5.1.2"
+  }
+}
