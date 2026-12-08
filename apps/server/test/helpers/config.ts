@@ -12,7 +12,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     masterKey: new Uint8Array(32).fill(7),
     port: 0,
     corsOrigins: [],
-    trustProxy: false,
+    trustProxy: 0,
     powDifficultyBits: 4,
     powTtlMs: 300000,
     pendingTtlMs: 3600000,

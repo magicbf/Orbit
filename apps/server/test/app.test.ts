@@ -361,9 +361,9 @@ describe('app core', () => {
     expect(listed.headers['access-control-allow-origin']).toBe('https://app.example');
   });
 
-  it('takes the client address from the socket unless trustProxy is on', async () => {
+  it('takes the client address from the socket, or N hops from the right of X-Forwarded-For', async () => {
     const seen: string[] = [];
-    for (const trustProxy of [false, true]) {
+    for (const trustProxy of [0, 1, 2]) {
       const app = await buildApp({
         config: testConfig({ trustProxy }),
         pool: db.pool,
@@ -372,14 +372,59 @@ describe('app core', () => {
       });
       apps.push(app);
       app.get('/t/ip', async (req) => ({ ip: req.ip }));
+      // The client sent a forged entry; the one proxy appended the address it saw.
       const res = await app.inject({
         method: 'GET',
         url: '/t/ip',
         remoteAddress: '10.0.0.1',
-        headers: { 'x-forwarded-for': '203.0.113.5' },
+        headers: { 'x-forwarded-for': '198.51.100.66, 203.0.113.5' },
       });
       seen.push(res.json().ip);
     }
-    expect(seen).toEqual(['10.0.0.1', '203.0.113.5']);
+    expect(seen).toEqual(['10.0.0.1', '203.0.113.5', '198.51.100.66']);
+  });
+
+  it('keys the per-IP limits by the trusted hop, so a forged X-Forwarded-For entry does not escape them', async () => {
+    const app = await buildApp({
+      config: testConfig({ trustProxy: 1, limits: { ...testConfig().limits, saltPerIpPerMinute: 3 } }),
+      pool: db.pool,
+      hasher: createInlineHasher(),
+      logStream: logSink().stream,
+    });
+    apps.push(app);
+    const salt = (xff: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/v1/auth/salt',
+        remoteAddress: '10.0.0.1',
+        headers: { 'x-forwarded-for': xff },
+        payload: { username: 'someone_1' },
+      });
+    // A new forged address every time, always behind the same real one.
+    for (let i = 0; i < 3; i += 1) expect((await salt(`198.51.${i}.1, 203.0.113.5`)).statusCode).toBe(200);
+    expect((await salt('198.51.99.1, 203.0.113.5')).statusCode).toBe(429);
+    // Another real client (another /24) is not affected.
+    expect((await salt('198.51.99.1, 192.0.2.7')).statusCode).toBe(200);
+  });
+
+  it('ignores X-Forwarded-For entirely when no proxy is trusted', async () => {
+    const app = await buildApp({
+      config: testConfig({ trustProxy: 0, limits: { ...testConfig().limits, saltPerIpPerMinute: 2 } }),
+      pool: db.pool,
+      hasher: createInlineHasher(),
+      logStream: logSink().stream,
+    });
+    apps.push(app);
+    const salt = (xff: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/v1/auth/salt',
+        remoteAddress: '10.0.0.1',
+        headers: { 'x-forwarded-for': xff },
+        payload: { username: 'someone_1' },
+      });
+    expect((await salt('203.0.113.1')).statusCode).toBe(200);
+    expect((await salt('203.0.114.1')).statusCode).toBe(200);
+    expect((await salt('203.0.115.1')).statusCode).toBe(429);
   });
 });

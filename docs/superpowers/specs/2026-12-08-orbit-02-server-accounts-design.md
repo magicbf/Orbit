@@ -194,7 +194,8 @@ All counters are in memory (spec §5.3). A restart resets them.
 - **Known trade-off:** a per-account lockout lets anyone who knows a username lock that user out of *logging in*
   for up to an hour by failing on purpose. The spec asks for per-account limits, and the IP limiter and the
   hour-long window keep it bounded. Already-logged-in devices are unaffected. Recorded as a limitation.
-- IP comes from the socket, or from `X-Forwarded-For` only if `ORBIT_TRUST_PROXY` is set.
+- IP comes from the socket, or, when `ORBIT_TRUST_PROXY` is a proxy hop count N (1 to 8), from the `X-Forwarded-For`
+  entry N hops from the right (never the client-chosen leftmost one).
 - **Password hashing never runs on the event loop.** libsodium's Argon2id is synchronous, so a 64 MiB hash would
   stall every other request. Hashing sits behind a `PasswordHasher` interface. Production uses a pool of
   `worker_threads` (default `min(4, cpus)`), with a bounded queue of 64. A full queue returns `503 busy`. Tests use

@@ -66,7 +66,7 @@ because the password-hashing worker threads load it by that relative path.
 | `ORBIT_MASTER_KEY` | yes | 32 random bytes as base64url (43 characters, no padding) |
 | `PORT` | no | 1 to 65535, default `8080` |
 | `ORBIT_CORS_ORIGINS` | no | comma-separated origins, default none |
-| `ORBIT_TRUST_PROXY` | no | `1` or `true` to take the client address from `X-Forwarded-For` (leftmost entry); anything else is off. Only behind a proxy that overwrites that header. |
+| `ORBIT_TRUST_PROXY` | no | unset, `0` or `false`: off, the client address is the socket address. `1` to `8`: the number of reverse proxies in front of the server that append to `X-Forwarded-For`; the client address is the entry that many hops from the right. Anything else (`true` included) stops the server. |
 | `ORBIT_POW_DIFFICULTY_BITS` | no | sign-up proof of work, 0 to 256, default `20` |
 | `ORBIT_POW_TTL_MS` | no | sign-up challenge lifetime, default `300000` |
 | `ORBIT_PENDING_TTL_MS` | no | how long an unconfirmed sign-up holds its name, default `3600000` |
@@ -76,8 +76,15 @@ because the password-hashing worker threads load it by that relative path.
 | `ORBIT_LIMIT_SALT_PER_IP_PER_MINUTE` | no | salt lookups per IP prefix per minute, default `60` |
 | `ORBIT_HASH_OPS` | no | server-side Argon2id passes for new password verifiers, 1 to 1000, default `2` |
 | `ORBIT_HASH_MEM_BYTES` | no | server-side Argon2id memory in bytes, 8192 to 2147483647, default `19922944` |
-| `ORBIT_HASH_WORKERS` | no | hashing worker threads, 1 to 256, default `min(4, CPU count)` |
+| `ORBIT_HASH_WORKERS` | no | hashing worker threads, 1 to 256, default the available parallelism capped at 4 (at least 1) |
 | `ORBIT_HASH_QUEUE_MAX` | no | hashing jobs that may wait, default `64`; more get `503 busy` |
+
+Behind reverse proxies, set `ORBIT_TRUST_PROXY` to N, the number of proxies in front of the server that append to
+`X-Forwarded-For`. The proxy nearest the client must overwrite or append to the header (never pass a client's value
+on unchanged as its own), and the server must be reachable only through the proxies: it uses the entry N hops from
+the right, so a client can still put anything to the left of it, and a client that reaches the server directly could
+supply all N entries. A wrong N makes the per-IP limits key on a proxy (too low) or on a value the client chose (too
+high).
 
 The numeric limits are integers from 1 (0 for the proof-of-work bits) up to 2147483647 unless stated otherwise. A
 missing or malformed value stops the server at startup with a message that never contains the value.

@@ -1,7 +1,7 @@
-import { cpus } from 'node:os';
+import { availableParallelism } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { toBase64Url } from '@orbit/crypto';
-import { ConfigError, loadConfig } from '../src/config';
+import { ConfigError, defaultHashWorkers, loadConfig } from '../src/config';
 
 const key = toBase64Url(new Uint8Array(32).fill(7));
 const base = { DATABASE_URL: 'postgres://u:p@localhost:5432/orbit', ORBIT_MASTER_KEY: key };
@@ -13,7 +13,7 @@ describe('loadConfig', () => {
     expect(c.masterKey).toEqual(new Uint8Array(32).fill(7));
     expect(c.port).toBe(8080);
     expect(c.corsOrigins).toEqual([]);
-    expect(c.trustProxy).toBe(false);
+    expect(c.trustProxy).toBe(0);
     expect(c.powDifficultyBits).toBe(20);
     expect(c.powTtlMs).toBe(300000);
     expect(c.pendingTtlMs).toBe(3600000);
@@ -26,7 +26,7 @@ describe('loadConfig', () => {
     expect(c.hash).toEqual({
       opsLimit: 2,
       memLimitBytes: 19922944,
-      workers: Math.min(4, cpus().length),
+      workers: Math.max(1, Math.min(4, availableParallelism())),
       queueMax: 64,
     });
   });
@@ -35,17 +35,42 @@ describe('loadConfig', () => {
     const c = loadConfig({
       ...base,
       PORT: '9090',
-      ORBIT_TRUST_PROXY: 'true',
+      ORBIT_TRUST_PROXY: '2',
       ORBIT_POW_DIFFICULTY_BITS: '8',
       ORBIT_HASH_WORKERS: '2',
       ORBIT_LIMIT_SIGNUP_PER_HOUR: '1',
     });
     expect(c.port).toBe(9090);
-    expect(c.trustProxy).toBe(true);
+    expect(c.trustProxy).toBe(2);
     expect(c.powDifficultyBits).toBe(8);
     expect(c.hash.workers).toBe(2);
     expect(c.limits.signupPerHour).toBe(1);
-    expect(loadConfig({ ...base, ORBIT_TRUST_PROXY: '1' }).trustProxy).toBe(true);
+  });
+
+  it.each([
+    [undefined, 0],
+    ['', 0],
+    ['0', 0],
+    ['false', 0],
+    ['1', 1],
+    ['8', 8],
+  ])('reads ORBIT_TRUST_PROXY=%j as %d trusted hops', (raw, hops) => {
+    expect(loadConfig({ ...base, ORBIT_TRUST_PROXY: raw }).trustProxy).toBe(hops);
+  });
+
+  it.each(['true', 'TRUE', 'yes', 'FALSE', '-1', '1.5', '9', '01', ' 1', '1e0'])(
+    'rejects ORBIT_TRUST_PROXY=%j with a ConfigError naming the variable',
+    (raw) => {
+      expect(() => loadConfig({ ...base, ORBIT_TRUST_PROXY: raw })).toThrow(ConfigError);
+      expect(() => loadConfig({ ...base, ORBIT_TRUST_PROXY: raw })).toThrow(/ORBIT_TRUST_PROXY/);
+    },
+  );
+
+  it('defaults to between one and four hash workers, even when the CPU count reads as 0', () => {
+    expect(defaultHashWorkers(0)).toBe(1);
+    expect(defaultHashWorkers(1)).toBe(1);
+    expect(defaultHashWorkers(3)).toBe(3);
+    expect(defaultHashWorkers(64)).toBe(4);
   });
 
   it('splits and trims CORS origins', () => {

@@ -512,7 +512,7 @@ signs and hashes. This section gives the HTTP rules around them.
 | Success | `204` with no body when there is no data, otherwise `200` with JSON. |
 | Unknown routes | `404 {"error":"invalid_request"}`. A URL that cannot be parsed (for example malformed percent-encoding) is `400 invalid_request`. Neither echoes the path. |
 | Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them. Over the limit is `413 too_large`. |
-| Client address | The socket address, or, only when `ORBIT_TRUST_PROXY` is `1` or `true`, the leftmost `X-Forwarded-For` entry (Fastify `trustProxy: true` trusts every hop). Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
+| Client address | The socket address, or, when `ORBIT_TRUST_PROXY` is a hop count N (1 to 8), the `X-Forwarded-For` entry N hops from the right: the socket address and the N−1 rightmost entries are trusted proxies. N is the number of reverse proxies in front of the server that append to the header; the proxy nearest the client must overwrite or append. Entries further left are chosen by the client and never used. Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
 | Time | Milliseconds since the epoch from the server clock. |
 | CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type`. |
 | Logs | One line per request: `requestId`, method, route template, status, latency. Never an address, username, token, header, query string or body. |
@@ -687,7 +687,7 @@ Other stored values:
 | Failures | 10 per rolling hour per username key and 30 per rolling hour per IP prefix. The attempt is reserved before hashing, so attempts still in flight count toward the limits. `ticket.fail()` records a failure, anything else releases the reservation. Used by login, sign-up confirm, password change, recovery-code regeneration, recovery start and finish, and account deletion. The username key is the normalised name, or the ASCII-lowercased raw string for an invalid name; it exists for unknown names too. While limited, correct credentials also get `429`. |
 | Salt lookups | 60 per minute per IP prefix, counted for every request that reaches the route |
 | Limiter memory | Each limiter holds at most 10 000 keys (§8.9 on eviction) |
-| Password hashing | Pool of `worker_threads` (default `min(4, cpus)`), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
+| Password hashing | Pool of `worker_threads` (default the available parallelism capped at 4, at least 1), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
 | Pending account lifetime | 3 600 000 ms |
 | Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
 
@@ -737,6 +737,8 @@ Other stored values:
 10. **A pending sign-up holds its username for an hour**, so a name can be reserved briefly without ever being
     confirmed. The per-IP sign-up limit bounds how many.
 11. **`version_conflict` carries no current version** (design §5.9 describes one); the client re-reads.
-12. **`ORBIT_TRUST_PROXY` trusts the whole `X-Forwarded-For` chain.** The address used for the IP limits is the leftmost
-    entry, which a client can choose unless the proxy in front overwrites the header. Turn it on only behind a proxy
-    that does, otherwise the IP limits (not the per-username ones) can be sidestepped.
+12. **`ORBIT_TRUST_PROXY` relies on a correct hop count and a closed network.** The address used for the IP limits is
+    the `X-Forwarded-For` entry N hops from the right. That is unforgeable only if exactly N proxies append to the
+    header and the server cannot be reached around them; with N too high, or a client talking to the server
+    directly, the client chooses the address and the IP limits (not the per-username ones) can be sidestepped. With
+    N too low, every client behind one proxy shares a prefix.

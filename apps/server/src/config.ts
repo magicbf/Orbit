@@ -1,4 +1,4 @@
-import { cpus } from 'node:os';
+import { availableParallelism } from 'node:os';
 import { CryptoError, fromBase64Url } from '@orbit/crypto';
 
 export class ConfigError extends Error {
@@ -13,7 +13,11 @@ export interface Config {
   masterKey: Uint8Array;
   port: number;
   corsOrigins: string[];
-  trustProxy: boolean;
+  /**
+   * Reverse proxies in front of the server that append to `X-Forwarded-For`. The client address
+   * is the entry this many hops from the right; 0 means the socket address.
+   */
+  trustProxy: number;
   powDifficultyBits: number;
   powTtlMs: number;
   pendingTtlMs: number;
@@ -28,16 +32,41 @@ export interface Config {
 
 type Env = Record<string, string | undefined>;
 
-/** Parses an optional non-negative integer variable; unset or empty yields the default. */
+/**
+ * Parses an optional non-negative integer variable; unset or empty yields the default. The
+ * default goes through the same range check, so a computed default cannot slip outside it.
+ */
 function intVar(env: Env, name: string, def: number, min: number, max: number): number {
   const raw = env[name];
-  if (raw === undefined || raw === '') return def;
-  if (!/^\d+$/.test(raw)) throw new ConfigError(`${name} must be an integer`);
-  const n = Number(raw);
+  let n: number;
+  if (raw === undefined || raw === '') {
+    n = def;
+  } else {
+    if (!/^\d+$/.test(raw)) throw new ConfigError(`${name} must be an integer`);
+    n = Number(raw);
+  }
   if (!Number.isSafeInteger(n) || n < min || n > max) {
     throw new ConfigError(`${name} must be between ${min} and ${max}`);
   }
   return n;
+}
+
+const MAX_PROXY_HOPS = 8;
+
+/**
+ * `ORBIT_TRUST_PROXY`: unset, empty, `0` or `false` is off; `1` … `8` is the number of trusted
+ * proxy hops. Anything else (including `true`, which would trust every hop and so let a client
+ * pick its own address) is a ConfigError.
+ */
+function parseTrustProxy(raw: string | undefined): number {
+  if (raw === undefined || raw === '' || raw === '0' || raw === 'false') return 0;
+  if (/^[1-9]$/.test(raw) && Number(raw) <= MAX_PROXY_HOPS) return Number(raw);
+  throw new ConfigError(`ORBIT_TRUST_PROXY must be 0, false or a proxy hop count from 1 to ${MAX_PROXY_HOPS}`);
+}
+
+/** Default hashing pool size: the available parallelism, capped at 4, and never below 1. */
+export function defaultHashWorkers(parallelism: number): number {
+  return Math.max(1, Math.min(4, parallelism));
 }
 
 function parseMasterKey(raw: string | undefined): Uint8Array {
@@ -71,7 +100,6 @@ function parseDatabaseUrl(raw: string | undefined): string {
 
 /** Loads and validates configuration. Requires libsodium to be initialised (initCrypto). */
 export function loadConfig(env: Env): Config {
-  const trust = env['ORBIT_TRUST_PROXY'];
   const origins = (env['ORBIT_CORS_ORIGINS'] ?? '')
     .split(',')
     .map((o) => o.trim())
@@ -82,7 +110,7 @@ export function loadConfig(env: Env): Config {
     masterKey: parseMasterKey(env['ORBIT_MASTER_KEY']),
     port: intVar(env, 'PORT', 8080, 1, 65535),
     corsOrigins: origins,
-    trustProxy: trust === '1' || trust === 'true',
+    trustProxy: parseTrustProxy(env['ORBIT_TRUST_PROXY']),
     powDifficultyBits: intVar(env, 'ORBIT_POW_DIFFICULTY_BITS', 20, 0, 256),
     powTtlMs: intVar(env, 'ORBIT_POW_TTL_MS', 300000, 1, INT_MAX),
     pendingTtlMs: intVar(env, 'ORBIT_PENDING_TTL_MS', 3600000, 1, INT_MAX),
@@ -95,7 +123,7 @@ export function loadConfig(env: Env): Config {
     hash: {
       opsLimit: intVar(env, 'ORBIT_HASH_OPS', 2, 1, 1000),
       memLimitBytes: intVar(env, 'ORBIT_HASH_MEM_BYTES', 19922944, 8192, INT_MAX),
-      workers: intVar(env, 'ORBIT_HASH_WORKERS', Math.min(4, cpus().length), 1, 256),
+      workers: intVar(env, 'ORBIT_HASH_WORKERS', defaultHashWorkers(availableParallelism()), 1, 256),
       queueMax: intVar(env, 'ORBIT_HASH_QUEUE_MAX', 64, 1, INT_MAX),
     },
   };

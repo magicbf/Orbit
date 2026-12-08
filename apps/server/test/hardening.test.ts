@@ -673,7 +673,7 @@ describe('hardening', () => {
 
     it('keeps the forwarded address out of the log when the proxy header is trusted', async () => {
       const log = logSink();
-      const { app } = await make({ ...generous(), trustProxy: true }, log.stream);
+      const { app } = await make({ ...generous(), trustProxy: 1 }, log.stream);
       const f = fx('proxied_user');
       const headers = { 'x-forwarded-for': IP, authorization: 'Bearer nope' };
       const got = await app.inject({ method: 'GET', url: '/v1/signup/challenge', headers, remoteAddress: '10.9.8.7' });

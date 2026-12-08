@@ -89,10 +89,20 @@ export async function requireDevice(req: FastifyRequest): Promise<void> {
   req.device = { accountId: row.account_id, deviceId: row.id, username: row.username };
 }
 
+/**
+ * `trustProxy` for N trusted proxy hops: the socket address and the N-1 rightmost
+ * `X-Forwarded-For` entries are trusted, so `req.ip` is the entry N hops from the right, which a
+ * client cannot forge as long as the N proxies append to the header. 0 is off: the socket address.
+ * A function, because this Fastify version ignores a plain hop count (it fails closed).
+ */
+function trustHops(hops: number): false | ((address: string, hop: number) => boolean) {
+  return hops > 0 ? (_address, hop) => hop < hops : false;
+}
+
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const ctx = createContext(deps);
   const app = Fastify({
-    trustProxy: deps.config.trustProxy,
+    trustProxy: trustHops(deps.config.trustProxy),
     bodyLimit: BODY_LIMIT,
     // Request ids are generated here, never taken from a client header.
     requestIdHeader: false,
