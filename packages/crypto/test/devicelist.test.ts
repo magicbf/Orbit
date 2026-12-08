@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  concat,
   CryptoError,
   encodeDeviceList,
   generateIdentityKeyPair,
   signDeviceList,
-  utf8,
+  verify,
   verifyDeviceList,
   type DeviceList,
   type SignedDeviceList,
@@ -129,10 +130,20 @@ describe('device lists', () => {
     expect(code(() => verifyDeviceList(pub, { ...signed, signature: new Uint8Array(65) }, 0))).toBe('bad_signature');
   });
 
-  it('signs over the domain prefix', () => {
-    const signed = signDeviceList(id, list());
-    expect(utf8('Orbit_DeviceList_v1').length).toBe(19);
-    expect(signed.signature.length).toBe(64);
+  it('signs exactly prefix || encoding', () => {
+    const signed = signDeviceList(id, { username: 'al', version: 5, deviceIds: [2, 1] });
+    const encoding = Uint8Array.of(0x01, 2, 0x61, 0x6c, 0, 0, 0, 0, 0, 0, 0, 5, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2);
+    const prefix = Uint8Array.from('Orbit_DeviceList_v1', (c) => c.charCodeAt(0));
+    expect(verify(pub, concat(prefix, encoding), signed.signature)).toBe(true);
+    expect(verify(pub, encoding, signed.signature)).toBe(false);
+  });
+
+  it('pins the u64 version encoding across the 32-bit boundary', () => {
+    const head = Uint8Array.of(0x01, 2, 0x61, 0x6c);
+    const tail = Uint8Array.of(0, 1, 0, 0, 0, 7);
+    const enc = (version: number) => encodeDeviceList({ username: 'al', version, deviceIds: [7] });
+    expect(enc(2 ** 32 + 5)).toEqual(concat(head, Uint8Array.of(0, 0, 0, 1, 0, 0, 0, 5), tail));
+    expect(enc(2 ** 53 - 1)).toEqual(concat(head, Uint8Array.of(0, 0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff), tail));
   });
 
   it('never mutates inputs and returns fresh objects', () => {
