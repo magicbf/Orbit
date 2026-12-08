@@ -227,7 +227,8 @@ All routes need a valid token. "Own" means the account the token belongs to.
 
 - `PUT /v1/backup` with `{ backup, baseVersion }`. The blob must be a valid box shape (starts with `0x01`, at least
   41 bytes, at most 4 MiB). The server can't decrypt it. It succeeds only if `baseVersion` equals the stored version,
-  then increments it and returns `{ version }`; otherwise `409 version_conflict` with the current version.
+  then increments it and returns `{ version }`; otherwise `409 version_conflict`, which carries no version: the
+  client re-reads it with `GET /v1/backup`.
   `GET /v1/backup` returns `{ backup, version }`.
 - `PUT /v1/password` with `{ currentAuthKey, newSalt, newAuthKey }`. The current `authKey` is required, so a stolen
   token alone can't change the password. Other devices keep their tokens (their owner can remove them).

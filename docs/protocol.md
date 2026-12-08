@@ -506,7 +506,7 @@ signs and hashes. This section gives the HTTP rules around them.
 | Binary values | base64url without padding, in the canonical spelling (trailing bits zero). Padding, `+` or `/`, a wrong length and a non-canonical spelling are `400 invalid_request`. Fixed sizes: salt 16 bytes (22 characters), keys 32 (43), signatures 64 (86). |
 | Validation | Strict: no unknown fields (`additionalProperties: false`), no type coercion, no defaults. Numbers are JSON integers. |
 | Usernames | `^[A-Za-z0-9_]{3,32}$`, then ASCII-lowercased. Only the lowercase form is stored, signed in device lists and compared. Routes that must not reveal which names exist (`salt`, `login`, `accounts/confirm`, `recovery/start`, `recovery/finish`) treat any other string as an unknown account, not a `400`. `POST /v1/accounts` answers `400`. |
-| Authentication | `Authorization: Bearer <token>`: 32 random bytes, 43 base64url characters, stored only as SHA-256. No cookies. A missing, malformed or unknown token is `401 invalid_credentials`. Tokens never expire. |
+| Authentication | `Authorization: Bearer <token>`: 32 random bytes, 43 base64url characters, stored only as SHA-256. No cookies. A missing, malformed or unknown token is `401 invalid_credentials`. Tokens never expire. A token is checked before the body is read, so every write re-checks it under the account row lock (below); a token revoked in between is also `401 invalid_credentials` and changes nothing. |
 | Authenticator code | Exactly six ASCII digits as a JSON string (`"007890"`). Anything else is `400`. |
 | Errors | `{ "error": "<code>" }` with the status from §8.3. Messages never echo input. `429` carries `Retry-After` (whole seconds). |
 | Success | `204` with no body when there is no data, otherwise `200` with JSON. |
@@ -547,6 +547,14 @@ one). A route marked hashing can also answer `busy` (§8.7), and a route marked 
 
 Notes on single routes:
 
+- Every Bearer route that writes (`PUT /v1/backup`, `PUT /v1/password`, `PUT /v1/recovery`, `PUT /v1/device-list`,
+  `DELETE /v1/devices/:id`, `DELETE /v1/account`) runs in a transaction that first locks the account row and then
+  checks, in a new statement, that the caller's device still exists; `PUT /v1/keys` locks the caller's device row
+  instead. A token whose device was removed, or whose account was reset by recovery or deleted, after the token was
+  checked but before the write took the lock gets `401 invalid_credentials` and changes nothing, even when its
+  `baseVersion` or list version would now match. That `401` is not a credential failure and does not count toward
+  the limits. `DELETE /v1/devices/:id` stays `204` for a target that is already gone, as long as the caller's own
+  device exists.
 - `version_conflict` and `stale_device_list` carry no current version, only the code. The client re-reads
   `GET /v1/backup` or `GET /v1/devices`.
 - `PUT /v1/keys`: a signed prekey is `{id, publicKey, signature}` with `id` in 0 … 2^32−1, and its signature is
@@ -573,7 +581,7 @@ Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
 | Code | Status | Meaning |
 |---|---|---|
 | `invalid_request` | 400 | Body fails the schema, wrong length or encoding, malformed URL, unsupported media type. Also an unknown route, with status 404. |
-| `invalid_credentials` | 401 | Any wrong or unknown username, password, code or recovery key. Also a missing or unknown token. |
+| `invalid_credentials` | 401 | Any wrong or unknown username, password, code or recovery key. Also a missing or unknown token, or one revoked before its write took the account lock. |
 | `invalid_pow` | 400 | Bad, forged, expired or already used challenge, or a wrong nonce. |
 | `username_unavailable` | 409 | Taken, pending or retired. The three cases are indistinguishable. |
 | `version_conflict` | 409 | Backup `baseVersion` (or `backupBaseVersion`) differs from the stored version. |
@@ -610,7 +618,9 @@ not in the spent set, and the nonce solves it. A redeemed challenge stays in an 
 1. `GET /v1/signup/challenge`, solve it.
 2. `POST /v1/accounts`. Checks in order: the per-IP-prefix sign-up limit (every request that reaches the route
    counts), body shape, challenge, then one server-side password hash (so a taken name costs the same work as a free
-   one), then the insert. The account is `pending`.
+   one), then the insert. The retired-name table is checked before and again after the insert (an insert that waited
+   behind an account deletion of the same name sees the committed retirement and is rolled back as
+   `409 username_unavailable`). The account is `pending`.
 3. The user adds the authenticator secret and reads a code. `POST /v1/accounts/confirm` checks `authKey`, then the
    code (read-only), then the shapes and signatures, and only then in one transaction consumes the code's step,
    activates the account, creates device 1 with its prekeys, stores list version 1 `[1]` and backup version 1, and
@@ -623,7 +633,9 @@ not in the spent set, and the nonce solves it. A redeemed challenge stays in an 
    the same for known and unknown names); one server-side hash runs against the stored verifier, or against a
    fixed dummy for an unknown, pending, deleted or invalid name; then the code is checked read-only against the
    decrypted secret; any failure is `401 invalid_credentials`. On success one transaction locks the account row,
-   consumes the TOTP step (a code is accepted only for a step above `last_totp_step`), enforces the 64-device limit
+   re-reads the password verifier, its KDF parameters and the TOTP secret (if a recovery reset or password change
+   replaced any of them since the checks above, the login fails as a wrong password would, counted), consumes the
+   TOTP step (a code is accepted only for a step above `last_totp_step`), enforces the 64-device limit
    and creates the device and token.
 3. The new device has no prekeys and is not in the signed device list. An existing device publishes a new signed
    list that names it (`PUT /v1/device-list`).
@@ -728,17 +740,19 @@ Other stored values:
    before the failure guard runs, so this is a bandwidth-bounded resource exposure. The same limit applies to
    `PUT /v1/backup` and `PUT /v1/recovery`, which need a token.
 7. **A deleted device can stay named in the signed list** until the owner re-signs it (§8.8).
-8. **A write racing an account deletion gets `409`, not `401`.** `PUT /v1/backup` and `PUT /v1/device-list` that
-   authenticated just before the account was deleted answer `version_conflict` or `stale_device_list`, where a
-   revoked-token `401` would be tidier. Later requests with that token get `401`.
-9. **Rate limiters are in memory and per process.** A restart resets them, and several instances do not share them.
+8. **Rate limiters are in memory and per process.** A restart resets them, and several instances do not share them.
    The pending-sign-up sweeper and the spent-challenge set are per process too, so with several instances a solved
    challenge can be redeemed once on each.
-10. **A pending sign-up holds its username for an hour**, so a name can be reserved briefly without ever being
-    confirmed. The per-IP sign-up limit bounds how many.
-11. **`version_conflict` carries no current version** (design §5.9 describes one); the client re-reads.
-12. **`ORBIT_TRUST_PROXY` relies on a correct hop count and a closed network.** The address used for the IP limits is
+9. **A pending sign-up holds its username for an hour**, so a name can be reserved briefly without ever being
+   confirmed. The per-IP sign-up limit bounds how many.
+10. **`version_conflict` carries no current version** (design §5.9); the client re-reads it with a `GET`.
+11. **`ORBIT_TRUST_PROXY` relies on a correct hop count and a closed network.** The address used for the IP limits is
     the `X-Forwarded-For` entry N hops from the right. That is unforgeable only if exactly N proxies append to the
     header and the server cannot be reached around them; with N too high, or a client talking to the server
     directly, the client chooses the address and the IP limits (not the per-username ones) can be sidestepped. With
     N too low, every client behind one proxy shares a prefix.
+12. **One account holder can fill the hashing queue.** Whoever holds a token and the current password can send
+    `PUT /v1/password` or `PUT /v1/recovery` over and over: each runs a password hash, and the failure ticket is
+    released on success and on `409`, so nothing throttles them. That can keep the shared queue full and give other
+    users `503 busy`. It is limited to account holders (a token and the password are needed); a per-account cap on
+    hashing is deferred.
