@@ -176,8 +176,9 @@ const TRANSIENT_REASON: Partial<Record<SendOutcome['kind'], string>> = {
  *
  * A transient failure (network, `5xx`, `busy`, `429`, `queue_full`, three `409`s, no devices) keeps the message
  * `queued` and delays its entry (`attempts`, `nextAttemptAt`); one clock timer wakes the loop for the earliest delayed
- * entry. A plain `wake()` skips delayed entries. A `429` also pauses the whole loop for its `Retry-After`. A refusal
- * (`404`, other `4xx`) makes the message `failed` until `retryMessage`; a failed entry holds nothing back.
+ * entry. A plain `wake()` skips delayed entries; `online()` (the connection is up) ends the delays of network
+ * failures. A `429` also pauses the whole loop for its `Retry-After`. A refusal (`404`, other `4xx`) makes the message
+ * `failed` until `retryMessage`; a failed entry holds nothing back.
  */
 export class Outbox {
   private running = false;
@@ -221,6 +222,31 @@ export class Outbox {
       this.loop = null;
       if (this.rerun && this.running) this.wake();
     });
+  }
+
+  /**
+   * The connection is up: entries delayed by a network failure become due now (their `attempts` stay, so the backoff
+   * keeps growing if they fail again), then the loop runs. Other delays and a `429` pause stand. No-op while stopped;
+   * never rejects.
+   */
+  online(): void {
+    if (!this.running) return;
+    const { clock, queue, store } = this.core;
+    void queue
+      .run(async () => {
+        const now = clock.now();
+        const ops: StoreOp[] = [];
+        for (const { key, value } of await listJson<OutboxRecord>(store, keys.outboxPrefix)) {
+          if (value.reason === 'network' && value.attempts > 0 && value.nextAttemptAt > now) {
+            ops.push(put(key, { ...value, nextAttemptAt: now } satisfies OutboxRecord));
+          }
+        }
+        if (ops.length > 0) await store.batch(ops);
+      })
+      .catch(() => {
+        // A store failure: the stored delays stand and the timer still fires.
+      })
+      .finally(() => this.wake());
   }
 
   private async drain(): Promise<void> {

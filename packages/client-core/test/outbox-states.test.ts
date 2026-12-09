@@ -480,7 +480,8 @@ describe('outbox states', () => {
 
   it('stop cancels timers', async () => {
     const { a, b, ra } = await pair();
-    a.transport.onRequest(isPost(b.username), 'fail-before');
+    // A server error, not a network failure: the reconnect after `start()` would end a network delay at once.
+    a.transport.onRequest(isPost(b.username), reply(500, 'internal'));
     const { id } = await a.client.send(b.username, 'later');
     await expect.poll(() => posts(a, b.username).length, WAIT).toBe(1);
     await armed(a);
@@ -497,6 +498,64 @@ describe('outbox states', () => {
     await a.clock.advance(1);
     await expect.poll(() => statusOf(a, b.username, id), WAIT).toBe('sent');
     expect(posts(a, b.username)).toHaveLength(2);
+  });
+
+  it('reconnect resumes network-delayed entries', async () => {
+    const { a, b, ra } = await pair();
+    a.transport.onRequest(isPost(b.username), 'fail-before', 6);
+    const { id } = await a.client.send(b.username, 'after the outage');
+    await expect.poll(() => posts(a, b.username).length, WAIT).toBe(1);
+    await armed(a);
+    for (const [i, delay] of [5_000, 10_000, 20_000, 40_000, 80_000].entries()) {
+      await a.clock.advance(delay);
+      await expect.poll(() => posts(a, b.username).length, WAIT).toBe(i + 2);
+      await armed(a);
+    }
+    // Six failures: the next attempt is 160 s away.
+    const [entry] = await outbox(a);
+    expect(entry).toMatchObject({ attempts: 6, reason: 'network', nextAttemptAt: a.clock.now() + 160_000 });
+
+    a.transport.dropSocket();
+    await expect.poll(() => ra.states.at(-1), WAIT).not.toBe('online');
+    // Only the reconnect delay (at most 1.2 s) passes on the clock.
+    await a.clock.advance(1_200);
+    await expect.poll(() => ra.states.at(-1), WAIT).toBe('online');
+    await expect.poll(() => statusOf(a, b.username, id), WAIT).toBe('sent');
+    expect(posts(a, b.username)).toHaveLength(7);
+    await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['after the outage']);
+  });
+
+  it('reconnect leaves other delays alone and keeps the attempts', async () => {
+    const { a, b, ra } = await pair();
+    a.transport.onRequest(isPost(b.username), reply(429, 'queue_full'));
+    const full = await a.client.send(b.username, 'queue full');
+    await expect.poll(() => posts(a, b.username).length, WAIT).toBe(1);
+    await armed(a);
+    a.transport.dropSocket();
+    await a.clock.advance(1_200);
+    await expect.poll(() => ra.states.at(-1), WAIT).toBe('online');
+    await settle();
+    expect(posts(a, b.username)).toHaveLength(1);
+    expect((await outbox(a))[0]).toMatchObject({ attempts: 1, reason: 'queue_full' });
+    await a.clock.advance(TIMING.queueFullMinWaitMs);
+    await expect.poll(() => statusOf(a, b.username, full.id), WAIT).toBe('sent');
+
+    // A network-delayed entry made due by a reconnect that fails again grows its backoff.
+    await expect.poll(() => outbox(a), WAIT).toEqual([]);
+    a.transport.onRequest(isPost(b.username), 'fail-before', 3);
+    const net = await a.client.send(b.username, 'network');
+    await expect.poll(() => posts(a, b.username).length, WAIT).toBe(3);
+    await armed(a);
+    a.transport.dropSocket();
+    await a.clock.advance(1_200);
+    await expect.poll(() => posts(a, b.username).length, WAIT).toBe(4);
+    await armed(a);
+    expect((await outbox(a))[0]).toMatchObject({ attempts: 2, nextAttemptAt: a.clock.now() + 10_000 });
+    await a.clock.advance(10_000);
+    await expect.poll(() => posts(a, b.username).length, WAIT).toBe(5);
+    await armed(a);
+    await a.clock.advance(20_000);
+    await expect.poll(() => statusOf(a, b.username, net.id), WAIT).toBe('sent');
   });
 
   it('own-device copies go after every main delivery of a pass', async () => {

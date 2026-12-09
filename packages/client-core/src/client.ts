@@ -55,7 +55,7 @@ export interface OrbitClient {
   send(username: string, text: string): Promise<{ id: string }>;
   /**
    * Puts a `failed` outgoing message back to `queued` (a `sent` event reports it) and delivers it again at once,
-   * re-sending its stored envelopes. Rejects with `invalid_state` for a message in any other state or an unknown id.
+   * re-sending its stored envelopes (unless a `429` pause of the outbox is still running, which delays it). Rejects with `invalid_state` for a message in any other state or an unknown id.
    */
   retry(id: string): Promise<void>;
   /**
@@ -146,7 +146,8 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       void halt();
       core.events.emit('replaced', {});
     },
-    onOnline: () => {},
+    // A live socket refutes a stored network failure: those entries go now (spec §4.9).
+    onOnline: () => outbox.online(),
   };
 
   const start = (): Promise<void> => {
