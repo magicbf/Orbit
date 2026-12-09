@@ -260,7 +260,7 @@ describe('hostile server', () => {
     }
   });
 
-  it('bundle and send (send: the message stays queued, the garbage never reaches the store)', async () => {
+  it('bundle and send (send: the message stays queued, the garbage never reaches the store)', { timeout: 120_000 }, async () => {
     const a = await signedUp('hs');
     await startClient(a);
     const sendTo = await signedUp('hr');

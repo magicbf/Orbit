@@ -138,6 +138,7 @@ describe('log scan', () => {
   });
 
   it('the scanner finds what it looks for', async () => {
+    expect(result, 'run the scenario test first').toBeDefined();
     const s = await secretsOf(result);
     const token = s.binary.find((b) => b.length === 43)!;
     expect(s.usernames.length).toBe(3); // A2 shares A's account
@@ -153,6 +154,7 @@ describe('log scan', () => {
   });
 
   it('no server or console line of the run carries a secret or a message text', async () => {
+    expect(result, 'run the scenario test first').toBeDefined();
     const s = await secretsOf(result);
     expect(world.serverLog.length).toBeGreaterThan(100);
     const lines = [...world.serverLog, ...consoleLines];
@@ -161,6 +163,7 @@ describe('log scan', () => {
   });
 
   it('every OrbitError of the run has message === code', () => {
+    expect(result, 'run the scenario test first').toBeDefined();
     expect(rejections.map((e) => (e as OrbitErrorType).code)).toEqual([
       'invalid_request',
       'invalid_request',

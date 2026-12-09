@@ -248,8 +248,7 @@ describe('outbox states', () => {
       for (const t of texts) await a.client.send(b.username, t);
       await expect.poll(() => posts(a, b.username).filter((p) => p.status === 429).length, WAIT).toBe(1);
       await armed(a);
-      await settle();
-      expect(await bodies(b, a.username)).toEqual(['m1', 'm2', 'm3']);
+      await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['m1', 'm2', 'm3']);
       expect(posts(a, b.username).map((p) => p.status)).toEqual([204, 204, 204, 429]);
       expect(ra.rateLimited).toEqual([{ retryAfterSeconds: 60 }]);
       expect((await a.client.messages(b.username)).map((m) => m.status)).toEqual(['sent', 'sent', 'sent', 'queued', 'queued']);

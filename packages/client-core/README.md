@@ -3,7 +3,9 @@
 The headless client of Orbit, an end-to-end encrypted messenger. It signs a user up, logs them in, keeps their keys
 and sends and receives one-to-one text messages through an Orbit server. It has no UI and no platform code: the app
 supplies a `Store` (where state lives) and a `Transport` (how to reach the server), and everything else, including
-never losing or duplicating a message across crashes, lost connections and device-list changes, is done here.
+keeping messages from being lost or duplicated across crashes, lost connections and device-list changes, is done here.
+Those guarantees have documented limits (protocol section 10.9): envelopes held beyond the per-contact cap are dropped,
+a `seen` marker expires after 30 days, and events are not replayed after a crash.
 
 It builds on `@orbit/crypto` (the cryptography) and `@orbit/protocol` (the wire types). The rules it follows are in
 [docs/protocol.md](../../docs/protocol.md) section 10; the server API is sections 8 and 9. `src/` uses only standard
@@ -136,7 +138,7 @@ tokens, passwords, usernames or message text. `retryAfterSeconds` is set when th
 | `not_signed_in` | The call needs a signed-in account. |
 | `identity_required` | `login` on a store that does not hold this account's identity key. |
 | `unknown_recipient` | The recipient does not exist. In this plan it is a `reason` on a failed message and a failure of the bundle fetch, not something `send()` throws. |
-| `invalid_state` | The call does not fit the current state: `retry` on a message that is not `failed`, `discard` of a `sent` message, `accept` or `reject` for a contact that is not `changed`, `signUpBegin` over an existing account, or a stored record that does not parse. |
+| `invalid_state` | The call does not fit the current state: `retry` on a message that is not `failed`, `discard` of a `sent` message, `accept` for an unknown contact, a `trusted` one with nothing held (an interrupted accept is resumed instead) or an `expectedKey` that is not the key on offer, `reject` for a contact that is not `changed`, `signUpBegin` over an existing account, or a stored record that does not parse. |
 | `identity_changed`, `cancelled` | Reserved in the code list. In this plan `identity_changed` appears only as a message `reason`, and `cancelled` is not raised. |
 
 Outgoing message `reason` values: `network`, `server`, `busy`, `rate_limited`, `queue_full`, `stale_device_list`,
