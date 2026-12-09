@@ -183,8 +183,8 @@ describe('send', () => {
     expect(types).toEqual([MessageType.PreKey, MessageType.Normal]);
     const replyPosts = posts(b, a.username);
     expect((await open(a, replyPosts[0]!.body.messages[0]!.envelope)).type).toBe(MessageType.Normal);
-    expect(await outbox(a)).toEqual([]);
-    expect(await outbox(b)).toEqual([]);
+    await expect.poll(() => outbox(a), WAIT).toEqual([]);
+    await expect.poll(() => outbox(b), WAIT).toEqual([]);
   });
 
   it('send returns before delivery', async () => {
@@ -277,7 +277,8 @@ describe('send', () => {
     expect((await a.client.messages(b.username))[0]!.status).toBe('queued');
     expect(await world.queued(b)).toHaveLength(1);
 
-    a.outbox.wake();
+    // The retry timer (5 s after the network failure) sends it again.
+    await a.clock.advance(5_000);
     await expect.poll(async () => (await a.client.messages(b.username))[0]!.status, WAIT).toBe('sent');
     const [p1, p2] = posts(a, b.username);
     expect(JSON.stringify(p2!.body)).toBe(JSON.stringify(p1!.body));
@@ -299,6 +300,9 @@ describe('send', () => {
     await expect.poll(() => posts(a, b.username).length, WAIT).toBe(1);
     await settle();
     await a.client.send(b.username, 'second');
+    await settle();
+    expect(await bodies(b, a.username)).toEqual([]);
+    await a.clock.advance(5_000);
     await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['first', 'second']);
     expect(rb.message.map((e) => e.message.body)).toEqual(['first', 'second']);
     // The first entry blocks the second while it waits, and the second is encrypted after it.
@@ -306,7 +310,8 @@ describe('send', () => {
     expect(ok).toHaveLength(2);
     const failed = posts(a, b.username)[0]!;
     expect(JSON.stringify(ok[0]!.body)).toBe(JSON.stringify(failed.body));
-    expect(await outbox(a)).toEqual([]);
+    // The own-device copies go after both main deliveries of the pass.
+    await expect.poll(() => outbox(a), WAIT).toEqual([]);
   });
 
   it('crash between encrypt and POST', async () => {
@@ -321,6 +326,8 @@ describe('send', () => {
 
     const again = world.reopen(a);
     await start(again, listen(again));
+    // The stored delay of the failed attempt still holds after the restart.
+    await again.clock.advance(5_000);
     await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['survives']);
     const [post] = posts(again, b.username);
     expect(post!.body.messages).toEqual(storedEnvelopes);
@@ -460,8 +467,11 @@ describe('send', () => {
     await a.client.send(b.username, 'once only');
     await expect.poll(() => posts(a, b.username).length, WAIT).toBe(before + 1);
     await settle();
+    // The retry timer fires and two more wakes join it.
+    const advanced = a.clock.advance(5_000);
     a.outbox.wake();
     a.outbox.wake();
+    await advanced;
     await expect.poll(async () => (await a.client.messages(b.username)).at(-1)?.status, WAIT).toBe('sent');
     await settle();
     expect(posts(a, b.username)).toHaveLength(before + 2);
@@ -526,6 +536,7 @@ describe('send', () => {
     const newDevice = await deviceId(a);
     expect(newDevice).not.toBe(oldDevice);
     await start(a, listen(a));
+    await a.clock.advance(5_000);
     await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['from the new device']);
     const ok = posts(a, b.username).filter((p) => p.status === 204);
     expect(ok).toHaveLength(1);

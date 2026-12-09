@@ -8,7 +8,7 @@ import type { Core } from './core';
 import { Emitter } from './emitter';
 import { OrbitError } from './errors';
 import { conversationsOf, messagesOf, type Conversation } from './history';
-import { enqueueMessage, Outbox, validateSend } from './outbox';
+import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
 import type { ClientEvents, Clock, Message, Store, Transport } from './types';
@@ -53,6 +53,16 @@ export interface OrbitClient {
    * `invalid_request` (before any request) or `not_signed_in`.
    */
   send(username: string, text: string): Promise<{ id: string }>;
+  /**
+   * Puts a `failed` outgoing message back to `queued` (a `sent` event reports it) and delivers it again at once,
+   * re-sending its stored envelopes. Rejects with `invalid_state` for a message in any other state or an unknown id.
+   */
+  retry(id: string): Promise<void>;
+  /**
+   * Deletes a `queued` or `failed` outgoing message, its outbox entry and its stored envelopes; emits nothing. A
+   * request already in flight may still deliver it. Rejects with `invalid_state` for a `sent` message or an unknown id.
+   */
+  discard(id: string): Promise<void>;
   /** Local history: conversations with at least one message, newest first. */
   conversations(): Promise<Conversation[]>;
   /** Local history of one conversation, ascending; `before` is a `Message.cursor`, `limit` 1 to 500 (default 50). */
@@ -217,6 +227,11 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       outbox.wake();
       return sent;
     },
+    retry: async (id) => {
+      await serial(() => retryMessage(core, id));
+      outbox.wake();
+    },
+    discard: (id) => serial(() => discardMessage(core, id)),
     conversations: () => conversationsOf(store),
     messages: async (username, o) => messagesOf(store, conversationName(username), o),
     on: (name, fn) => core.events.on(name, fn),
