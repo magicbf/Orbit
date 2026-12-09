@@ -9,3 +9,4 @@ export * from './fetch-transport';
 export * from './state';
 export * from './api';
 export * from './core';
+export * from './client';
