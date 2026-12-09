@@ -1277,7 +1277,9 @@ The client opens `GET /v1/messages/ws`, sends `{"type":"auth","token"}` when the
 `connect` takes no token), and expects `ready` within 10 s of the attempt (`readyTimeoutMs`), else it closes and
 reconnects. It accepts only the three server frames of §9.5 in exactly their shape; any other frame, a frame over
 1 048 576 characters, or an envelope before `ready` is ignored. A repeated envelope id on one socket is ignored.
-`queue_empty` flushes the acknowledgements and schedules the upkeep once for that connection.
+`queue_empty` flushes the acknowledgements and schedules the upkeep once for that connection. From `ready` on, the
+upkeep also runs every 6 hours (`upkeepIntervalMs`) while that socket stays up; the timer goes with the socket and is
+cancelled by `stop()`.
 
 | Close | Handling |
 |---|---|
@@ -1342,15 +1344,17 @@ key (`bad_response` otherwise).
   server signs it out), then forgets the local sessions with it and the cached own device set. It is idempotent: an id
   that is neither listed nor a device resolves silently, so a mistyped id looks like success.
 
-**Prekey upkeep** runs at `start()` and once per connection after `queue_empty`; a transient failure is retried at the
-next connection.
+**Prekey upkeep** runs at `start()`, once per connection after `queue_empty`, and every 6 hours (`upkeepIntervalMs`)
+while a connection stays up, so a client that stays connected for days still rotates and tops up. A failure is retried
+at the next run (the next connection or the next 6-hour tick). A failed signed-prekey upload does not hold back the
+one-time prekey top-up of the same run.
 
 | Item | Rule |
 |---|---|
 | Initial one-time prekeys | 100 at sign-up and at each login (`initialOneTimePreKeys`). |
 | Top-up | If `GET /v1/keys/count` reports fewer than 20 (`preKeyLowWater`), upload 80 more (`preKeyTopUp`); ids continue from the stored counter. |
 | Signed prekey rotation | When the current one is more than 7 days old (`signedPreKeyRotateMs`): the new key, the retirement of the old (`retiredAt`) and the counters are stored in one batch before the upload. A failed upload is retried first at the next run. |
-| Retired signed prekey | The private key is kept until 31 days after `retiredAt` (`retiredSignedPreKeyKeepMs`), because envelopes wait up to 30 days (§9.4); a key is therefore usable for decryption for at least about 38 days after its creation (it is retired when the upkeep next runs after it passes 7 days, so possibly later). |
+| Retired signed prekey | The private key is kept until 31 days after `retiredAt` (`retiredSignedPreKeyKeepMs`), because envelopes wait up to 30 days (§9.4); a key is therefore usable for decryption for at least about 38 days after its creation (it is retired when the upkeep next runs after it passes 7 days: within 6 hours while connected, otherwise at the next `start()` or connection). |
 | `seen` markers | Pruned after 30 days (`seenTtlMs`), by a scan at most once an hour of clock time during a receive. |
 
 New private keys and counters are always stored before they are uploaded, so a failed upload loses no key.

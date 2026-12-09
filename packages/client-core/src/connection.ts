@@ -58,7 +58,8 @@ function transient(e: unknown): boolean {
 /**
  * The open login steps (`completeSetup`), then the prekey upkeep (`ensurePreKeys`). Runs inside `core.queue` (the
  * caller holds it). A transient failure is swallowed (a `rate_limited` one is reported through `rateLimited`) and
- * retried at the next connection; any other failure is rethrown when `strict`, swallowed otherwise.
+ * retried at the next run (the next connection, or `upkeepIntervalMs` later on a live one); any other failure is
+ * rethrown when `strict`, swallowed otherwise.
  */
 export async function upkeep(core: Core, strict: boolean): Promise<void> {
   try {
@@ -93,6 +94,8 @@ interface Socket {
   acks: number[];
   upkeepScheduled: boolean;
   cancelReady: (() => void) | null;
+  /** The periodic upkeep timer, armed while the socket is ready. */
+  cancelUpkeep: (() => void) | null;
 }
 
 export interface ConnectionHooks {
@@ -213,6 +216,7 @@ export class Connection {
       acks: [],
       upkeepScheduled: false,
       cancelReady: null,
+      cancelUpkeep: null,
     };
     this.current = s;
     // `ready` must arrive within this window of the attempt (which includes the auth frame).
@@ -268,6 +272,8 @@ export class Connection {
     if (this.current === s) this.current = null;
     s.cancelReady?.();
     s.cancelReady = null;
+    s.cancelUpkeep?.();
+    s.cancelUpkeep = null;
   }
 
   private closeHandle(s: Socket): void {
@@ -305,6 +311,7 @@ export class Connection {
       s.readyAt = this.core.clock.now();
       s.cancelReady?.();
       s.cancelReady = null;
+      this.armUpkeep(s);
       this.setState('online');
       this.hooks.onOnline();
       return;
@@ -365,6 +372,23 @@ export class Connection {
   private scheduleUpkeep(s: Socket): void {
     if (s.upkeepScheduled) return;
     s.upkeepScheduled = true;
+    this.runUpkeep(s);
+  }
+
+  /**
+   * While `s` is ready, the upkeep runs again every `upkeepIntervalMs`, so a connection that stays up for days still
+   * rotates its signed prekey and tops up its one-time prekeys. The timer goes with the socket (`release`).
+   */
+  private armUpkeep(s: Socket): void {
+    s.cancelUpkeep = this.timer(() => {
+      s.cancelUpkeep = null;
+      if (!this.live(s) || !s.ready) return;
+      this.armUpkeep(s);
+      this.runUpkeep(s);
+    }, TIMING.upkeepIntervalMs);
+  }
+
+  private runUpkeep(s: Socket): void {
     this.core.queue
       .run(async () => {
         if (this.live(s)) await upkeep(this.core, false);

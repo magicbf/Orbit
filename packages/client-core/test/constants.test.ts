@@ -7,6 +7,7 @@ describe('TIMING', () => {
     expect(TIMING.preKeyLowWater).toBe(20);
     expect(TIMING.preKeyTopUp).toBe(80);
     expect(TIMING.signedPreKeyRotateMs).toBe(604_800_000);
+    expect(TIMING.upkeepIntervalMs).toBe(21_600_000);
     expect(TIMING.retiredSignedPreKeyKeepMs).toBe(2_678_400_000);
     expect(TIMING.ackBatch).toBe(100);
     expect(TIMING.outboxRetryBaseMs).toBe(5000);

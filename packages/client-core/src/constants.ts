@@ -3,6 +3,7 @@ export const TIMING = {
   preKeyLowWater: 20,
   preKeyTopUp: 80,
   signedPreKeyRotateMs: 604_800_000,
+  upkeepIntervalMs: 21_600_000,
   retiredSignedPreKeyKeepMs: 2_678_400_000,
   maxTextUnits: 8000,
   paddingBlock: 256,

@@ -226,6 +226,22 @@ describe('signed prekey', () => {
     expect(c.transport.log.slice(n).filter(isPutKeys)).toHaveLength(0);
   });
 
+  it('a failed signed prekey upload does not hold back the one-time prekey top-up', async () => {
+    const c = await signedUp();
+    await c.clock.advance(ROTATE + 1);
+    await leaveOnServer(c, 5);
+    c.transport.onRequest((q) => isPutKeys(q) && (q.body as { signedPreKey?: unknown }).signedPreKey !== undefined, 'fail-before');
+    await rejectsWith(run(c), 'network');
+    expect(await c.core.api.keyCount()).toBe(85);
+    expect(await servedSignedId(c)).toBe(1);
+
+    // The next run uploads the stored signed prekey only.
+    const n = c.transport.log.length;
+    await run(c);
+    expect(await servedSignedId(c)).toBe(2);
+    expect(c.transport.log.slice(n).filter(isPutKeys)).toHaveLength(1);
+  });
+
   it('a retry after a lost reply is harmless', async () => {
     const c = await signedUp();
     await c.clock.advance(ROTATE + 1);

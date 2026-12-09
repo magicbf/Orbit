@@ -3,7 +3,8 @@ import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
 import { ensurePreKeys } from '../src/prekeys';
-import { keys, loadAccount, put, type AccountRecord } from '../src/state';
+import { TIMING } from '../src/constants';
+import { keys, listJson, loadAccount, put, type AccountRecord, type SignedPreKeyRecord } from '../src/state';
 import type { ClientEvents, StoreOp } from '../src/types';
 import { CrashStore } from './helpers/crash-store';
 import { RawPeer } from './helpers/raw-peer';
@@ -480,6 +481,57 @@ describe('connection', () => {
     expect(c.clock.pendingTimers()).toBe(1);
     await c.client.stop();
     expect(c.clock.pendingTimers()).toBe(0);
+  });
+
+  it('prekey upkeep runs again every 6 hours while online; the timer goes with the socket and with stop()', async () => {
+    const c = await signedUp();
+    const r = listen(c);
+    const counts = (): number => c.transport.log.filter((e) => e.path === '/v1/keys/count' && e.status === 200).length;
+    await start(c, r);
+    // At start() and once after the backlog.
+    await expect.poll(counts, WAIT).toBe(2);
+    await c.core.queue.idle();
+    // Online: the upkeep timer is the only timer.
+    expect(c.clock.pendingTimers()).toBe(1);
+
+    // The one-time prekeys run low while the connection stays up.
+    await world.db.pool.query(
+      `DELETE FROM one_time_prekeys WHERE account_id = (SELECT id FROM accounts WHERE username = $1) AND id > 5`,
+      [c.username],
+    );
+    await c.clock.advance(TIMING.upkeepIntervalMs - 1);
+    await settle();
+    expect(counts()).toBe(2);
+    await c.clock.advance(1);
+    await expect.poll(counts, WAIT).toBe(3);
+    await expect.poll(() => c.core.api.keyCount(), WAIT).toBe(85);
+    expect(c.clock.pendingTimers()).toBe(1);
+
+    // Past 7 days on the same connection the signed prekey is rotated.
+    const sockets = c.transport.sockets();
+    await c.clock.advance(TIMING.signedPreKeyRotateMs);
+    await expect.poll(async () => (await listJson<SignedPreKeyRecord>(c.store, keys.signedPreKeyPrefix)).length, WAIT).toBe(2);
+    await expect.poll(async () => (await account(c)).signedPreKeyUploaded, WAIT).toBe(2);
+    expect(c.transport.sockets()).toBe(sockets);
+
+    // A dropped socket takes its upkeep timer along: only the reconnect timer is left.
+    await c.core.queue.idle();
+    c.transport.dropSocket();
+    expect(c.clock.pendingTimers()).toBe(1);
+    const before = counts();
+    // The connection was stable, so the first reconnect comes after 1 s plus at most 20 % jitter.
+    await c.clock.advance(1200);
+    await expect.poll(() => r.state(), WAIT).toBe('online');
+    await expect.poll(counts, WAIT).toBe(before + 1);
+    await c.core.queue.idle();
+    expect(c.clock.pendingTimers()).toBe(1);
+
+    await c.client.stop();
+    expect(c.clock.pendingTimers()).toBe(0);
+    const after = counts();
+    await c.clock.advance(TIMING.upkeepIntervalMs * 2);
+    await settle();
+    expect(counts()).toBe(after);
   });
 
   it('a rate-limited prekey check is reported and does not stop start()', async () => {

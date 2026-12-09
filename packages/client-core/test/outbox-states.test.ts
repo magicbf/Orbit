@@ -35,6 +35,7 @@ beforeAll(async () => {
 afterEach(async () => {
   for (const c of started.splice(0)) await c.client.stop();
   for (const r of recorders.splice(0)) expect(r.undecryptable).toEqual([]);
+  recorderOf.clear();
 });
 
 afterAll(async () => {
@@ -59,6 +60,7 @@ function listen(c: TestClient): Recorded {
   c.client.on('rateLimited', (e) => r.rateLimited.push(e));
   c.client.on('signedOut', () => (r.signedOut += 1));
   recorders.push(r);
+  recorderOf.set(c, r);
   return r;
 }
 
@@ -123,9 +125,17 @@ async function statusOf(c: TestClient, conversation: string, id: string): Promis
   return (await c.client.messages(conversation, { limit: 500 })).find((m) => m.id === id)?.status;
 }
 
+/** The recorder of each client, so a timer count can allow for the connection's own timer. */
+const recorderOf = new Map<TestClient, Recorded>();
+
+/** Timers that are not the outbox's: while online, the connection keeps its prekey upkeep timer. */
+function connectionTimers(c: TestClient): number {
+  return recorderOf.get(c)?.states.at(-1) === 'online' ? 1 : 0;
+}
+
 /** The loop has finished its pass and armed its retry timer. */
 async function armed(c: TestClient): Promise<void> {
-  await expect.poll(() => c.clock.pendingTimers(), WAIT).toBe(1);
+  await expect.poll(() => c.clock.pendingTimers() - connectionTimers(c), WAIT).toBe(1);
 }
 
 /** A message to `to` that has been delivered (so the contact's devices and sessions are cached). */
@@ -291,7 +301,9 @@ describe('outbox states', () => {
     a.outbox.wake();
     await settle();
     expect(a.transport.log.length).toBe(requests);
-    expect(a.clock.pendingTimers()).toBe(0);
+    // No outbox timer; the connection's upkeep timer only.
+    expect(ra.states.at(-1)).toBe('online');
+    expect(a.clock.pendingTimers()).toBe(1);
 
     // Once the user exists, a retry delivers it.
     await world.signUp(ghost);

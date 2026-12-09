@@ -74,7 +74,9 @@ export function generateDeviceKeys(
  * below `preKeyLowWater`, and forgets retired signed prekeys after `retiredSignedPreKeyKeepMs`.
  *
  * New private keys and the advanced counters are stored in one batch before they are uploaded, so a failed or
- * half-acknowledged upload never loses a key; the error is rethrown and the next call carries on. Does nothing while
+ * half-acknowledged upload never loses a key; the error is rethrown and the next call carries on. A failed
+ * signed-prekey upload (or the write that records it) still lets the one-time prekey step run; its error is rethrown
+ * at the end (a failure of the one-time step itself wins). Does nothing while
  * the login steps are open (`completeSetup` uploads the first keys). Never calls `core.queue.run`: the caller holds it.
  */
 export async function ensurePreKeys(core: Core): Promise<void> {
@@ -113,10 +115,16 @@ export async function ensurePreKeys(core: Core): Promise<void> {
     ]);
     toUpload = next;
   }
+  // A failed signed-prekey upload does not hold back the one-time prekeys: it is rethrown after them.
+  let signedFailure: { error: unknown } | undefined;
   if (toUpload !== undefined) {
-    await core.api.putKeys({ signedPreKey: { id: toUpload.id, publicKey: toUpload.publicKey, signature: toUpload.signature } });
-    account = { ...account, signedPreKeyUploaded: toUpload.id };
-    await core.store.batch([put(keys.account, account)]);
+    try {
+      await core.api.putKeys({ signedPreKey: { id: toUpload.id, publicKey: toUpload.publicKey, signature: toUpload.signature } });
+      account = { ...account, signedPreKeyUploaded: toUpload.id };
+      await core.store.batch([put(keys.account, account)]);
+    } catch (e) {
+      signedFailure = { error: e };
+    }
   }
 
   // 3. One-time prekeys.
@@ -127,6 +135,7 @@ export async function ensurePreKeys(core: Core): Promise<void> {
     await core.api.putKeys({ oneTimePreKeys: otps.map((k) => ({ id: k.id, publicKey: k.publicKey })) });
   }
   await write([]);
+  if (signedFailure !== undefined) throw signedFailure.error;
 }
 
 /** The account's identity key pair; a damaged stored key is `invalid_state`. */
