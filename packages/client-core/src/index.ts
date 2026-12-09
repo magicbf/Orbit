@@ -6,3 +6,6 @@ export * from './emitter';
 export * from './serial-queue';
 export * from './constants';
 export * from './fetch-transport';
+export * from './state';
+export * from './api';
+export * from './core';

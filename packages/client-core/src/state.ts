@@ -1,0 +1,181 @@
+import { OrbitError } from './errors';
+import type { Message, Store, StoreOp } from './types';
+
+// Every binary value in these records is an unpadded base64url string.
+
+function pad(n: number, width: number): string {
+  // Fixed-width decimal so that lexicographic key order equals numeric order.
+  if (!Number.isSafeInteger(n) || n < 0) throw new OrbitError('invalid_state');
+  const s = String(n);
+  if (s.length > width) throw new OrbitError('invalid_state');
+  return s.padStart(width, '0');
+}
+
+export const keys = {
+  account: 'account',
+  pendingSignup: 'pending-signup',
+  signedPreKey: (id: number): string => `prekey/signed/${pad(id, 10)}`,
+  oneTimePreKey: (id: number): string => `prekey/otp/${pad(id, 10)}`,
+  signedPreKeyPrefix: 'prekey/signed/',
+  oneTimePreKeyPrefix: 'prekey/otp/',
+  contact: (u: string): string => `contact/${u}`,
+  contactPrefix: 'contact/',
+  session: (u: string, deviceId: number): string => `session/${u}/${pad(deviceId, 10)}`,
+  sessionPrefix: (u: string): string => `session/${u}/`,
+  message: (conv: string, at: number, id: string): string => `message/${conv}/${pad(at, 15)}-${id}`,
+  messagePrefix: (conv: string): string => `message/${conv}/`,
+  seen: (sender: string, id: string): string => `seen/${sender}/${id}`,
+  seenPrefix: 'seen/',
+  outbox: (at: number, id: string): string => `outbox/${pad(at, 15)}-${id}`,
+  outboxPrefix: 'outbox/',
+  held: (u: string, n: number): string => `held/${u}/${pad(n, 6)}`,
+  heldPrefix: (u: string): string => `held/${u}/`,
+} as const;
+
+export interface AccountRecord {
+  v: 1;
+  username: string;
+  /** 64-byte Ed25519 secret. */
+  identityPrivateKey: string;
+  deviceId: number | null;
+  token: string | null;
+  /** Which login steps remain. */
+  setup: 'complete' | 'keys' | 'list';
+  nextSignedPreKeyId: number;
+  nextOneTimePreKeyId: number;
+  /** A device id a failed logout could not remove. */
+  leftoverDeviceId: number | null;
+  backupVersion: number;
+}
+
+export interface SignedPreKeyRecord {
+  id: number;
+  privateKey: string;
+  publicKey: string;
+  signature: string;
+  createdAt: number;
+  retiredAt: number | null;
+}
+
+export interface OneTimePreKeyRecord {
+  id: number;
+  privateKey: string;
+  publicKey: string;
+}
+
+export interface PendingSignupRecord {
+  v: 1;
+  username: string;
+  salt: string;
+  identityPrivateKey: string;
+  backup: string;
+  createdAt: number;
+}
+
+export interface ContactRecord {
+  v: 1;
+  username: string;
+  /** Pinned; null until first seen. */
+  identityKey: string | null;
+  state: 'trusted' | 'changed';
+  /** The new key while state is 'changed'. */
+  changedKey: string | null;
+  /** Cache from the last verified bundle. */
+  listVersion: number;
+  deviceIds: number[];
+  heldCount: number;
+  nextHeld: number;
+  lastMessage: { at: number; id: string } | null;
+}
+
+export interface MessageRecord {
+  v: 1;
+  id: string;
+  conversation: string;
+  direction: 'in' | 'out';
+  body: string;
+  at: number;
+  status: Message['status'];
+  reason: string | null;
+}
+
+export interface SeenRecord {
+  t: number;
+}
+
+export interface HeldRecord {
+  envelope: string;
+  at: number;
+}
+
+export interface OutboxLeg {
+  target: string;
+  syncTo?: string;
+  version: number;
+  envelopes: { deviceId: number; envelope: string }[];
+  done: boolean;
+}
+
+export interface OutboxRecord {
+  v: 1;
+  id: string;
+  at: number;
+  to: string;
+  legs: OutboxLeg[];
+  attempts: number;
+  nextAttemptAt: number;
+  reason: string | null;
+  staleStreak: number;
+}
+
+export function put(key: string, value: unknown): StoreOp {
+  return { type: 'put', key, value: JSON.stringify(value) };
+}
+
+export function del(key: string): StoreOp {
+  return { type: 'del', key };
+}
+
+function parse<T>(text: string): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    // Never echo stored content: it may hold keys or message text.
+    throw new OrbitError('invalid_state');
+  }
+}
+
+export async function readJson<T>(store: Store, key: string): Promise<T | undefined> {
+  const text = await store.get(key);
+  return text === undefined ? undefined : parse<T>(text);
+}
+
+export async function listJson<T>(store: Store, prefix: string): Promise<{ key: string; value: T }[]> {
+  const entries = await store.list(prefix);
+  return entries.map((e) => ({ key: e.key, value: parse<T>(e.value) }));
+}
+
+export function loadAccount(store: Store): Promise<AccountRecord | undefined> {
+  return readJson<AccountRecord>(store, keys.account);
+}
+
+export async function requireSignedIn(store: Store): Promise<AccountRecord & { deviceId: number; token: string }> {
+  const a = await loadAccount(store);
+  if (a === undefined || a.deviceId === null || a.token === null) throw new OrbitError('not_signed_in');
+  return a as AccountRecord & { deviceId: number; token: string };
+}
+
+export function newContact(username: string): ContactRecord {
+  return {
+    v: 1,
+    username,
+    identityKey: null,
+    state: 'trusted',
+    changedKey: null,
+    listVersion: 0,
+    deviceIds: [],
+    heldCount: 0,
+    nextHeld: 0,
+    lastMessage: null,
+  };
+}
