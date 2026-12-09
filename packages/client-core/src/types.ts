@@ -57,6 +57,14 @@ export interface Message {
   reason?: string;
 }
 
+/** `client.identity.status`: the pinned key of a username, the new key while it is `changed`, the held envelopes. */
+export interface IdentityStatus {
+  state: 'unpinned' | 'trusted' | 'changed';
+  identityKey?: string;
+  newIdentityKey?: string;
+  held: number;
+}
+
 export interface ClientEvents {
   message: { message: Message };
   sent: { id: string; conversation: string; status: 'queued' | 'sent' | 'failed'; reason?: string };

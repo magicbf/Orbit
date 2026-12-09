@@ -1,17 +1,16 @@
 import { initCrypto } from '@orbit/crypto';
-import { normalizeUsername } from '@orbit/protocol';
 import * as account from './account';
 import { Api } from './api';
 import { systemClock } from './clock';
 import { Connection, upkeep } from './connection';
 import type { Core } from './core';
 import { Emitter } from './emitter';
-import { OrbitError } from './errors';
 import { conversationsOf, messagesOf, type Conversation } from './history';
+import { acceptIdentity, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
-import type { ClientEvents, Clock, Message, Store, Transport } from './types';
+import type { ClientEvents, Clock, IdentityStatus, Message, Store, Transport } from './types';
 
 export interface ClientOptions {
   store: Store;
@@ -67,13 +66,22 @@ export interface OrbitClient {
   conversations(): Promise<Conversation[]>;
   /** Local history of one conversation, ascending; `before` is a `Message.cursor`, `limit` 1 to 500 (default 50). */
   messages(username: string, o?: { before?: string; limit?: number }): Promise<Message[]>;
+  /**
+   * Identity pinning (spec §4.8). Usernames are normalised (`invalid_request` otherwise).
+   * - `status`: `unpinned` before a key is known; `trusted` with the pinned key; `changed` with the pinned key and the
+   *   new one (`newIdentityKey`); `held` counts the envelopes kept from the new key. A local read.
+   * - `accept`: pins the new key, deletes the sessions with the old one, stores the held envelopes through the normal
+   *   receive path and lets queued messages go. Messages already `failed` stay so until `retry`.
+   * - `reject`: deletes the held envelopes and fails every queued message to that user (reason `identity_changed`);
+   *   the contact stays `changed`, so new messages wait and new envelopes from the new key are held again.
+   * `accept` and `reject` reject with `invalid_state` unless the contact is `changed`, and with `not_signed_in`.
+   */
+  identity: {
+    status(username: string): Promise<IdentityStatus>;
+    accept(username: string): Promise<void>;
+    reject(username: string): Promise<void>;
+  };
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void;
-}
-
-function conversationName(username: string): string {
-  const u = normalizeUsername(username);
-  if (u === null) throw new OrbitError('invalid_request');
-  return u;
 }
 
 export function createClientInternals(o: ClientOptions): { client: OrbitClient; core: Core; outbox: Outbox } {
@@ -160,6 +168,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       await serial(async () => {
         await requireSignedIn(store);
         await upkeep(core, true);
+        await resumeAccepted(core);
       });
       if (r.cancelled) return;
       // Entries left from before (a restart, a re-login) go out now.
@@ -234,7 +243,23 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     },
     discard: (id) => serial(() => discardMessage(core, id)),
     conversations: () => conversationsOf(store),
-    messages: async (username, o) => messagesOf(store, conversationName(username), o),
+    messages: async (username, o) => messagesOf(store, identityName(username), o),
+    identity: {
+      status: async (username) => identityStatus(store, identityName(username)),
+      accept: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => acceptIdentity(core, u));
+        } finally {
+          // Whatever part of the accept was written, the outbox looks again.
+          outbox.wake();
+        }
+      },
+      reject: async (username) => {
+        const u = identityName(username);
+        await serial(() => rejectIdentity(core, u));
+      },
+    },
     on: (name, fn) => core.events.on(name, fn),
   };
   return { client, core, outbox };

@@ -274,7 +274,17 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
   const envelopeText = toBase64Url(envelope);
   // A redelivery of an envelope that is already held does not spend another slot.
   const existing = (await listJson<HeldRecord>(core.store, keys.heldPrefix(username))).find((e) => e.value.envelope === envelopeText);
-  if (existing !== undefined) return { outcome: 'held', ops: [], contacts: [], after: nothing, keepsHeld: existing.key };
+  if (existing !== undefined) {
+    if (contact.state === 'changed') return { outcome: 'held', ops: [], contacts: [], after: nothing, keepsHeld: existing.key };
+    // Replayed after an accept of another key: this key is a change of its own, and the record stays.
+    return {
+      outcome: 'held',
+      ops: [],
+      contacts: [{ ...contact, state: 'changed', changedKey: newKey }],
+      after: (c) => c.events.emit('identityChanged', { username }),
+      keepsHeld: existing.key,
+    };
+  }
   // A forger must not grow the store: further envelopes are acknowledged and dropped.
   if (contact.heldCount >= TIMING.maxHeldPerContact) return { outcome: 'dropped', ops: [], contacts: [], after: nothing };
   const transition = contact.state !== 'changed';

@@ -353,7 +353,8 @@ describe('send', () => {
     await start(again, listen(again));
     await expect.poll(async () => (await again.client.messages(b.username))[0]!.status, WAIT).toBe('sent');
     expect(JSON.stringify(posts(again, b.username)[0]!.body)).toBe(JSON.stringify(first[0]!.body));
-    expect(await outbox(again)).toEqual([]);
+    // The own-device leg (a device-list GET) may still be running once the message shows `sent`.
+    await expect.poll(() => outbox(again), WAIT).toEqual([]);
     await expect.poll(() => world.queued(b), WAIT).toEqual([]);
     expect(await bodies(b, a.username)).toEqual(['twice posted']);
     expect(rb.message.map((e) => e.message.id)).toEqual([id]);

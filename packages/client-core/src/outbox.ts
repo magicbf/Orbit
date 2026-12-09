@@ -16,8 +16,8 @@ import { TIMING } from './constants';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
+import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
-import { verifyBundle } from './recipients';
 import {
   del,
   keys,
@@ -494,10 +494,9 @@ export class Outbox {
 
     const bundles = new Map<number, PreKeyBundle>();
     if (input.bundle !== undefined) {
-      const verdict = verifyBundle(target, pinned, contact.listVersion, input.bundle);
+      // For the own name another key is `bad_response` (the entry waits like after a server error).
+      const verdict = verifyPinnedBundle(target, pinned, contact.listVersion, input.bundle, sync);
       if (verdict.kind === 'changed') {
-        // The own identity never changes under this device; such a bundle is simply not used.
-        if (sync) return { kind: 'wait', target };
         const transition = contact.state !== 'changed';
         contact = { ...contact, state: 'changed', changedKey: toBase64Url(verdict.identityKey) };
         return this.waitWith(key, entry, message, 'identity_changed', target, [put(keys.contact(target), contact)], () => {
