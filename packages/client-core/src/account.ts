@@ -122,6 +122,7 @@ async function republish(
   identity: IdentityKeyPair,
   next: (listed: number[], rows: number[]) => number[] | null,
 ): Promise<void> {
+  // `staleRetries` is the total number of attempts, the first one included.
   for (let attempt = 0; attempt < TIMING.staleRetries; attempt++) {
     const res = await core.api.devices();
     const cur = verifiedList(username, identity, res);
@@ -234,17 +235,36 @@ export async function signUpConfirm(core: Core, a: { password: string; code: str
 // ---- login -------------------------------------------------------------------------------
 
 export async function login(core: Core, a: { username: string; password: string; code: string }): Promise<void> {
-  const account = await loadAccount(core.store);
-  if (account === undefined) throw new OrbitError('identity_required');
-  if (account.token !== null) throw new OrbitError('invalid_state');
+  const stored = await loadAccount(core.store);
+  if (stored !== undefined && stored.token !== null) throw new OrbitError('invalid_state');
   const username = normalizeUsername(a.username);
-  if (username === null || username !== account.username) throw new OrbitError('identity_required');
+  // Without an account record, a pending sign-up for this name may hold the identity: its confirm reply was lost.
+  const pending = stored === undefined ? await readJson<PendingSignupRecord>(core.store, keys.pendingSignup) : undefined;
+  const account: AccountRecord | undefined =
+    stored ??
+    (pending === undefined
+      ? undefined
+      : {
+          v: 1,
+          username: pending.username,
+          identityPrivateKey: pending.identityPrivateKey,
+          deviceId: null,
+          token: null,
+          setup: 'complete',
+          nextSignedPreKeyId: 1,
+          nextOneTimePreKeyId: 1,
+          // Device 1 exists and is listed, but its token was lost with the reply: completeSetup removes it.
+          leftoverDeviceId: 1,
+          backupVersion: 1,
+        });
+  if (account === undefined || username === null || username !== account.username) throw new OrbitError('identity_required');
   checkPassword(a.password);
   checkCode(a.code);
   const identity = storedIdentity(account.identityPrivateKey);
 
   const salt = await core.api.salt(username);
   const session = await core.api.login({ username, authKey: authKeyFor(a.password, salt), code: a.code });
+  if (pending !== undefined) await provePendingIdentity(core, username, identity, session);
 
   const gen = generateDeviceKeys(identity, account.nextSignedPreKeyId, account.nextOneTimePreKeyId, core.clock.now());
   const next: AccountRecord = {
@@ -259,8 +279,30 @@ export async function login(core: Core, a: { username: string; password: string;
     put(keys.account, next),
     put(keys.signedPreKey(gen.signed.id), gen.signed),
     ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
+    ...(pending !== undefined ? [del(keys.pendingSignup)] : []),
   ]);
   await completeSetup(core);
+}
+
+/**
+ * A pending identity becomes the account's only once the server's list verifies under it. On any failure the new
+ * device is removed again (best effort, which also revokes its token) and nothing is stored.
+ */
+async function provePendingIdentity(
+  core: Core,
+  username: string,
+  identity: IdentityKeyPair,
+  session: { token: string; deviceId: number },
+): Promise<void> {
+  const api = core.api.forToken(session.token);
+  try {
+    const res = await api.devices();
+    if (res.deviceList === null) throw new OrbitError('bad_response');
+    verifiedList(username, identity, res);
+  } catch (e) {
+    await api.deleteDevice(session.deviceId).catch(() => {});
+    throw e;
+  }
 }
 
 /**
@@ -283,17 +325,17 @@ export async function completeSetup(core: Core): Promise<void> {
       publicKey: e.value.publicKey,
     }));
     const chunk = LIMITS.maxOneTimePreKeysPerRequest;
-    try {
-      for (let i = 0; i === 0 || i < otps.length; i += chunk) {
-        const part = otps.slice(i, i + chunk);
+    for (let i = 0; i === 0 || i < otps.length; i += chunk) {
+      const part = otps.slice(i, i + chunk);
+      try {
         await core.api.putKeys({
           ...(i === 0 ? { signedPreKey: { id: signed.id, publicKey: signed.publicKey, signature: signed.signature } } : {}),
           ...(part.length > 0 ? { oneTimePreKeys: part } : {}),
         });
+      } catch (e) {
+        // The device id is new, so a duplicate can only be our own earlier upload of this chunk whose reply was lost.
+        if (code(e) !== 'duplicate_prekey') throw e;
       }
-    } catch (e) {
-      // The device id is new, so a duplicate can only be our own earlier upload whose reply was lost.
-      if (code(e) !== 'duplicate_prekey') throw e;
     }
     account = { ...account, setup: 'list' };
     await core.store.batch([put(keys.account, account)]);

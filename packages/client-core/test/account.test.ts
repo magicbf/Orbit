@@ -1,9 +1,20 @@
-import { fromBase64Url, identityFromPrivateKey, normalizeRecoveryCode, verifyDeviceList } from '@orbit/crypto';
+import {
+  derivePasswordAuthKey,
+  deriveRecoveryKeys,
+  fromBase64Url,
+  generateOneTimePreKeys,
+  identityFromPrivateKey,
+  normalizeRecoveryCode,
+  toBase64Url,
+  utf8,
+  verifyDeviceList,
+} from '@orbit/crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { completeSetup } from '../src/account';
 import { createClientInternals } from '../src/client';
 import { OrbitError } from '../src/errors';
 import { keys, loadAccount, newContact, put, type AccountRecord } from '../src/state';
+import { totpCode } from './helpers/totp';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
 let world: World;
@@ -51,6 +62,16 @@ async function serverDevices(c: TestClient): Promise<{ rows: number[]; version: 
   return { rows: res.devices.map((d) => d.id), version: res.deviceListVersion, ids };
 }
 
+/** A six-digit code the server rejects now: none of the steps it accepts (t-1, t, t+1) produces it. */
+function wrongCode(secret: string): string {
+  const now = world.serverClock.now();
+  const valid = new Set([-30_000, 0, 30_000].map((d) => totpCode(secret, now + d)));
+  for (let n = 0; ; n++) {
+    const c = String(n).padStart(6, '0');
+    if (!valid.has(c)) return c;
+  }
+}
+
 function snapshotContains(snapshot: Record<string, string>, needle: string): boolean {
   return Object.entries(snapshot).some(([k, v]) => k.includes(needle) || v.includes(needle));
 }
@@ -75,8 +96,20 @@ describe('sign-up', () => {
   it('password and recovery code are never stored', async () => {
     const c = world.newClient();
     const { recoveryCode, totp } = await c.client.account.signUpBegin({ username: c.username, password: c.password });
-    const secrets = [c.password, recoveryCode, normalizeRecoveryCode(recoveryCode), totp.secret];
     let snap = await c.store.snapshot();
+    const pending = JSON.parse(snap[keys.pendingSignup]!) as { salt: string };
+    const { recoveryAuthKey, backupKey } = deriveRecoveryKeys(recoveryCode);
+    const authKey = derivePasswordAuthKey(c.password, fromBase64Url(pending.salt));
+    const secrets = [
+      c.password,
+      toBase64Url(utf8(c.password)),
+      recoveryCode,
+      normalizeRecoveryCode(recoveryCode),
+      totp.secret,
+      toBase64Url(authKey),
+      toBase64Url(recoveryAuthKey),
+      toBase64Url(backupKey),
+    ];
     expect(Object.keys(snap)).toEqual([keys.pendingSignup]);
     for (const s of secrets) expect(snapshotContains(snap, s)).toBe(false);
     await c.client.account.signUpConfirm({ password: c.password, code: world.nextTotp(totp.secret) });
@@ -100,7 +133,7 @@ describe('sign-up', () => {
     const c = world.newClient();
     const { totp } = await c.client.account.signUpBegin({ username: c.username, password: c.password });
     const pending = await c.store.get(keys.pendingSignup);
-    await rejectsWith(c.client.account.signUpConfirm({ password: c.password, code: '000000' }), 'invalid_credentials');
+    await rejectsWith(c.client.account.signUpConfirm({ password: c.password, code: wrongCode(totp.secret) }), 'invalid_credentials');
     expect(await c.store.get(keys.pendingSignup)).toBe(pending);
     expect(await c.store.get(keys.account)).toBeUndefined();
     await c.client.account.signUpConfirm({ password: c.password, code: world.nextTotp(totp.secret) });
@@ -121,6 +154,53 @@ describe('sign-up', () => {
     await rejectsWith(c.client.account.signUpBegin({ username: c.username, password: '' }), 'invalid_request');
     expect(c.transport.log).toHaveLength(0);
     expect(await c.store.snapshot()).toEqual({});
+  });
+
+  it('a lost confirm reply is recovered by login', async () => {
+    const c = world.newClient();
+    const { totp } = await c.client.account.signUpBegin({ username: c.username, password: c.password });
+    c.transport.onRequest((r) => r.path === '/v1/accounts/confirm', 'fail-after');
+    await rejectsWith(c.client.account.signUpConfirm({ password: c.password, code: world.nextTotp(totp.secret) }), 'network');
+    const lost = c.transport.log.find((e) => e.path === '/v1/accounts/confirm')!.response as { token: string; deviceId: number };
+    expect(lost.deviceId).toBe(1);
+    expect((await c.client.account.status()).state).toBe('pending_signup');
+    // The retry cannot work: the account is already active.
+    await rejectsWith(c.client.account.signUpConfirm({ password: c.password, code: world.nextTotp(totp.secret) }), 'invalid_credentials');
+
+    await c.client.account.login({ username: c.username.toUpperCase(), password: c.password, code: world.nextTotp(totp.secret) });
+    expect(await c.client.account.status()).toEqual({ state: 'signed_in', username: c.username, deviceId: 2 });
+    expect(await c.store.get(keys.pendingSignup)).toBeUndefined();
+    expect(await account(c)).toMatchObject({ setup: 'complete', leftoverDeviceId: null, backupVersion: 1 });
+    expect(await serverDevices(c)).toEqual({ rows: [2], version: 2, ids: [2] });
+    expect(await c.core.api.keyCount()).toBe(100);
+    const res = await world.makeTransport().request({ method: 'GET', path: '/v1/devices', token: lost.token });
+    expect(res.status).toBe(401);
+  });
+
+  it('a pending identity that does not sign the server list fails login and changes nothing', async () => {
+    const owner = world.newClient();
+    await world.signUp(owner);
+    // A store whose pending sign-up names the owner's account but holds another identity.
+    const c = world.newClient();
+    await c.client.account.signUpBegin({ username: c.username, password: c.password });
+    const pending = JSON.parse((await c.store.get(keys.pendingSignup))!) as Record<string, unknown>;
+    await c.store.batch([put(keys.pendingSignup, { ...pending, username: owner.username })]);
+    const before = await c.store.snapshot();
+    await rejectsWith(
+      c.client.account.login({ username: owner.username, password: owner.password, code: world.nextTotp(owner.totpSecret!) }),
+      'bad_response',
+    );
+    expect(await c.store.snapshot()).toEqual(before);
+    // The device the login created was removed again; the owner's list is untouched.
+    expect(await serverDevices(owner)).toEqual({ rows: [1], version: 1, ids: [1] });
+  });
+
+  it('a pending sign-up for another username gives identity_required', async () => {
+    const c = world.newClient();
+    await c.client.account.signUpBegin({ username: c.username, password: c.password });
+    const n = c.transport.log.length;
+    await rejectsWith(c.client.account.login({ username: 'someone_else', password: c.password, code: '123456' }), 'identity_required');
+    expect(c.transport.log.length).toBe(n);
   });
 
   it('username taken', async () => {
@@ -187,8 +267,10 @@ describe('login and logout', () => {
     const a = await account(base);
     await c.store.batch([put(keys.account, { ...a, token: null, deviceId: null })]);
     const before = await c.store.snapshot();
-    // A code the server will reject: a step in the past.
-    await rejectsWith(c.client.account.login({ username: base.username, password: base.password, code: '000000' }), 'invalid_credentials');
+    await rejectsWith(
+      c.client.account.login({ username: base.username, password: base.password, code: wrongCode(base.totpSecret!) }),
+      'invalid_credentials',
+    );
     expect(await c.store.snapshot()).toEqual(before);
     await rejectsWith(
       c.client.account.login({ username: base.username, password: 'wrong', code: world.nextTotp(base.totpSecret!) }),
@@ -237,6 +319,28 @@ describe('login and logout', () => {
     expect((await account(c)).setup).toBe('complete');
     expect(await c.core.api.keyCount()).toBe(100);
     expect(await serverDevices(owner)).toMatchObject({ version: 2, ids: [1, 2] });
+  });
+
+  it('a duplicate on one upload chunk does not skip the later chunks', async () => {
+    const owner = world.newClient();
+    await world.signUp(owner);
+    const c = world.newClient();
+    await c.store.batch([put(keys.account, { ...(await account(owner)), token: null, deviceId: null })]);
+    c.transport.onRequest((r) => r.method === 'PUT' && r.path === '/v1/keys', 'fail-after');
+    await rejectsWith(
+      c.client.account.login({ username: owner.username, password: owner.password, code: world.nextTotp(owner.totpSecret!) }),
+      'network',
+    );
+    // 50 more stored keys make a second chunk; the first chunk is now a duplicate on the server.
+    const extra = generateOneTimePreKeys(1000, 50).map((k) => ({
+      id: k.id,
+      privateKey: toBase64Url(k.keyPair.privateKey),
+      publicKey: toBase64Url(k.keyPair.publicKey),
+    }));
+    await c.store.batch(extra.map((k) => put(keys.oneTimePreKey(k.id), k)));
+    await completeSetup(c.core);
+    expect(await c.core.api.keyCount()).toBe(150);
+    expect((await account(c)).setup).toBe('complete');
   });
 
   it('logout', async () => {

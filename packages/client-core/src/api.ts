@@ -174,6 +174,11 @@ export class Api {
     private readonly onUnauthorized: () => void,
   ) {}
 
+  /** The same transport with a fixed token, for calls made before that token is stored. */
+  forToken(token: string): Api {
+    return new Api(this.transport, async () => token, this.onUnauthorized);
+  }
+
   challenge(): Promise<SignupChallengeResponse> {
     return this.call({ method: 'GET', path: '/v1/signup/challenge' }, false, parseChallenge);
   }
