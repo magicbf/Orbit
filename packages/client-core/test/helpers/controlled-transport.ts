@@ -24,6 +24,17 @@ interface Connection {
   handle: SocketHandle;
   /** No longer connected to the handlers: dropped, closed by the peer or closed by the world. */
   finished: boolean;
+  /** The real socket reported its close (whatever the handlers were told). */
+  closed: boolean;
+}
+
+export interface FrameEntry {
+  /** `out`: sent by the client (`swallowed` when discarded); `in`: delivered to the client (`injected` by a test). */
+  dir: 'in' | 'out';
+  text: string;
+  socket: number;
+  swallowed?: boolean;
+  injected?: boolean;
 }
 
 export interface LogEntry {
@@ -41,6 +52,7 @@ export class ControlledTransport implements Transport {
   private readonly rules: Rule[] = [];
   private readonly swallow: ((text: string) => boolean)[] = [];
   private readonly connections: Connection[] = [];
+  private readonly frameLog: FrameEntry[] = [];
 
   constructor(private readonly inner: Transport) {}
 
@@ -81,16 +93,21 @@ export class ControlledTransport implements Transport {
     const conn: Connection = {
       handlers,
       finished: false,
+      closed: false,
       handle: undefined as unknown as SocketHandle,
     };
+    const socket = this.connections.length;
     conn.handle = this.inner.connect({
       open: () => {
         if (!conn.finished) handlers.open();
       },
       frame: (text) => {
-        if (!conn.finished) handlers.frame(text);
+        if (conn.finished) return;
+        this.frameLog.push({ dir: 'in', text, socket });
+        handlers.frame(text);
       },
       close: (code, reason) => {
+        conn.closed = true;
         if (conn.finished) return;
         conn.finished = true;
         handlers.close(code, reason);
@@ -102,7 +119,12 @@ export class ControlledTransport implements Transport {
     this.connections.push(conn);
     return {
       send: (text) => {
-        if (conn.finished || this.swallow.some((m) => m(text))) return;
+        if (conn.finished) return;
+        if (this.swallow.some((m) => m(text))) {
+          this.frameLog.push({ dir: 'out', text, socket, swallowed: true });
+          return;
+        }
+        this.frameLog.push({ dir: 'out', text, socket });
         conn.handle.send(text);
       },
       close: (code) => conn.handle.close(code),
@@ -134,7 +156,18 @@ export class ControlledTransport implements Transport {
   injectFrame(text: string): void {
     const conn = this.current();
     if (conn === undefined) throw new Error('no live socket');
+    this.frameLog.push({ dir: 'in', text, socket: this.connections.indexOf(conn), injected: true });
     conn.handlers.frame(text);
+  }
+
+  /** Every frame sent or delivered so far, in order (`socket` is the index of the socket, from 0). */
+  frames(): FrameEntry[] {
+    return [...this.frameLog];
+  }
+
+  /** Real sockets that have not reported their close yet (connecting, open or closing). */
+  openSockets(): number {
+    return this.connections.filter((c) => !c.closed).length;
   }
 
   /** Sockets opened so far (live or not). */

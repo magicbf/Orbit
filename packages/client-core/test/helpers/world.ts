@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { fromBase64Url, toBase64Url, type PreKeyBundle } from '@orbit/crypto';
 import { Writable } from 'node:stream';
 import { buildApp } from '@orbit/server/app';
 import { createInlineHasher } from '@orbit/server/hasher';
@@ -14,6 +15,7 @@ import { keys, loadAccount, put, type AccountRecord } from '../../src/state';
 import { ControlledTransport } from './controlled-transport';
 import { CrashStore } from './crash-store';
 import { FakeClock } from './fake-clock';
+import type { RawPeer, SendOptions } from './raw-peer';
 import { totpCode } from './totp';
 
 type Config = ReturnType<typeof testConfig>;
@@ -51,6 +53,21 @@ export interface World {
    * `login` with a fresh code for `base.totpSecret`.
    */
   addDevice(base: TestClient): Promise<TestClient>;
+  /**
+   * A second client over `store` (the same object, not a copy) with a fresh transport and clock, named like `base`.
+   * Models a restart of the app over the same persistent store.
+   */
+  reopen(base: TestClient, store?: CrashStore): TestClient;
+  /**
+   * `peer` sends `text` to `to` through the real server: with `from`'s stored token (it only lends its account and
+   * need not be started) it fetches `to`'s bundle, builds the envelope with `peer.first` (when the peer has no
+   * session yet, or `o.fresh`) or `peer.next`, and posts it at the bundle's list version. `to` must have exactly one
+   * deliverable device. The bundle (and its version) is fetched for every send unless `o.reuseBundle`, which reuses the
+   * version of the last fetch for this peer (bundle fetches are rate limited and consume one-time prekeys).
+   */
+  rawSend(from: TestClient, peer: RawPeer, to: TestClient, text: string, o?: SendOptions & { fresh?: boolean; reuseBundle?: boolean }): Promise<{ id: string }>;
+  /** The queue ids the server still holds for `c`'s account (every device), ascending. */
+  queued(c: TestClient): Promise<number[]>;
   /** Closes the sockets opened through the world, the app and the database. Idempotent. */
   close(): Promise<void>;
 }
@@ -91,6 +108,8 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
   const url = `http://127.0.0.1:${addr.port}`;
 
   let closing: Promise<void> | undefined;
+  const lastVersion = new WeakMap<RawPeer, number>();
+  const lastDevice = new WeakMap<RawPeer, number>();
   const world: World = {
     url,
     app: running,
@@ -139,6 +158,60 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
       await c.store.batch([put(keys.account, copy)]);
       await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(base.totpSecret) });
       return c;
+    },
+    reopen(base, store = base.store) {
+      const transport = world.makeTransport();
+      const clock = new FakeClock();
+      const { client, core } = createClientInternals({ store, transport, clock });
+      return { ...base, store, transport, clock, client, core };
+    },
+    async rawSend(from, peer, to, text, o = {}) {
+      const token = (await loadAccount(from.store))?.token;
+      if (typeof token !== 'string') throw new Error('sender has no token');
+      let version = lastVersion.get(peer);
+      const needsSession = peer.sessions.length === 0 || o.fresh === true;
+      let bundle: PreKeyBundle | undefined;
+      let deviceId = lastDevice.get(peer);
+      if (needsSession || o.reuseBundle !== true || version === undefined || deviceId === undefined) {
+        const res = await from.transport.request({ method: 'GET', path: `/v1/bundles/${to.username}`, token });
+        if (res.status !== 200) throw new Error(`bundle fetch answered ${res.status}`);
+        const b = res.body as {
+          identityKey: string;
+          deviceList: { version: number };
+          devices: { deviceId: number; signedPreKey: { id: number; publicKey: string; signature: string }; oneTimePreKey?: { id: number; publicKey: string } }[];
+        };
+        const [device, ...more] = b.devices;
+        if (device === undefined || more.length > 0) throw new Error('rawSend needs exactly one deliverable device');
+        version = b.deviceList.version;
+        deviceId = device.deviceId;
+        lastVersion.set(peer, version);
+        lastDevice.set(peer, deviceId);
+        bundle = {
+          identityKey: fromBase64Url(b.identityKey),
+          signedPreKeyId: device.signedPreKey.id,
+          signedPreKey: fromBase64Url(device.signedPreKey.publicKey),
+          signedPreKeySignature: fromBase64Url(device.signedPreKey.signature),
+          ...(device.oneTimePreKey === undefined
+            ? {}
+            : { oneTimePreKeyId: device.oneTimePreKey.id, oneTimePreKey: fromBase64Url(device.oneTimePreKey.publicKey) }),
+        };
+      }
+      const built = needsSession ? peer.first(bundle!, text, o) : peer.next(text, o);
+      const res = await from.transport.request({
+        method: 'POST',
+        path: `/v1/messages/${to.username}`,
+        token,
+        body: { deviceListVersion: version, messages: [{ deviceId, envelope: toBase64Url(built.envelope) }] },
+      });
+      if (res.status !== 204) throw new Error(`send answered ${res.status}`);
+      return { id: built.id };
+    },
+    async queued(c) {
+      const r = await db.pool.query<{ id: string }>(
+        'SELECT e.id FROM envelopes e JOIN accounts a ON a.id = e.account_id WHERE a.username = $1 ORDER BY e.id',
+        [c.username],
+      );
+      return r.rows.map((row) => Number(row.id));
     },
     close() {
       closing ??= (async () => {

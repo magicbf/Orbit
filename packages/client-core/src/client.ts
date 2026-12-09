@@ -3,12 +3,13 @@ import { normalizeUsername } from '@orbit/protocol';
 import * as account from './account';
 import { Api } from './api';
 import { systemClock } from './clock';
+import { Connection, upkeep } from './connection';
 import type { Core } from './core';
 import { Emitter } from './emitter';
 import { OrbitError } from './errors';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { SerialQueue } from './serial-queue';
-import { keys, loadAccount, readJson, type PendingSignupRecord } from './state';
+import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
 import type { ClientEvents, Clock, Message, Store, Transport } from './types';
 
 export interface ClientOptions {
@@ -33,6 +34,18 @@ export interface OrbitClient {
     logout(o?: { wipe?: boolean }): Promise<void>;
     status(): Promise<AccountStatus>;
   };
+  /**
+   * Finishes open login steps, tops the prekeys up, then connects and keeps the connection (reconnecting with
+   * backoff) until `stop()`, a sign-out or a takeover by another instance of this device (`replaced`). Rejects with
+   * `not_signed_in` without an account, and with the server's code when a setup step is refused (a network failure
+   * is not a refusal: the step is retried once connected). Idempotent while running.
+   */
+  start(): Promise<void>;
+  /**
+   * Closes the socket, cancels every timer and waits for the work in progress. Once it resolves this client sends
+   * no request and emits no event until the next `start()`. Idempotent. `logout` stops first.
+   */
+  stop(): Promise<void>;
   /** Local history: conversations with at least one message, newest first. */
   conversations(): Promise<Conversation[]>;
   /** Local history of one conversation, ascending; `before` is a `Message.cursor`, `limit` 1 to 500 (default 50). */
@@ -48,13 +61,36 @@ function conversationName(username: string): string {
 
 export function createClientInternals(o: ClientOptions): { client: OrbitClient; core: Core } {
   const { store, transport } = o;
-  const api = new Api(
+  /** login or logout calls not yet settled: a 401 they meet is theirs to handle, not a revocation. */
+  let accountCalls = 0;
+  let signOutScheduled = false;
+
+  /** A token-bearing request answered 401: the token was revoked. Called synchronously, maybe inside a queue job. */
+  const onUnauthorized = (): void => {
+    if (accountCalls > 0 || signOutScheduled) return;
+    signOutScheduled = true;
+    void core.queue
+      .run(async () => {
+        if (accountCalls > 0) return;
+        const a = await loadAccount(store);
+        if (a === undefined || a.token === null) return;
+        await signedOut();
+      })
+      .catch(() => {})
+      .finally(() => {
+        signOutScheduled = false;
+      });
+  };
+
+  const api = new Api(transport, async () => (await loadAccount(store))?.token ?? null, onUnauthorized);
+  const core: Core = {
+    store,
     transport,
-    async () => (await loadAccount(store))?.token ?? null,
-    // Signed-out handling (a revoked token) is wired with the connection manager.
-    () => {},
-  );
-  const core: Core = { store, api, clock: o.clock ?? systemClock, events: new Emitter<ClientEvents>(), queue: new SerialQueue() };
+    api,
+    clock: o.clock ?? systemClock,
+    events: new Emitter<ClientEvents>(),
+    queue: new SerialQueue(),
+  };
 
   /** Every state-changing call runs after libsodium is ready, one at a time. */
   const serial = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -62,6 +98,86 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       await initCrypto();
       return fn();
     });
+
+  const accountCall = async <T>(fn: () => Promise<T>): Promise<T> => {
+    accountCalls += 1;
+    try {
+      return await fn();
+    } finally {
+      accountCalls -= 1;
+    }
+  };
+
+  // ---- start / stop ------------------------------------------------------------------------
+
+  interface Run {
+    started: Promise<void>;
+    connection: Connection | null;
+    cancelled: boolean;
+  }
+  let run: Run | null = null;
+  let stopping: Promise<void> = Promise.resolve();
+
+  const hooks = {
+    onSignedOut: () => {
+      // 4001 or 4002: the server ended this device's session.
+      if (accountCalls === 0) onUnauthorized();
+    },
+    onReplaced: () => {
+      // Stopped first, so a `start()` from the handler connects again.
+      void halt();
+      core.events.emit('replaced', {});
+    },
+    onOnline: () => {},
+  };
+
+  const start = (): Promise<void> => {
+    if (run !== null) return run.started;
+    const r: Run = { started: Promise.resolve(), connection: null, cancelled: false };
+    run = r;
+    const previous = stopping;
+    r.started = (async () => {
+      await previous;
+      await serial(async () => {
+        await requireSignedIn(store);
+        await upkeep(core, true);
+      });
+      if (r.cancelled) return;
+      r.connection = new Connection(core, hooks);
+      r.connection.start();
+    })();
+    r.started.catch(() => {
+      if (run === r) run = null;
+    });
+    return r.started;
+  };
+
+  /**
+   * Stops the current run. Everything that stops the connection happens synchronously, so this may be called inside
+   * a queue job (which must not await the result).
+   */
+  const halt = (): Promise<void> => {
+    const r = run;
+    run = null;
+    if (r !== null) {
+      r.cancelled = true;
+      void r.connection?.stop();
+    }
+    const previous = stopping;
+    stopping = (async () => {
+      await previous;
+      if (r !== null) await r.started.catch(() => {});
+      await core.queue.idle();
+    })();
+    return stopping;
+  };
+
+  /** Inside the queue: forget the session locally, stop, report. Exactly once per revoked token. */
+  const signedOut = async (): Promise<void> => {
+    await account.localSignOut(core);
+    void halt();
+    core.events.emit('signedOut', {});
+  };
 
   const client: OrbitClient = {
     async init() {
@@ -72,10 +188,16 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     account: {
       signUpBegin: (a) => serial(() => account.signUpBegin(core, a)),
       signUpConfirm: (a) => serial(() => account.signUpConfirm(core, a)),
-      login: (a) => serial(() => account.login(core, a)),
-      logout: (opts) => serial(() => account.logout(core, opts)),
+      login: (a) => accountCall(() => serial(() => account.login(core, a))),
+      logout: (opts) =>
+        accountCall(async () => {
+          await halt();
+          await serial(() => account.logout(core, opts));
+        }),
       status: () => account.accountStatus(core),
     },
+    start,
+    stop: halt,
     conversations: () => conversationsOf(store),
     messages: async (username, o) => messagesOf(store, conversationName(username), o),
     on: (name, fn) => core.events.on(name, fn),

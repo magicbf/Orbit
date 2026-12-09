@@ -1,4 +1,4 @@
-import { fromBase64Url, toBase64Url, type Bytes } from '@orbit/crypto';
+import type { Bytes } from '@orbit/crypto';
 import {
   ERROR_STATUS,
   type BundleDeviceWire,
@@ -16,6 +16,7 @@ import {
   type SignedPreKeyWire,
   type SignupChallengeResponse,
 } from '@orbit/protocol';
+import { decodeB64 } from './base64';
 import { OrbitError } from './errors';
 import type { Transport, TransportRequest, TransportResponse } from './types';
 
@@ -49,17 +50,6 @@ function isU32(v: unknown): v is number {
 
 function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
-}
-
-/** Non-empty, canonical unpadded base64url (decodes and re-encodes to the same text). */
-function decodeB64(v: unknown): Bytes | undefined {
-  if (typeof v !== 'string' || v.length === 0 || !/^[A-Za-z0-9_-]+$/.test(v)) return undefined;
-  try {
-    const bytes = fromBase64Url(v);
-    return toBase64Url(bytes) === v ? bytes : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function isB64(v: unknown): v is string {
