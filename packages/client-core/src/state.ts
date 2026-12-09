@@ -46,6 +46,11 @@ export interface AccountRecord {
   /** A device id a failed logout could not remove. */
   leftoverDeviceId: number | null;
   backupVersion: number;
+  /**
+   * Id of the newest signed prekey the server is known to hold. Absent means the newest unretired one, which is
+   * what sign-up and login upload; only a rotation whose upload is still open sets it to an older id.
+   */
+  signedPreKeyUploaded?: number;
 }
 
 export interface SignedPreKeyRecord {

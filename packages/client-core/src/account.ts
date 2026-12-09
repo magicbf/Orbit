@@ -337,7 +337,7 @@ export async function completeSetup(core: Core): Promise<void> {
         if (code(e) !== 'duplicate_prekey') throw e;
       }
     }
-    account = { ...account, setup: 'list' };
+    account = { ...account, setup: 'list', signedPreKeyUploaded: signed.id };
     await core.store.batch([put(keys.account, account)]);
   }
 
