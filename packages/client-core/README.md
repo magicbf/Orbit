@@ -50,7 +50,7 @@ cannot log in yet (`identity_required`): linking and recovery come in a later pl
 | `send(username, text)` | Queues a text (1 to 8 000 UTF-16 units) and returns `{ id }`. Delivery is in the background. |
 | `retry(id)` / `discard(id)` | Put a `failed` message back to `queued`; delete a `queued` or `failed` message. |
 | `conversations()` / `messages(username, { before?, limit? })` | Local history. `before` is a message `cursor`; `limit` is 1 to 500 (default 50). |
-| `identity.status / accept / reject(username)` | Identity pinning: see "Identity changes". |
+| `identity.status(username)` / `identity.accept(username, { expectedKey? })` / `identity.reject(username)` | Identity pinning: see "Identity changes". |
 | `devices.list() / publishList(ids) / remove(id)` | Low-level device-list operations for the linking plan. |
 | `on(event, fn)` | Subscribes; returns an unsubscribe function. |
 
@@ -63,7 +63,9 @@ The first key seen for a contact is pinned. If it later differs (from a bundle o
 becomes `changed`, `identityChanged` fires, sends to that user wait (`queued`, reason `identity_changed`) and incoming
 messages from the new key are held, not shown. Show the user `identity.status(username)` and then call `identity.accept`
 (pin the new key, store the held messages, let queued messages go) or `identity.reject` (drop the held messages, fail the
-queued ones). The first message from a stranger pins whatever key it carries; there is no out-of-band verification in this
+queued ones). Pass the `newIdentityKey` you showed as `accept(username, { expectedKey })`: anyone can claim a username,
+so another key can replace the one on offer before the user decides (`identityChanged` fires again), and an accept
+whose `expectedKey` no longer matches is refused with `invalid_state` instead of pinning a key the user never saw. The first message from a stranger pins whatever key it carries; there is no out-of-band verification in this
 plan (protocol section 10.4).
 
 ## Store
@@ -112,7 +114,7 @@ interface Transport {
 | `message` | `{ message }` | An incoming message, or a sync copy of a message sent from another device of the account, is stored. |
 | `sent` | `{ id, conversation, status, reason? }` | An outgoing message changes status (`queued`, `sent`, `failed`) or its queued reason. |
 | `connection` | `{ state }` | `connecting`, `online` (the server sent `ready`) or `offline`. |
-| `identityChanged` | `{ username }` | A contact's key changed; once per change until decided. |
+| `identityChanged` | `{ username }` | A contact's key changed, or the new key on offer was replaced by yet another one (each time `identity.status(username).newIdentityKey` takes a new value). |
 | `undecryptable` | `{ reason }` | An envelope was dropped: `unreadable` or `unsupported` (unknown content version or kind). |
 | `signedOut` | `{}` | The server revoked this device's token (4001, 4002 or a `401`); the local session was removed. |
 | `replaced` | `{}` | Another instance of this device connected (4000); this client stopped. |

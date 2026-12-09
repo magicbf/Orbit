@@ -7,7 +7,7 @@ import type { Core } from './core';
 import { Emitter } from './emitter';
 import { listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
-import { acceptIdentity, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
+import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
@@ -70,16 +70,24 @@ export interface OrbitClient {
   /**
    * Identity pinning (spec §4.8). Usernames are normalised (`invalid_request` otherwise).
    * - `status`: `unpinned` before a key is known; `trusted` with the pinned key; `changed` with the pinned key and the
-   *   new one (`newIdentityKey`); `held` counts the envelopes kept from the new key. A local read.
-   * - `accept`: pins the new key, deletes the sessions with the old one, stores the held envelopes through the normal
-   *   receive path and lets queued messages go. Messages already `failed` stay so until `retry`.
+   *   new one (`newIdentityKey`, the last key seen that differs from the pin); `held` counts the envelopes kept while
+   *   `changed` (from any key but the pinned one). A local read.
+   * - `identityChanged` is emitted each time `newIdentityKey` takes a new value: on the change from `trusted` and
+   *   again whenever yet another key replaces the one on offer (anyone can claim a username).
+   * - `accept`: pins `newIdentityKey`, deletes the sessions with the old one, stores the held envelopes through the
+   *   normal receive path (an envelope from yet another key is held again) and lets queued messages go. Messages
+   *   already `failed` stay so until `retry`. Pass `expectedKey` (the `newIdentityKey` the user confirmed) so that a
+   *   key that replaced it meanwhile is not pinned: a mismatch is `invalid_state` and changes nothing. A `trusted`
+   *   contact that still has held envelopes (an accept interrupted before its replay finished) only resumes the
+   *   replay (`expectedKey`, if given, must then be the pinned key).
    * - `reject`: deletes the held envelopes and fails every queued message to that user (reason `identity_changed`);
    *   the contact stays `changed`, so new messages wait and new envelopes from the new key are held again.
-   * `accept` and `reject` reject with `invalid_state` unless the contact is `changed`, and with `not_signed_in`.
+   * `accept` rejects with `invalid_state` for an unknown contact or a `trusted` one with nothing held, `reject`
+   * unless the contact is `changed`; both with `invalid_request` for a bad username or option and `not_signed_in`.
    */
   identity: {
     status(username: string): Promise<IdentityStatus>;
-    accept(username: string): Promise<void>;
+    accept(username: string, o?: { expectedKey?: string }): Promise<void>;
     reject(username: string): Promise<void>;
   };
   /**
@@ -262,10 +270,11 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     messages: async (username, o) => messagesOf(store, identityName(username), o),
     identity: {
       status: async (username) => identityStatus(store, identityName(username)),
-      accept: async (username) => {
+      accept: async (username, o) => {
         const u = identityName(username);
+        const { expectedKey } = acceptOptions(o);
         try {
-          await serial(() => acceptIdentity(core, u));
+          await serial(() => acceptIdentity(core, u, expectedKey));
         } finally {
           // Whatever part of the accept was written, the outbox looks again.
           outbox.wake();

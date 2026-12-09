@@ -497,10 +497,12 @@ export class Outbox {
       // For the own name another key is `bad_response` (the entry waits like after a server error).
       const verdict = verifyPinnedBundle(target, pinned, contact.listVersion, input.bundle, sync);
       if (verdict.kind === 'changed') {
-        const transition = contact.state !== 'changed';
-        contact = { ...contact, state: 'changed', changedKey: toBase64Url(verdict.identityKey) };
+        // Reported whenever the key on offer changes, as on the receive path.
+        const changedKey = toBase64Url(verdict.identityKey);
+        const report = contact.state !== 'changed' || contact.changedKey !== changedKey;
+        contact = { ...contact, state: 'changed', changedKey };
         return this.waitWith(key, entry, message, 'identity_changed', target, [put(keys.contact(target), contact)], () => {
-          if (transition) this.core.events.emit('identityChanged', { username: target });
+          if (report) this.core.events.emit('identityChanged', { username: target });
         });
       }
       contact = {

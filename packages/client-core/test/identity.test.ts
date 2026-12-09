@@ -398,6 +398,8 @@ describe('identity', () => {
     await world.rawSend(b, k3, a, 'k3');
     await expect.poll(() => heldOf(a, name), WAIT).toBe(2);
     expect((await a.client.identity.status(name)).newIdentityKey).toBe(peerKey(k3));
+    // k2 and then k3 each changed the key on offer: two events.
+    expect(ra.identityChanged).toEqual([{ username: name }, { username: name }]);
 
     // The newest key is accepted; the envelope from k2 goes through receive again and is held again.
     await a.client.identity.accept(name);
@@ -408,11 +410,57 @@ describe('identity', () => {
       newIdentityKey: peerKey(k2),
       held: 1,
     });
-    expect(ra.identityChanged).toEqual([{ username: name }, { username: name }]);
+    expect(ra.identityChanged).toEqual([{ username: name }, { username: name }, { username: name }]);
 
     await a.client.identity.accept(name);
     expect(await bodies(a, name)).toEqual(['k1', 'k3', 'k2']);
     expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(k2), held: 0 });
+  });
+
+  it('a third key while changed is reported; accept with expectedKey pins only the key the user saw', async () => {
+    const { a, b, ra } = await pair();
+    const name = `swap_${randomBytes(6).toString('hex')}`;
+    const k1 = new RawPeer(name);
+    const k2 = new RawPeer(name);
+    const k3 = new RawPeer(name);
+    await world.rawSend(b, k1, a, 'k1');
+    await expect.poll(() => bodies(a, name), WAIT).toEqual(['k1']);
+    await world.rawSend(b, k2, a, 'k2');
+    await expect.poll(() => heldOf(a, name), WAIT).toBe(1);
+    expect(ra.identityChanged).toEqual([{ username: name }]);
+    // What the user reads and decides on.
+    const seen = (await a.client.identity.status(name)).newIdentityKey;
+    expect(seen).toBe(peerKey(k2));
+
+    // Anyone can claim the name: a third key replaces the one on offer, and that is reported.
+    await world.rawSend(b, k3, a, 'k3');
+    await expect.poll(() => heldOf(a, name), WAIT).toBe(2);
+    expect((await a.client.identity.status(name)).newIdentityKey).toBe(peerKey(k3));
+    expect(ra.identityChanged).toEqual([{ username: name }, { username: name }]);
+    // The same key again changes nothing on offer: no further event.
+    await world.rawSend(b, k3, a, 'k3 again', { fresh: true });
+    await expect.poll(() => heldOf(a, name), WAIT).toBe(3);
+    expect(ra.identityChanged).toHaveLength(2);
+
+    // An accept of the key the user saw no longer matches: refused, nothing changes.
+    const batches = a.store.batches.length;
+    await rejectsWith(a.client.identity.accept(name, { expectedKey: seen! }), 'invalid_state');
+    expect(a.store.batches.length).toBe(batches);
+    expect(await a.client.identity.status(name)).toEqual({ state: 'changed', identityKey: peerKey(k1), newIdentityKey: peerKey(k3), held: 3 });
+    expect(await bodies(a, name)).toEqual(['k1']);
+    await rejectsWith(a.client.identity.accept(name, { expectedKey: 5 as unknown as string }), 'invalid_request');
+    await rejectsWith(a.client.identity.accept(name, null as unknown as { expectedKey?: string }), 'invalid_request');
+
+    // The key on offer is accepted; the envelope from k2 is held again under the new pin.
+    await a.client.identity.accept(name, { expectedKey: peerKey(k3) });
+    expect(await bodies(a, name)).toEqual(['k1', 'k3', 'k3 again']);
+    expect(await a.client.identity.status(name)).toEqual({ state: 'changed', identityKey: peerKey(k3), newIdentityKey: peerKey(k2), held: 1 });
+    expect(ra.identityChanged).toHaveLength(3);
+    await a.client.identity.accept(name, { expectedKey: peerKey(k2) });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(k2), held: 0 });
+    expect(await bodies(a, name)).toEqual(['k1', 'k3', 'k3 again', 'k2']);
+    // A trusted contact with nothing held: still `invalid_state`, with or without the option.
+    await rejectsWith(a.client.identity.accept(name, { expectedKey: peerKey(k2) }), 'invalid_state');
   });
 
   it('an accept interrupted before its replay finishes it at the next start', async () => {

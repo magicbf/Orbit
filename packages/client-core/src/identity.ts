@@ -61,18 +61,33 @@ async function entriesTo(store: Store, username: string): Promise<{ key: string;
   return out;
 }
 
+/** The options of `identity.accept`; anything but `undefined` or `{ expectedKey?: string }` is `invalid_request`. */
+export function acceptOptions(o: unknown): { expectedKey?: string } {
+  if (o === undefined) return {};
+  if (typeof o !== 'object' || o === null || Array.isArray(o)) throw new OrbitError('invalid_request');
+  const expectedKey = (o as { expectedKey?: unknown }).expectedKey;
+  if (expectedKey === undefined) return {};
+  if (typeof expectedKey !== 'string') throw new OrbitError('invalid_request');
+  return { expectedKey };
+}
+
 /**
  * Inside `core.queue`. Re-pins the new key of a `changed` contact and forgets everything tied to the old one (its
  * sessions, the device cache, envelopes stored for it) in one batch, then replays the held envelopes in order through
  * the normal receive path (each in its own batch). The caller wakes the outbox. A contact that is `trusted` but still
  * holds held records (an accept interrupted before its replay finished) only resumes the replay. Anything else is
- * `invalid_state`.
+ * `invalid_state`. With `expectedKey` (the `newIdentityKey` the user saw), the key that would be pinned must be that
+ * one (the contact's pinned key when only the replay is resumed), `invalid_state` otherwise, before any write.
  */
-export async function acceptIdentity(core: Core, username: string): Promise<void> {
+export async function acceptIdentity(core: Core, username: string, expectedKey?: string): Promise<void> {
   const { store } = core;
   await requireSignedIn(store);
   const contact = await readJson<ContactRecord>(store, keys.contact(username));
   if (contact === undefined) throw new OrbitError('invalid_state');
+  if (expectedKey !== undefined) {
+    const pinning = contact.state === 'changed' ? contact.changedKey : contact.identityKey;
+    if (pinning !== expectedKey) throw new OrbitError('invalid_state');
+  }
   if (contact.state === 'changed' && contact.changedKey !== null) {
     const ops: StoreOp[] = [
       put(keys.contact(username), {

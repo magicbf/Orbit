@@ -1203,13 +1203,15 @@ key.
 
 | Event | Effect |
 |---|---|
-| A bundle under another key (send path) | The contact becomes `changed` with the new key; `identityChanged` fires once on the transition; the message waits (`queued`, reason `identity_changed`, no timer). Nothing is sent to the new key. |
-| An incoming message from another key | **Held**: its sealed envelope bytes are stored (`held/<username>/<n>`), nothing is decrypted into the store, the session and the one-time prekey it used are left untouched, the envelope is acknowledged, and `identityChanged` fires once per transition. At most 10 are held per contact (`TIMING.maxHeldPerContact`); further ones are acknowledged and dropped. A redelivery of an already held envelope does not use another slot. |
-| `identity.accept(username)` | One `batch` pins the most recently seen new key (`changedKey` is last-wins), clears the cached device set, deletes every session with that user, drops the stored envelopes of its outbox entries (they are encrypted again) and lets queued messages go. Then each held envelope goes through the normal receive path in its own batch, oldest first. An accept interrupted before its replay finished is resumed at `start()`. Messages already `failed` stay so until `retry`. |
+| A bundle under another key (send path) | The contact becomes `changed` with the new key; `identityChanged` fires whenever the key on offer (`changedKey`) takes a new value; the message waits (`queued`, reason `identity_changed`, no timer). Nothing is sent to the new key. |
+| An incoming message from another key | **Held**: its sealed envelope bytes are stored (`held/<username>/<n>`), nothing is decrypted into the store, the session and the one-time prekey it used are left untouched, the envelope is acknowledged, and `changedKey` becomes the envelope's key. `identityChanged` fires whenever `changedKey` takes a new value: on the change from `trusted` and again whenever an envelope under yet another key replaces the key on offer (the sender name is not authenticated, so anyone can claim it), never for another envelope under the key already on offer. At most 10 are held per contact (`TIMING.maxHeldPerContact`); further ones are acknowledged and dropped. A redelivery of an already held envelope does not use another slot. |
+| `identity.accept(username, { expectedKey? })` | With `expectedKey` (the `newIdentityKey` the user confirmed), a `changedKey` that differs is `invalid_state` and nothing is written. One `batch` pins `changedKey` (the most recently seen new key), clears the cached device set, deletes every session with that user, drops the stored envelopes of its outbox entries (they are encrypted again) and lets queued messages go. Then each held envelope goes through the normal receive path in its own batch, oldest first; one under yet another key is held again (the contact is `changed` again and `identityChanged` fires). An accept interrupted before its replay finished is resumed at `start()`. Messages already `failed` stay so until `retry`. |
 | `identity.reject(username)` | One `batch` deletes the held envelopes and turns every queued message to that user into `failed` (reason `identity_changed`). The outbox entries stay, so `retry` after a later `accept` sends them. The contact stays `changed`: new sends wait and new envelopes from the new key are held again. |
 
 `accept` and `reject` need a `changed` contact (`invalid_state` otherwise); `accept` also resumes a replay that an
-earlier accept left open. `identity.status` is a local read.
+earlier accept left open (on a `trusted` contact that still has held envelopes; `expectedKey`, if given, must then be
+the pinned key). `identity.status` is a local read; its `newIdentityKey` is `changedKey`. Apps should pass the
+`newIdentityKey` they showed the user as `expectedKey`; without it, `accept` pins whatever key is on offer when it runs.
 
 **The stranger limitation.** The sender name inside a sealed envelope is not authenticated (§7), and the server offers
 no way to check it without consuming a prekey. A first message from a username with no pin therefore pins whatever
@@ -1388,9 +1390,10 @@ stored content.
    changes an identity key (§10.4).
 3. **A brand-new device cannot join.** `login` needs the identity key already in the store (`identity_required`);
    linking and recovery are plan 06.
-4. **`identity.accept` takes no expected key.** It pins the most recently held key (`changedKey` is last-wins), so a
-   forger who can inject a newer held key between `status()` and `accept()` changes what is pinned. An expected-key
-   argument is a candidate for a later plan.
+4. **The key on offer is last-wins.** While a contact is `changed`, an envelope under yet another key replaces
+   `changedKey` (reported by another `identityChanged`). `identity.accept` without `expectedKey` pins whatever key is on
+   offer when it runs, so a forger who injects a newer key between `status()` and `accept()` changes what is pinned;
+   with `expectedKey` that accept is refused (`invalid_state`) and the app asks the user again.
 5. **Events are not replayed after a crash** between the receive batch and the acknowledgement (§10.2). Apps read
    history at startup.
 6. **The `seen` TTL (30 days) is shorter than the window (at least about 38 days) in which a signed prekey can still decrypt a

@@ -287,7 +287,9 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
   }
   // A forger must not grow the store: further envelopes are acknowledged and dropped.
   if (contact.heldCount >= TIMING.maxHeldPerContact) return { outcome: 'dropped', ops: [], contacts: [], after: nothing };
-  const transition = contact.state !== 'changed';
+  // A new key on offer is reported, also when it replaces another key on offer: anyone can claim the name, and the
+  // user must not accept a key other than the one they were told about (spec §4.8).
+  const report = contact.state !== 'changed' || contact.changedKey !== newKey;
   const updated: ContactRecord = {
     ...contact,
     state: 'changed',
@@ -300,7 +302,7 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
     ops: [put(keys.held(username, contact.nextHeld), { envelope: envelopeText, at: now } satisfies HeldRecord)],
     contacts: [updated],
     after: (c) => {
-      if (transition) c.events.emit('identityChanged', { username });
+      if (report) c.events.emit('identityChanged', { username });
     },
   };
 }
