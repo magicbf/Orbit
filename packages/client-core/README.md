@@ -45,7 +45,7 @@ cannot log in yet (`identity_required`): linking and recovery come in a later pl
 |---|---|
 | `createClient({ store, transport, clock? })` | A client. `clock` is `{ now(), setTimeout(fn, ms) }`, default the system clock. |
 | `init()` | Loads libsodium and checks the stored state. No network. |
-| `account.signUpBegin / signUpConfirm / login / logout({ wipe? }) / status()` | Account lifecycle. `logout` removes the token, device id, sessions and prekeys and keeps identity, contacts and history; `wipe: true` removes everything. `status()` gives `signed_out`, `pending_signup` or `signed_in`. |
+| `account.signUpBegin / signUpConfirm / login / logout({ wipe? }) / status()` | Account lifecycle. `logout` removes the token, device id, sessions and prekeys and keeps identity, contacts and history; `wipe: true` removes everything and, if the server could not be reached, does not remember to revoke the device (it stays live on the server). `status()` gives `signed_out`, `pending_signup` or `signed_in`. |
 | `start()` / `stop()` | Run and stop the connection, the outbox and the prekey upkeep. `stop()` is idempotent and waits for work in progress. `start()` rejects with `not_signed_in` without an account. |
 | `send(username, text)` | Queues a text (1 to 8 000 UTF-16 units) and returns `{ id }`. Delivery is in the background. |
 | `retry(id)` / `discard(id)` | Put a `failed` message back to `queued`; delete a `queued` or `failed` message. |

@@ -1173,10 +1173,12 @@ shape first (a 32-byte canonical identity key, at most 64 devices, canonical bas
 least 1), then:
 
 1. The signed list names the requested username.
-2. The identity key matches the pin (§10.4). A different key is a `changed` verdict and nothing else in the answer is
-   trusted.
-3. `verifyDeviceList(identityKey, list, cachedVersion)` (§4.12): the signature verifies and the version is not below
-   the cached one (`stale_device_list` from the crypto layer is reported as `bad_response`).
+2. `verifyDeviceList(identityKey, list, minVersion)` (§4.12) under the identity key the answer carries: the signature
+   verifies and the version is not below the cached one (`stale_device_list` from the crypto layer is reported as
+   `bad_response`). When the key differs from the pin the minimum version is 0, because a new identity starts its own
+   list at version 1.
+3. The identity key matches the pin (§10.4). A different key is a `changed` verdict, but only if step 2 passed: a
+   `changed` answer whose list does not verify is `bad_response`. Nothing else in a `changed` answer is trusted.
 4. Every device in the bundle is in the verified list and appears once (a device the server added is `bad_response`),
    and `verifyPreKeyBundle` accepts the signed prekey signature of each. A listed device without published keys is
    simply absent; the bundle's devices are the deliverable set. A device without a one-time prekey starts a session
@@ -1229,7 +1231,7 @@ unchanged reason. `discard` emits nothing.
 | Outcome | Message | Reason | Wait before the next attempt |
 |---|---|---|---|
 | `204` | `sent` (a sync leg follows) | none | attempts reset to 0 |
-| Network failure, timeout, local store read failure | `queued` | `network` | 5 s, doubling per failed attempt, at most 5 min (`outboxRetryBaseMs`, `outboxRetryMaxMs`) |
+| Network failure, timeout, a failed token read in the send request | `queued` | `network` | 5 s, doubling per failed attempt, at most 5 min (`outboxRetryBaseMs`, `outboxRetryMaxMs`) |
 | `5xx`, a `2xx` other than `204`, a bad or unverifiable bundle, a damaged session | `queued` | `server` | same backoff |
 | `503 busy` | `queued` | `busy` | same backoff |
 | `429 rate_limited` | `queued` | `rate_limited` | at least `Retry-After` (1 s if absent), and the whole loop pauses for it (in memory); `rateLimited` fires |
@@ -1253,7 +1255,9 @@ Rules:
 - When the connection reaches `ready` (§10.6), entries delayed by reason `network` become due at once; their attempt
   counts stay, so the backoff keeps growing if they fail again. Other delays stand.
 - A `429` on a bundle or device-list `GET` pauses the whole loop too, not only the entry it belongs to.
-- A transient failure of a `GET` (bundle, own devices) is handled like the matching POST outcome.
+- A transient failure of a `GET` (bundle, own devices) is handled like the matching POST outcome. A store failure
+  while reading or recording an outcome leaves the entry as it was and the loop looks again after 5 s; one thrown
+  while preparing an entry's envelopes makes it `queued` with reason `server`.
 - There is no automatic expiry: a `queued` message stays until it succeeds, fails or is discarded.
 - A refusal of a sync leg (`404`, other `4xx`) drops that leg; a transient failure delays the entry as above while the
   message stays `sent`.
@@ -1262,7 +1266,8 @@ Rules:
 
 `start()` finishes open login steps (§10.7), runs the prekey upkeep (§10.7), replays an interrupted `identity.accept`,
 starts the outbox and then connects. It rejects with `not_signed_in` without an account and with the server's code when
-a setup step is refused; a network failure is not a refusal and is retried at the next connection. `stop()` is
+a setup step is refused. A `network`, `rate_limited`, `busy`, `internal` or `stale_device_list` failure is not a
+refusal: it is swallowed and the step is retried at the next connection (`rate_limited` also emits `rateLimited`). `stop()` is
 idempotent: it acknowledges what is already safe, closes the socket with 1000, cancels every timer and waits for the
 queue work in progress.
 
@@ -1316,12 +1321,14 @@ the identity key may add itself to the list; that is the trust that linking tran
 
 **Logout** `logout({ wipe? })`: stops the client, then publishes the list without this device (skipped when it is the
 only device: the list stays as it is, §8.9), then `DELETE /v1/devices/<own id>`, then cleans locally. A failure of
-either call does not stop the local logout; the old device id is remembered as `leftoverDeviceId` and removed at the
-next login. There is a single slot: a second failed logout before a login replaces it. A `401` during logout counts as
+either call does not stop the local logout; without `wipe` the old device id is remembered as `leftoverDeviceId` and
+removed at the next login. There is a single slot: a second failed logout before a login replaces it. A `401` during logout counts as
 already revoked. Local cleanup (also what 4001, 4002 and `401` do) removes the token, the device id, every `session/`,
 `prekey/` and `held/` record and the stored envelopes of queued messages (they belong to the old device's sessions and
 are encrypted again after the next login), and keeps the identity, contacts, messages, `seen` markers and the outbox.
-`wipe: true` deletes every key of the store instead.
+`wipe: true` deletes every key of the store instead, after the server calls and without recording a leftover: if the
+list publish or the `DELETE` failed (for example offline), the device row and its token stay live on the server, nothing
+remembers them, and the device keeps counting toward the 64-device limit.
 
 **Device list operations** (the primitives plan 06 builds on). Every list read is verified with the account's identity
 key (`bad_response` otherwise).
@@ -1341,7 +1348,7 @@ next connection.
 | Initial one-time prekeys | 100 at sign-up and at each login (`initialOneTimePreKeys`). |
 | Top-up | If `GET /v1/keys/count` reports fewer than 20 (`preKeyLowWater`), upload 80 more (`preKeyTopUp`); ids continue from the stored counter. |
 | Signed prekey rotation | When the current one is more than 7 days old (`signedPreKeyRotateMs`): the new key, the retirement of the old (`retiredAt`) and the counters are stored in one batch before the upload. A failed upload is retried first at the next run. |
-| Retired signed prekey | The private key is kept until 31 days after `retiredAt` (`retiredSignedPreKeyKeepMs`), because envelopes wait up to 30 days (§9.4); a key is therefore usable for decryption for about 38 days after its creation. |
+| Retired signed prekey | The private key is kept until 31 days after `retiredAt` (`retiredSignedPreKeyKeepMs`), because envelopes wait up to 30 days (§9.4); a key is therefore usable for decryption for at least about 38 days after its creation (it is retired when the upkeep next runs after it passes 7 days, so possibly later). |
 | `seen` markers | Pruned after 30 days (`seenTtlMs`), by a scan at most once an hour of clock time during a receive. |
 
 New private keys and counters are always stored before they are uploaded, so a failed upload loses no key.
@@ -1386,7 +1393,7 @@ stored content.
    argument is a candidate for a later plan.
 5. **Events are not replayed after a crash** between the receive batch and the acknowledgement (§10.2). Apps read
    history at startup.
-6. **The `seen` TTL (30 days) is shorter than the about 38-day window in which a signed prekey can still decrypt a
+6. **The `seen` TTL (30 days) is shorter than the window (at least about 38 days) in which a signed prekey can still decrypt a
    message** (§10.7). A stored envelope redelivered after its marker was pruned is caught only by the ratchet.
 7. **A replayed old type-2 message whose id is in `seen` still writes its session**, which can make a stale session
    `current` (a hardening candidate). A damaged local session or prekey record makes every envelope that needs it fail
@@ -1403,17 +1410,20 @@ stored content.
 13. **`devices.remove` is idempotent**, so a mistyped id resolves silently. **There is no own-list high-water mark**:
     the client accepts any own list that verifies under its identity key, including an older one or none, so a hostile
     server can have a fresh list signed from it (a plan 06 note).
-14. **A lost `login` or `confirm` reply can leave an orphan device or a pending identity.** A pending identity is
+14. **`logout({ wipe: true })` while the server is unreachable leaves a live device.** The store is emptied before any
+    leftover is recorded, so a failed list publish or `DELETE` leaves the device row and its token valid on the
+    server and forgotten locally; it counts toward the 64-device limit until the owner removes it from another device.
+15. **A lost `login` or `confirm` reply can leave an orphan device or a pending identity.** A pending identity is
     recovered by `login` (§10.7); an orphan device from a lost `login` reply is not tracked. Only one `leftoverDeviceId`
     is remembered.
-15. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection without
+16. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection without
     `signedOut` (the call owns the outcome) and can leave the started run stuck until `stop()`. Known and minor.
-16. **Padding is not enforced to be minimal** and a byte-order mark is accepted (§10.1). Both are harmless to security.
-17. **`Transport.connect(handlers)` has no token argument**; the client sends the auth frame itself. An `OrbitError`'s
+17. **Padding is not enforced to be minimal** and a byte-order mark is accepted (§10.1). Both are harmless to security.
+18. **`Transport.connect(handlers)` has no token argument**; the client sends the auth frame itself. An `OrbitError`'s
     `message` equals its `code`.
-18. **`src/` is platform-neutral by rule**: the `platform-rules` test fails on `node:`, `Buffer`, `process.`, `console.`
+19. **`src/` is platform-neutral by rule**: the `platform-rules` test fails on `node:`, `Buffer`, `process.`, `console.`
     or `require(` in any source file. The IndexedDB and SQLite adapters are later plans.
-19. **A hostile server is handled defensively.** Every reply is validated (`bad_response` otherwise), only a `204`
+20. **A hostile server is handled defensively.** Every reply is validated (`bad_response` otherwise), only a `204`
     counts as a delivered send, and garbage never reaches the store; `test/hostile-server.test.ts` drives each endpoint
     the client calls (challenge, account creation and confirmation, salt, login, devices, device list, key count,
     bundles and sends).
