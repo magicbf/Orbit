@@ -343,6 +343,33 @@ describe('connection', () => {
     expect((await d.client.account.status()).state).toBe('signed_out');
   });
 
+  it('a 4001 while a login call is unsettled ends the run: a later start() tries again', async () => {
+    const c = await signedUp();
+    const r = listen(c);
+    await start(c, r);
+    // Hold the queue so that the login call is still unsettled when the close arrives.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const blocker = c.core.queue.run(() => gate);
+    const login = c.client.account.login({ username: c.username, password: c.password, code: '123456' });
+    const token = (await account(c)).token!;
+    expect((await world.makeTransport().request({ method: 'DELETE', path: '/v1/devices/1', token })).status).toBe(204);
+    await expect.poll(() => r.state(), WAIT).toBe('offline');
+    release();
+    await blocker;
+    // Signed in already: the login call itself is refused, and it owned the close (no `signedOut` from it).
+    await rejectsWith(login, 'invalid_state');
+    expect(r.signedOut).toBe(0);
+    expect(c.clock.pendingTimers()).toBe(0);
+
+    // The run did not survive the close: start() runs again, meets the revoked token and signs out.
+    await rejectsWith(c.client.start(), 'invalid_credentials');
+    await expect.poll(() => r.signedOut, WAIT).toBe(1);
+    expect((await c.client.account.status()).state).toBe('signed_out');
+    await rejectsWith(c.client.start(), 'not_signed_in');
+    expect(c.clock.pendingTimers()).toBe(0);
+  });
+
   it('4000 replaced: the older instance reports it and does not reconnect', async () => {
     const c = await signedUp();
     const r = listen(c);

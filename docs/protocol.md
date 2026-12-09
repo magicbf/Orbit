@@ -1288,7 +1288,8 @@ cancelled by `stop()`.
 | 4003, 4004, 1006, 1009, 1011, any other code, a failed connect, a missing `ready` | State `offline`, reconnect with backoff. |
 
 A `401` to any request that carries the token is treated like 4001: `signedOut`, once per revoked token. A `401` that a
-login or logout in progress meets belongs to that call and is not a revocation.
+login or logout in progress meets belongs to that call and is not a revocation; a 4001 or 4002 during such a call
+still stops the run (§10.9, item 16).
 
 **Reconnect backoff:** 1, 2, 4, 8, 16, then 30 s (`reconnectBaseMs`, `reconnectMaxMs`), each multiplied by a random
 factor from 1 to 1.2. The count resets after a connection that stayed `ready` for at least 10 s
@@ -1423,8 +1424,9 @@ stored content.
 15. **A lost `login` or `confirm` reply can leave an orphan device or a pending identity.** A pending identity is
     recovered by `login` (§10.7); an orphan device from a lost `login` reply is not tracked. Only one `leftoverDeviceId`
     is remembered.
-16. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection without
-    `signedOut` (the call owns the outcome) and can leave the started run stuck until `stop()`. Known and minor.
+16. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection and ends the
+    run without `signedOut` and without the local sign-out (the call owns the outcome). The stored token stays until
+    the next request meets its `401`: a later `start()` runs again, is refused and then signs out.
 17. **Padding is not enforced to be minimal** and a byte-order mark is accepted (§10.1). Both are harmless to security.
 18. **`Transport.connect(handlers)` has no token argument**; the client sends the auth frame itself. An `OrbitError`'s
     `message` equals its `code`.

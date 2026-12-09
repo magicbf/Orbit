@@ -120,7 +120,11 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     signOutScheduled = true;
     void core.queue
       .run(async () => {
-        if (accountCalls > 0) return;
+        // A login or logout started meanwhile owns the outcome; the run still ends (the token is gone).
+        if (accountCalls > 0) {
+          void halt();
+          return;
+        }
         const a = await loadAccount(store);
         if (a === undefined || a.token === null) return;
         await signedOut();
@@ -170,8 +174,13 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
 
   const hooks = {
     onSignedOut: () => {
-      // 4001 or 4002: the server ended this device's session.
-      if (accountCalls === 0) onUnauthorized();
+      // 4001 or 4002: the server ended this device's session. The connection has stopped itself; the run ends with
+      // it even when a login or logout call owns the outcome, so that a later `start()` begins again.
+      if (accountCalls > 0) {
+        void halt();
+        return;
+      }
+      onUnauthorized();
     },
     onReplaced: () => {
       // Stopped first, so a `start()` from the handler connects again.
