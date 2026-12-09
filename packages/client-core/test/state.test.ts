@@ -194,6 +194,14 @@ describe('account helpers', () => {
     await expect(requireSignedIn(store)).rejects.toMatchObject({ code: 'not_signed_in' });
   });
 
+  it('requireSignedIn rejects a token or device id that is missing or not the right type', async () => {
+    const store = new MemoryStore();
+    for (const bad of [{ token: undefined }, { token: 5 }, { deviceId: undefined }, { deviceId: '1' }]) {
+      await store.batch([put(keys.account, { ...account, ...bad })]);
+      await expect(requireSignedIn(store)).rejects.toMatchObject({ code: 'not_signed_in' });
+    }
+  });
+
   it('requireSignedIn returns the account with a device id and token', async () => {
     const store = new MemoryStore();
     await store.batch([put(keys.account, account)]);

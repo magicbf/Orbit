@@ -55,7 +55,7 @@ const bundleBody = {
   ],
 };
 const devicesBody = { devices: [{ id: 1, createdAt: 10 }], deviceList: list, deviceListVersion: 3 };
-const session = { token: 'T'.repeat(43), deviceId: 1 };
+const session = { token: b64(5), deviceId: 1 };
 const challengeBody = { challenge: 'abc', difficultyBits: 12, expiresAt: 99 };
 const totpBody = { totp: { secret: 'SECRET', otpauthUri: 'otpauth://x' } };
 
@@ -270,13 +270,43 @@ describe('bad_response for wrong-shaped 2xx bodies', () => {
       ...wrong,
       { token: 5, deviceId: 1 },
       { token: '', deviceId: 1 },
-      { token: 't' },
+      { token: 't', deviceId: 1 },
+      { token: b64(5, 31), deviceId: 1 },
+      { token: b64(5, 33), deviceId: 1 },
+      { token: `${b64(5).slice(0, 40)}\r\n!`, deviceId: 1 },
+      { token: `${b64(5).slice(0, 41)}\n\n`, deviceId: 1 },
+      { token: `${b64(5)}=`, deviceId: 1 },
+      { token: 'T'.repeat(43), deviceId: 1 },
+      { token: b64(5) },
       { token: 't', deviceId: '1' },
       { token: 't', deviceId: -1 },
       { token: 't', deviceId: 4_294_967_296 },
     ];
     await expectBad((a) => a.confirmAccount(confirmReq), bad);
     await expectBad((a) => a.login({ username: 'a', authKey: 'k', code: '1' }), bad);
+  });
+
+  it('ids outside 0..2^32-1 are bad_response, 2^32-1 is accepted', async () => {
+    const dl = (ids: number[]) => ({ ...list, deviceIds: ids });
+    const dev = (n: number) => ({ ...devicesBody, devices: [{ id: n, createdAt: 1 }] });
+    const bdev = (n: number) => ({ ...bundleBody, devices: [{ deviceId: n, signedPreKey: spk }] });
+    const bspk = (n: number) => ({ ...bundleBody, devices: [{ deviceId: 1, signedPreKey: { ...spk, id: n } }] });
+    const botp = (n: number) => ({
+      ...bundleBody,
+      devices: [{ deviceId: 1, signedPreKey: spk, oneTimePreKey: { id: n, publicKey: b64(4) } }],
+    });
+    for (const n of [2 ** 32, 2 ** 53]) {
+      await expectBad((a) => a.devices(), [dev(n), { ...devicesBody, deviceList: dl([1, n]) }]);
+      await expectBad((a) => a.bundle('bob'), [{ ...bundleBody, deviceList: dl([n]) }, bdev(n), bspk(n), botp(n)]);
+    }
+    const max = 2 ** 32 - 1;
+    expect(await make(() => ok(dev(max))).api.devices()).toMatchObject({ devices: [{ id: max }] });
+    expect(await make(() => ok({ ...devicesBody, deviceList: dl([1, max]) })).api.devices()).toMatchObject({
+      deviceList: { deviceIds: [1, max] },
+    });
+    for (const body of [bdev(max), bspk(max), botp(max), { ...bundleBody, deviceList: dl([max]) }]) {
+      expect(await make(() => ok(body)).api.bundle('bob')).toMatchObject({ identityKey: bundleBody.identityKey });
+    }
   });
 
   it('challenge, createAccount, salt', async () => {

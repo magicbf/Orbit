@@ -161,7 +161,7 @@ export function loadAccount(store: Store): Promise<AccountRecord | undefined> {
 
 export async function requireSignedIn(store: Store): Promise<AccountRecord & { deviceId: number; token: string }> {
   const a = await loadAccount(store);
-  if (a === undefined || a.deviceId === null || a.token === null) throw new OrbitError('not_signed_in');
+  if (a === undefined || typeof a.deviceId !== 'number' || typeof a.token !== 'string') throw new OrbitError('not_signed_in');
   return a as AccountRecord & { deviceId: number; token: string };
 }
 

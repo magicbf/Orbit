@@ -43,6 +43,10 @@ function isUint(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 }
 
+function isU32(v: unknown): v is number {
+  return isUint(v) && v <= 0xffff_ffff;
+}
+
 function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
@@ -67,7 +71,7 @@ function bad(): never {
 }
 
 function parseSignedPreKey(v: unknown): SignedPreKeyWire {
-  if (!isRec(v) || !isUint(v['id']) || !isB64(v['publicKey']) || !isB64(v['signature'])) return bad();
+  if (!isRec(v) || !isU32(v['id']) || !isB64(v['publicKey']) || !isB64(v['signature'])) return bad();
   return { id: v['id'], publicKey: v['publicKey'], signature: v['signature'] };
 }
 
@@ -77,7 +81,7 @@ function parseDeviceList(v: unknown): SignedDeviceListWire {
     typeof v['username'] !== 'string' ||
     !isUint(v['version']) ||
     !Array.isArray(v['deviceIds']) ||
-    !v['deviceIds'].every(isUint) ||
+    !v['deviceIds'].every(isU32) ||
     !isB64(v['signature'])
   ) {
     return bad();
@@ -86,11 +90,11 @@ function parseDeviceList(v: unknown): SignedDeviceListWire {
 }
 
 function parseBundleDevice(v: unknown): BundleDeviceWire {
-  if (!isRec(v) || !isUint(v['deviceId'])) return bad();
+  if (!isRec(v) || !isU32(v['deviceId'])) return bad();
   const signedPreKey = parseSignedPreKey(v['signedPreKey']);
   const otp = v['oneTimePreKey'];
   if (otp === undefined) return { deviceId: v['deviceId'], signedPreKey };
-  if (!isRec(otp) || !isUint(otp['id']) || !isB64(otp['publicKey'])) return bad();
+  if (!isRec(otp) || !isU32(otp['id']) || !isB64(otp['publicKey'])) return bad();
   return { deviceId: v['deviceId'], signedPreKey, oneTimePreKey: { id: otp['id'], publicKey: otp['publicKey'] } };
 }
 
@@ -106,7 +110,7 @@ function parseBundle(v: unknown): BundleResponse {
 function parseDevices(v: unknown): DevicesResponse {
   if (!isRec(v) || !Array.isArray(v['devices']) || !isUint(v['deviceListVersion'])) return bad();
   const devices = v['devices'].map((d: unknown) => {
-    if (!isRec(d) || !isUint(d['id']) || !isUint(d['createdAt'])) return bad();
+    if (!isRec(d) || !isU32(d['id']) || !isUint(d['createdAt'])) return bad();
     return { id: d['id'], createdAt: d['createdAt'] };
   });
   const list = v['deviceList'];
@@ -118,7 +122,8 @@ function parseDevices(v: unknown): DevicesResponse {
 }
 
 function parseSession(v: unknown): SessionResponse {
-  if (!isRec(v) || !isStr(v['token']) || !isUint(v['deviceId']) || v['deviceId'] > 0xffff_ffff) return bad();
+  // A token is 32 random bytes as canonical base64url; anything else could corrupt the Authorization header.
+  if (!isRec(v) || !isB64(v['token']) || decodeB64(v['token'])?.length !== 32 || !isU32(v['deviceId'])) return bad();
   return { token: v['token'], deviceId: v['deviceId'] };
 }
 
@@ -221,6 +226,7 @@ export class Api {
     try {
       token = await this.getToken();
     } catch {
+      // A local store failure is transient and the send is retried later, like a lost connection.
       return { kind: 'network' };
     }
     let res: TransportResponse;
