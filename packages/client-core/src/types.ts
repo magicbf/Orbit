@@ -75,3 +75,9 @@ export interface ClientEvents {
   replaced: Record<string, never>;
   rateLimited: { retryAfterSeconds: number };
 }
+
+/** `client.devices.list`: the account's devices (`self` marks this one) and its verified list (null before any). */
+export interface DeviceListing {
+  devices: { id: number; createdAt: number; self: boolean }[];
+  list: { version: number; deviceIds: number[] } | null;
+}

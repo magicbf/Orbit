@@ -113,15 +113,16 @@ function sameIds(a: number[], b: number[]): boolean {
 
 /**
  * Reads, verifies and republishes the own device list. `next` gets the listed ids and the server's device rows and
- * returns the ids to publish, or null when nothing needs publishing. Up to `TIMING.staleRetries` attempts on
- * `stale_device_list`, re-reading each time.
+ * returns the ids to publish, or null when nothing needs publishing (it may throw to refuse). Up to
+ * `TIMING.staleRetries` attempts on `stale_device_list`, re-reading each time. Returns the list it published (at the
+ * version it replaced plus one), or null when `next` found nothing to publish.
  */
-async function republish(
+export async function republish(
   core: Core,
   username: string,
   identity: IdentityKeyPair,
   next: (listed: number[], rows: number[]) => number[] | null,
-): Promise<void> {
+): Promise<{ previous: number; version: number; ids: number[] } | null> {
   // `staleRetries` is the total number of attempts, the first one included.
   for (let attempt = 0; attempt < TIMING.staleRetries; attempt++) {
     const res = await core.api.devices();
@@ -130,10 +131,11 @@ async function republish(
       cur.ids,
       res.devices.map((d) => d.id),
     );
-    if (ids === null) return;
+    if (ids === null) return null;
     try {
-      await core.api.putDeviceList(listWire(identity, username, cur.version + 1, ids));
-      return;
+      const wire = listWire(identity, username, cur.version + 1, ids);
+      await core.api.putDeviceList(wire);
+      return { previous: cur.version, version: wire.version, ids: wire.deviceIds };
     } catch (e) {
       if (code(e) !== 'stale_device_list') throw e;
     }

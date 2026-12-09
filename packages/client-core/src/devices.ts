@@ -1,0 +1,101 @@
+import { LIMITS } from '@orbit/protocol';
+import { republish, verifiedList } from './account';
+import type { Core } from './core';
+import { OrbitError } from './errors';
+import { storedIdentity } from './prekeys';
+import { del, keys, put, readJson, requireSignedIn, type ContactRecord } from './state';
+import type { DeviceListing, StoreOp } from './types';
+
+const MAX_DEVICE_ID = 0xffffffff;
+
+function isDeviceId(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_DEVICE_ID;
+}
+
+/** 1 to `LIMITS.maxDevices` distinct device ids; anything else is `invalid_request`. */
+function checkIds(ids: unknown): asserts ids is number[] {
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > LIMITS.maxDevices) throw new OrbitError('invalid_request');
+  if (!ids.every(isDeviceId) || new Set(ids).size !== ids.length) throw new OrbitError('invalid_request');
+}
+
+/** The account's devices and its list, verified with the own identity key (`bad_response` when it does not verify). */
+export async function listDevices(core: Core): Promise<DeviceListing> {
+  const account = await requireSignedIn(core.store);
+  const identity = storedIdentity(account.identityPrivateKey);
+  const res = await core.api.devices();
+  const list = verifiedList(account.username, identity, res);
+  return {
+    devices: res.devices
+      .map((d) => ({ id: d.id, createdAt: d.createdAt, self: d.id === account.deviceId }))
+      .sort((x, y) => x.id - y.id),
+    list: res.deviceList === null ? null : { version: list.version, deviceIds: list.ids },
+  };
+}
+
+/**
+ * Inside the queue: publishes `ids` as the own list at the server's version plus one (stale retries included). Every
+ * id must be a device of this account (`unknown_device`, checked against the server's rows, and again by the server).
+ */
+export async function publishList(core: Core, ids: unknown): Promise<void> {
+  checkIds(ids);
+  const account = await requireSignedIn(core.store);
+  const published = await republish(core, account.username, storedIdentity(account.identityPrivateKey), (_listed, rows) => {
+    if (ids.some((id) => !rows.includes(id))) throw new OrbitError('unknown_device');
+    return ids;
+  });
+  if (published !== null) await forgetDevices(core, account.username, account.deviceId, published, null);
+}
+
+/**
+ * Inside the queue: removes another device of this account. The list without it goes first (the DELETE would make
+ * the server close the device's socket, and a list naming a removed device makes every sender meet a 409), then the
+ * local sessions with it and the cached own device set forget it, then the device row is deleted (which revokes its
+ * token: its socket closes with 4001 and it signs out). An id that is neither a device nor listed is `unknown_device`.
+ */
+export async function removeDevice(core: Core, deviceId: unknown): Promise<void> {
+  if (!isDeviceId(deviceId)) throw new OrbitError('invalid_request');
+  const account = await requireSignedIn(core.store);
+  const own = account.deviceId;
+  if (deviceId === own) throw new OrbitError('invalid_request');
+  const published = await republish(core, account.username, storedIdentity(account.identityPrivateKey), (listed, rows) => {
+    if (!listed.includes(deviceId) && !rows.includes(deviceId)) throw new OrbitError('unknown_device');
+    if (!listed.includes(deviceId)) return null;
+    const ids = listed.filter((id) => id !== deviceId);
+    // A list is never empty; this device is always one of the account's devices.
+    return ids.length > 0 ? ids : [own];
+  });
+  await forgetDevices(core, account.username, own, published, deviceId);
+  await core.api.deleteDevice(deviceId);
+}
+
+/**
+ * Brings the own-username contact cache (which holds the other devices, never this one) in line with a published
+ * list: devices no longer listed leave the deliverable set; the cached version moves to the new one only when the
+ * cache was current and the list adds no device (then the new deliverable set is known exactly; otherwise the next
+ * sync copy recovers through a 409). `removed` also loses its sessions.
+ */
+async function forgetDevices(
+  core: Core,
+  username: string,
+  own: number,
+  published: { previous: number; version: number; ids: number[] } | null,
+  removed: number | null,
+): Promise<void> {
+  const { store } = core;
+  const ops: StoreOp[] = [];
+  if (removed !== null && (await store.get(keys.session(username, removed))) !== undefined) {
+    ops.push(del(keys.session(username, removed)));
+  }
+  const contact = await readJson<ContactRecord>(store, keys.contact(username));
+  if (contact !== undefined) {
+    const keep = (id: number): boolean => id !== removed && (published === null || published.ids.includes(id));
+    const deviceIds = contact.deviceIds.filter(keep);
+    const current =
+      published !== null &&
+      contact.listVersion === published.previous &&
+      published.ids.every((id) => id === own || contact.deviceIds.includes(id));
+    const next: ContactRecord = { ...contact, deviceIds, listVersion: current ? published.version : contact.listVersion };
+    if (JSON.stringify(next) !== JSON.stringify(contact)) ops.push(put(keys.contact(username), next));
+  }
+  if (ops.length > 0) await store.batch(ops);
+}

@@ -5,12 +5,13 @@ import { systemClock } from './clock';
 import { Connection, upkeep } from './connection';
 import type { Core } from './core';
 import { Emitter } from './emitter';
+import { listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
-import type { ClientEvents, Clock, IdentityStatus, Message, Store, Transport } from './types';
+import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, Store, Transport } from './types';
 
 export interface ClientOptions {
   store: Store;
@@ -80,6 +81,21 @@ export interface OrbitClient {
     status(username: string): Promise<IdentityStatus>;
     accept(username: string): Promise<void>;
     reject(username: string): Promise<void>;
+  };
+  /**
+   * The account's own device list (the low-level operations plan 06 builds on). Every list read is verified with the
+   * account's identity key (`bad_response` otherwise); all reject with `not_signed_in` without a session.
+   * - `list`: the server's device rows (`self` marks this device) and its list.
+   * - `publishList`: publishes `deviceIds` (1 to 64 distinct ids, `invalid_request` otherwise) at the server's version
+   *   plus one, up to 3 attempts on `stale_device_list`; an id that is no device of the account is `unknown_device`.
+   * - `remove`: another device only (this one is `invalid_request`; an id neither listed nor a device is
+   *   `unknown_device`): publishes the list without it, forgets the local sessions with it, then deletes it on the
+   *   server, which signs it out.
+   */
+  devices: {
+    list(): Promise<DeviceListing>;
+    publishList(deviceIds: number[]): Promise<void>;
+    remove(deviceId: number): Promise<void>;
   };
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void;
 }
@@ -258,6 +274,21 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       reject: async (username) => {
         const u = identityName(username);
         await serial(() => rejectIdentity(core, u));
+      },
+    },
+    devices: {
+      list: async () => {
+        await initCrypto();
+        return listDevices(core);
+      },
+      publishList: (deviceIds) => serial(() => publishList(core, deviceIds)),
+      remove: async (deviceId) => {
+        try {
+          await serial(() => removeDevice(core, deviceId));
+        } finally {
+          // The cached own device set may have changed: a sync copy waiting on it goes again.
+          outbox.wake();
+        }
       },
     },
     on: (name, fn) => core.events.on(name, fn),
