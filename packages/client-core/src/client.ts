@@ -1,12 +1,15 @@
 import { initCrypto } from '@orbit/crypto';
+import { normalizeUsername } from '@orbit/protocol';
 import * as account from './account';
 import { Api } from './api';
 import { systemClock } from './clock';
 import type { Core } from './core';
 import { Emitter } from './emitter';
+import { OrbitError } from './errors';
+import { conversationsOf, messagesOf, type Conversation } from './history';
 import { SerialQueue } from './serial-queue';
 import { keys, loadAccount, readJson, type PendingSignupRecord } from './state';
-import type { ClientEvents, Clock, Store, Transport } from './types';
+import type { ClientEvents, Clock, Message, Store, Transport } from './types';
 
 export interface ClientOptions {
   store: Store;
@@ -30,7 +33,17 @@ export interface OrbitClient {
     logout(o?: { wipe?: boolean }): Promise<void>;
     status(): Promise<AccountStatus>;
   };
+  /** Local history: conversations with at least one message, newest first. */
+  conversations(): Promise<Conversation[]>;
+  /** Local history of one conversation, ascending; `before` is a `Message.cursor`, `limit` 1 to 500 (default 50). */
+  messages(username: string, o?: { before?: string; limit?: number }): Promise<Message[]>;
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void;
+}
+
+function conversationName(username: string): string {
+  const u = normalizeUsername(username);
+  if (u === null) throw new OrbitError('invalid_request');
+  return u;
 }
 
 export function createClientInternals(o: ClientOptions): { client: OrbitClient; core: Core } {
@@ -63,6 +76,8 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       logout: (opts) => serial(() => account.logout(core, opts)),
       status: () => account.accountStatus(core),
     },
+    conversations: () => conversationsOf(store),
+    messages: async (username, o) => messagesOf(store, conversationName(username), o),
     on: (name, fn) => core.events.on(name, fn),
   };
   return { client, core };

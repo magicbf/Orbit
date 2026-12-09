@@ -129,7 +129,8 @@ export async function ensurePreKeys(core: Core): Promise<void> {
   await write([]);
 }
 
-function storedIdentity(identityPrivateKey: string): IdentityKeyPair {
+/** The account's identity key pair; a damaged stored key is `invalid_state`. */
+export function storedIdentity(identityPrivateKey: string): IdentityKeyPair {
   try {
     return identityFromPrivateKey(fromBase64Url(identityPrivateKey));
   } catch {

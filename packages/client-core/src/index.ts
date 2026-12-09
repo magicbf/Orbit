@@ -9,5 +9,6 @@ export * from './fetch-transport';
 export * from './state';
 export * from './api';
 export * from './recipients';
+export * from './history';
 export * from './core';
 export * from './client';

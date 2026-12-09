@@ -9,6 +9,7 @@ import { createClientInternals, type OrbitClient } from '../../src/client';
 import type { Core } from '../../src/core';
 import { createFetchTransport } from '../../src/fetch-transport';
 import { MemoryStore } from '../../src/memory-store';
+import { processEnvelope, type ReceiveOutcome } from '../../src/receive';
 import { keys, loadAccount, put, type AccountRecord } from '../../src/state';
 import { ControlledTransport } from './controlled-transport';
 import { CrashStore } from './crash-store';
@@ -152,4 +153,9 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
     },
   };
   return world;
+}
+
+/** Runs `processEnvelope` for `c` inside its queue, as the connection manager does. */
+export function receive(c: TestClient, envelope: Uint8Array, opts?: { heldKey?: string }): Promise<ReceiveOutcome> {
+  return c.core.queue.run(() => processEnvelope(c.core, envelope, opts));
 }

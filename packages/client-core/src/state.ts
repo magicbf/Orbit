@@ -1,3 +1,4 @@
+import { deserializeSession, serializeSession, type Session } from '@orbit/crypto';
 import { OrbitError } from './errors';
 import type { Message, Store, StoreOp } from './types';
 
@@ -183,4 +184,34 @@ export function newContact(username: string): ContactRecord {
     nextHeld: 0,
     lastMessage: null,
   };
+}
+
+/** The public form of a stored message; `cursor` is the part of its key after the conversation prefix. */
+export function toMessage(r: MessageRecord): Message {
+  const m: Message = {
+    id: r.id,
+    conversation: r.conversation,
+    direction: r.direction,
+    body: r.body,
+    at: r.at,
+    cursor: keys.message(r.conversation, r.at, r.id).slice(keys.messagePrefix(r.conversation).length),
+    status: r.status,
+  };
+  if (r.reason !== null) m.reason = r.reason;
+  return m;
+}
+
+/** Sessions are stored in `serializeSession` form. */
+export async function loadSession(store: Store, u: string, deviceId: number): Promise<Session | undefined> {
+  const text = await store.get(keys.session(u, deviceId));
+  if (text === undefined) return undefined;
+  try {
+    return deserializeSession(text);
+  } catch {
+    throw new OrbitError('invalid_state');
+  }
+}
+
+export function putSession(u: string, deviceId: number, session: Session): StoreOp {
+  return { type: 'put', key: keys.session(u, deviceId), value: serializeSession(session) };
 }
