@@ -5,3 +5,4 @@ export * from './memory-store';
 export * from './emitter';
 export * from './serial-queue';
 export * from './constants';
+export * from './fetch-transport';
