@@ -1,6 +1,6 @@
 # Orbit plan 04: `client-core` (headless 1:1 messaging client)
 
-Status: draft, awaiting owner approval. Parent spec: `2026-12-08-orbit-design.md` (§5.1, §5.4, §5.5, §5.6, §5.13,
+Status: approved by owner. Parent spec: `2026-12-08-orbit-design.md` (§5.1, §5.4, §5.5, §5.6, §5.13,
 build order step 3). Builds on plan 01 (crypto core), plan 02 (server accounts) and plan 03 (message relay,
 `docs/protocol.md` §8 and §9).
 
