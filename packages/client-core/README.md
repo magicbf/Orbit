@@ -1,0 +1,160 @@
+# @orbit/client-core
+
+The headless client of Orbit, an end-to-end encrypted messenger. It signs a user up, logs them in, keeps their keys
+and sends and receives one-to-one text messages through an Orbit server. It has no UI and no platform code: the app
+supplies a `Store` (where state lives) and a `Transport` (how to reach the server), and everything else, including
+never losing or duplicating a message across crashes, lost connections and device-list changes, is done here.
+
+It builds on `@orbit/crypto` (the cryptography) and `@orbit/protocol` (the wire types). The rules it follows are in
+[docs/protocol.md](../../docs/protocol.md) section 10; the server API is sections 8 and 9. `src/` uses only standard
+platform APIs (`fetch`, `WebSocket`, timers) and no `node:*` module, so it runs in browsers and Node 22.
+
+## Usage
+
+```ts
+import { createClient, createFetchTransport, MemoryStore } from '@orbit/client-core';
+
+const client = createClient({
+  store: new MemoryStore(), // tests and examples only; real apps pass an encrypted adapter (see "Store")
+  transport: createFetchTransport('https://orbit.example.com'),
+});
+await client.init(); // loads libsodium and the stored state; makes no request
+
+// Sign-up takes two calls: the authenticator code comes in between.
+const { recoveryCode, totp } = await client.account.signUpBegin({ username: 'alice', password });
+// Show recoveryCode once (it is never stored) and totp.otpauthUri to the user, then ask for the 6-digit code.
+await client.account.signUpConfirm({ password, code });
+
+client.on('message', ({ message }) => console.log(message.conversation, message.body));
+client.on('sent', ({ id, status, reason }) => console.log(id, status, reason));
+client.on('identityChanged', ({ username }) => askTheUser(username));
+
+await client.start(); // connects, delivers the outbox, reconnects with backoff until stop()
+const { id } = await client.send('bob', 'hello'); // returns once saved locally as queued
+const history = await client.messages('bob', { limit: 50 });
+await client.stop();
+```
+
+Later runs: `init()`, then `start()` (an already signed-in account needs no login). After `logout`, or on a device
+that still holds the identity, `client.account.login({ username, password, code })` signs in again. A brand-new device
+cannot log in yet (`identity_required`): linking and recovery come in a later plan.
+
+### API
+
+| Call | What it does |
+|---|---|
+| `createClient({ store, transport, clock? })` | A client. `clock` is `{ now(), setTimeout(fn, ms) }`, default the system clock. |
+| `init()` | Loads libsodium and checks the stored state. No network. |
+| `account.signUpBegin / signUpConfirm / login / logout({ wipe? }) / status()` | Account lifecycle. `logout` removes the token, device id, sessions and prekeys and keeps identity, contacts and history; `wipe: true` removes everything. `status()` gives `signed_out`, `pending_signup` or `signed_in`. |
+| `start()` / `stop()` | Run and stop the connection, the outbox and the prekey upkeep. `stop()` is idempotent and waits for work in progress. `start()` rejects with `not_signed_in` without an account. |
+| `send(username, text)` | Queues a text (1 to 8 000 UTF-16 units) and returns `{ id }`. Delivery is in the background. |
+| `retry(id)` / `discard(id)` | Put a `failed` message back to `queued`; delete a `queued` or `failed` message. |
+| `conversations()` / `messages(username, { before?, limit? })` | Local history. `before` is a message `cursor`; `limit` is 1 to 500 (default 50). |
+| `identity.status / accept / reject(username)` | Identity pinning: see "Identity changes". |
+| `devices.list() / publishList(ids) / remove(id)` | Low-level device-list operations for the linking plan. |
+| `on(event, fn)` | Subscribes; returns an unsubscribe function. |
+
+Usernames are normalised to lowercase. A `message` is `{ id, conversation, direction: 'in' | 'out', body, at, cursor,
+status: 'received' | 'queued' | 'sent' | 'failed', reason? }`.
+
+### Identity changes
+
+The first key seen for a contact is pinned. If it later differs (from a bundle or from an incoming message), the contact
+becomes `changed`, `identityChanged` fires, sends to that user wait (`queued`, reason `identity_changed`) and incoming
+messages from the new key are held, not shown. Show the user `identity.status(username)` and then call `identity.accept`
+(pin the new key, store the held messages, let queued messages go) or `identity.reject` (drop the held messages, fail the
+queued ones). The first message from a stranger pins whatever key it carries; there is no out-of-band verification in this
+plan (protocol section 10.4).
+
+## Store
+
+```ts
+interface Store {
+  get(key: string): Promise<string | undefined>;
+  list(prefix: string): Promise<{ key: string; value: string }[]>; // ascending key order
+  batch(ops: ({ type: 'put'; key: string; value: string } | { type: 'del'; key: string })[]): Promise<void>;
+}
+```
+
+- `batch` must be **atomic and durable when it resolves**: after a crash either every operation is visible or none is.
+  The no-loss and no-duplicate guarantees rest on this. Reject the promise if the write failed.
+- `list` returns every entry whose key starts with `prefix`, in ascending key order (`''` lists everything).
+- Values are JSON strings. The store holds the identity private key, the access token, session and prekey private keys
+  and the message texts in the clear, so **adapters must encrypt at rest** (web: a non-extractable WebCrypto key over
+  IndexedDB; mobile: SQLCipher with the key in the platform keystore). Key names contain usernames; treat them as
+  sensitive as well.
+- `MemoryStore` is the in-memory implementation for tests and examples. The key namespaces are listed in protocol
+  section 10.8.
+
+## Transport
+
+```ts
+interface Transport {
+  request(req: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; token?: string; body?: unknown }):
+    Promise<{ status: number; body: unknown; retryAfterSeconds?: number }>;
+  connect(handlers: { open(): void; frame(text: string): void; close(code: number, reason: string): void; error(): void }):
+    { send(text: string): void; close(code?: number): void };
+}
+```
+
+- `request` rejects only for a network failure (no response). Every HTTP response, 4xx and 5xx included, resolves.
+  `body` is the parsed JSON, or `undefined` when empty or not JSON; `retryAfterSeconds` is the `Retry-After` header.
+  `token`, when given, is sent as `Authorization: Bearer <token>`.
+- `connect` opens the WebSocket of the relay (`/v1/messages/ws`). It takes no token: the client sends the auth frame
+  itself when `open` fires. Text frames go to `frame`; `close` receives the close code.
+- `createFetchTransport(baseUrl, { fetch?, WebSocket?, requestTimeoutMs? })` implements both over the global `fetch`
+  and `WebSocket` (browsers and Node 22). The request timeout defaults to 30 s.
+
+## Events
+
+| Event | Payload | When |
+|---|---|---|
+| `message` | `{ message }` | An incoming message, or a sync copy of a message sent from another device of the account, is stored. |
+| `sent` | `{ id, conversation, status, reason? }` | An outgoing message changes status (`queued`, `sent`, `failed`) or its queued reason. |
+| `connection` | `{ state }` | `connecting`, `online` (the server sent `ready`) or `offline`. |
+| `identityChanged` | `{ username }` | A contact's key changed; once per change until decided. |
+| `undecryptable` | `{ reason }` | An envelope was dropped: `unreadable` or `unsupported` (unknown content version or kind). |
+| `signedOut` | `{}` | The server revoked this device's token (4001, 4002 or a `401`); the local session was removed. |
+| `replaced` | `{}` | Another instance of this device connected (4000); this client stopped. |
+| `rateLimited` | `{ retryAfterSeconds }` | The server answered `429` with a wait. |
+
+Events are notifications, not a log: after a crash between storing a message and acknowledging it they are not
+replayed. Read `conversations()` and `messages()` at startup. A handler that throws does not affect the client.
+
+## Errors
+
+Calls reject with `OrbitError`, whose `code` is stable and whose `message` equals the code. It never contains keys,
+tokens, passwords, usernames or message text. `retryAfterSeconds` is set when the server sent one.
+
+| Code | Meaning |
+|---|---|
+| The server's codes | `invalid_request`, `invalid_credentials`, `invalid_pow`, `username_unavailable`, `version_conflict`, `stale_device_list`, `duplicate_prekey`, `too_many_devices`, `unknown_device`, `bad_signature`, `too_large`, `rate_limited`, `not_found`, `queue_full`, `busy`, `internal` (protocol section 8.3) pass through. `invalid_request` is also raised locally for a bad username, text, id or argument. |
+| `network` | No response was received. |
+| `bad_response` | The server's answer was malformed, did not verify, or was inconsistent (including a device list or bundle that fails verification). |
+| `not_signed_in` | The call needs a signed-in account. |
+| `identity_required` | `login` on a store that does not hold this account's identity key. |
+| `unknown_recipient` | The recipient does not exist. In this plan it is a `reason` on a failed message and a failure of the bundle fetch, not something `send()` throws. |
+| `invalid_state` | The call does not fit the current state: `retry` on a message that is not `failed`, `discard` of a `sent` message, `accept` or `reject` for a contact that is not `changed`, `signUpBegin` over an existing account, or a stored record that does not parse. |
+| `identity_changed`, `cancelled` | Reserved in the code list. In this plan `identity_changed` appears only as a message `reason`, and `cancelled` is not raised. |
+
+Outgoing message `reason` values: `network`, `server`, `busy`, `rate_limited`, `queue_full`, `stale_device_list`,
+`no_devices`, `identity_changed` (queued), and `unknown_recipient`, `rejected`, `identity_changed` (failed). The
+timings are in protocol section 10.5.
+
+## Tests
+
+The tests run the client against the real server (`apps/server`, on an ephemeral port) and a real Postgres, with two or
+three clients, each on its own `MemoryStore`. Postgres 16 must be running and `TEST_DATABASE_URL` must point at it; with
+it unset the tests fail with a clear message (see the root README for starting Postgres and creating the role):
+
+```
+export TEST_DATABASE_URL=postgres://orbit_test:orbit_test@127.0.0.1:5432/postgres
+pnpm --filter @orbit/client-core test        # vitest run
+pnpm --filter @orbit/client-core typecheck   # src and test projects
+```
+
+Besides the unit tests there are a crash matrix (a store wrapper that stops at a chosen operation), a hostile-server
+suite, a three-client scenario, a log scan that finds no username, token, key or plaintext, and a platform-rules test
+that fails if `src/` uses `node:`, `Buffer`, `process.`, `console.` or `require(`.
+
+Licensed under AGPL-3.0-only.

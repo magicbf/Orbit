@@ -1,12 +1,13 @@
-# Orbit protocol reference (`@orbit/crypto` plan 01, HTTP API plan 02, message relay plan 03)
+# Orbit protocol reference (`@orbit/crypto` plan 01, HTTP API plan 02, message relay plan 03, client behaviour plan 04)
 
 This is the reference for auditors and for the implementers of plans 02–05. Sections 1–7 describe the code in
 `packages/crypto/src` as it is. Section 8 describes the HTTP layer of `apps/server` and `packages/protocol` (plan 02). Section 9 describes the message relay (plan 03): prekey bundles, sending, and the
-WebSocket that delivers queued envelopes.
+WebSocket that delivers queued envelopes. Section 10 describes what `packages/client-core` (plan 04) does with them: the
+inner message format and the rules for receiving, sending, pinning identities and keeping the keys supplied.
 Where this document and the code disagree, the code wins and this document has a bug.
 
 Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations ·
-8 HTTP API (plan 02) · 9 Message relay (plan 03)
+8 HTTP API (plan 02) · 9 Message relay (plan 03) · 10 Client behaviour (plan 04)
 
 ## 1. Conventions
 
@@ -1049,3 +1050,370 @@ envelopes or bodies, and close reasons are fixed words.
 11. **A closing unauthenticated socket holds its slot until the TCP connection is gone**, up to the 5 000 ms close
     handshake timeout, so a burst of failed authentications can briefly exhaust the caps for that IP prefix (8) or
     for everyone (256).
+
+## 10. Client behaviour (plan 04)
+
+This section describes `packages/client-core` (`@orbit/client-core`) and `packages/protocol/src/content.ts`: what the
+headless client puts inside the sealed-sender envelope of §4.9, and the rules it follows around the HTTP API (§8) and
+the relay (§9). It states what the code does; the package README is the usage guide. Time comes from an injected
+clock. All numbers are in `packages/client-core/src/constants.ts` (`TIMING`) and `CONTENT` in `content.ts`.
+
+### 10.1 Inner content format
+
+The plaintext of the ratchet message inside a sealed-sender envelope is a padded JSON record.
+
+```
+{"v":1,"id":<string>,"t":<integer>,"kind":"text","body":<string>,"syncTo":<string, optional>}
+```
+
+| Field | Rule |
+|---|---|
+| `v` | `1`. Any other value is not a version-1 content. |
+| `id` | 16 random bytes as unpadded base64url: exactly 22 characters, the last one one of `A Q g w` (canonical encoding). The message id; it names the message in the sender's outbox and in the receiver's `seen` marker (§10.2). |
+| `t` | The sender's message time in milliseconds, a non-negative safe integer. It is the sender's own `at` (§10.2). The receiver does not use it for ordering. |
+| `kind` | `"text"`. No other kind exists yet. |
+| `body` | 1 to 8 000 UTF-16 code units (`CONTENT.maxBodyUnits`), well formed: a lone surrogate is invalid. |
+| `syncTo` | Optional. A normalised (lowercase) valid username. Present only on a sync copy to the sender's own other device, and names the conversation the message belongs to (§10.2). |
+
+Fields are written in the order `v`, `id`, `t`, `kind`, `body`, `syncTo` and checked without coercion.
+
+**Padding.** The JSON text is encoded as UTF-8, then one `0x80` byte, then `0x00` bytes up to the next multiple of 256
+bytes (`CONTENT.padBucket`). The shortest result that fits is always produced, so the encoded length is
+`⌈(json + 1) / 256⌉ × 256`.
+
+**Decoding.** `decodeContent` returns `null` (and never throws) unless: the length is a non-zero multiple of 256; after
+removing trailing `0x00` bytes the last byte is `0x80`; the rest is strict UTF-8 holding a JSON object; `v` is `1`; and
+every field above is valid. Fields it does not know are ignored. Two non-minimal forms are accepted: more padding
+blocks than needed, and a UTF-8 byte-order mark before the JSON. `encodeContent` throws `RangeError` for an invalid
+field.
+
+**Unknown `v` or `kind`**, and any other content that does not decode, is reported to the app as `undecryptable` with
+reason `unsupported`, and the envelope is acknowledged and dropped (§10.2). A newer client therefore cannot crash an
+older one. The body of a text message is plain text; the client does no markup.
+
+### 10.2 Receive and send atomicity
+
+Everything that touches ratchet state or the stored records (send, receive, identity decisions, outbox bookkeeping)
+runs one job at a time through a single serial queue. Sessions are changed on in-memory copies and written back
+inside a `batch` (§10.8). Network requests of the outbox run outside the queue.
+
+**Receive.** For each `envelope` frame the client opens the sealed-sender envelope, decrypts, decodes the content and
+then writes, in **one `batch`**: the updated session record, the message, the `seen/<sender>/<id>` marker, the
+deletion of the consumed one-time prekey, the contact record (first-seen pin, last message) and, when the job
+replays a held envelope (§10.4), the deletion of that held record. Events (`message`, `identityChanged`,
+`undecryptable`) fire only after the batch has resolved. An envelope id is acknowledged only after that, on the socket
+it arrived on, so:
+
+- A crash before the batch means no acknowledgement and a redelivery.
+- A crash after the batch and before the acknowledgement means a redelivery. The ratchet rejects most replays
+  (`duplicate_message`), and the `seen` marker catches a message id that was already shown; both are acknowledged
+  without a second copy. A `seen` hit still writes the session and deletes the one-time prekey that the envelope used.
+- A store failure acknowledges nothing for that envelope; the socket is dropped and the server redelivers after the
+  reconnect.
+- Unreadable envelopes (not openable, not decryptable, an invalid sender name, a bad sync copy) and unsupported
+  content are acknowledged and dropped, with `undecryptable` (`unreadable` or `unsupported`). Nothing is written for
+  them, so the ratchet and the one-time prekey stay as they were.
+
+Acknowledgements are coalesced: the ids of a socket are sent in `ack` frames (at most 100 ids, `LIMITS.maxAckIds`) once
+that socket's queued envelopes have all been processed, or when 100 ids have been collected. A crash inside such a
+window can redeliver up to about 99 envelopes that are already stored; they come back as duplicates. Events are
+**not** replayed after a crash between the batch and the acknowledgement: apps read history (`conversations()`,
+`messages()`) at startup and treat events as notifications.
+
+**Sessions.** A remote device's sessions are stored as `SessionRecord { current, previous }` with at most 2 previous
+sessions. Encryption always uses `current`. A type-1 message is tried against `current` and then each previous
+session; a type-2 message whose base key equals a retained session's base key (bytes 33 to 64 of the body, §4.5) is
+decrypted with that session, and any other type-2 message starts a responder session from the stored prekeys. The
+session that decrypts becomes `current` and the old current moves to the front of `previous` (the oldest beyond 2 is
+dropped). This is how two devices that start a session with each other at the same moment still read each other's
+messages.
+
+**Own devices.** An envelope whose sender is the account's own username is accepted only from another device
+(never this one), only if the session's remote identity key equals the account's identity key, and only with `syncTo`
+naming another user. It is stored as an outgoing message (`direction: 'out'`, status `sent`) in the `syncTo`
+conversation and does not touch that contact's pin. A `syncTo` on a message from anyone else is unsupported.
+
+**Message time.** A stored message's `at` is `max(now, lastMessage.at + 1)` for its conversation, in both directions,
+so messages stored within one clock tick keep their order. The sender uses the same rule for the `t` it sends. The
+message key is `message/<conversation>/<at padded to 15 digits>-<id>`.
+
+**Send.** `send()` validates the text locally (normalised username other than the account's own, 1 to 8 000 units,
+well formed: `invalid_request` otherwise), then writes in **one `batch`** the message (`queued`), its outbox entry and
+the contact's last message, and returns the id. Delivery is the outbox's job:
+
+1. For every device that has no stored envelope yet, it encrypts on an in-memory copy of the session and writes, in
+   **one `batch`**, the advanced sessions, the sealed envelopes (in the outbox entry) and the contact cache. Only
+   then does it `POST /v1/messages/<username>`. A ratchet counter is therefore never used twice, whatever happens to
+   the request.
+2. Only a `204` counts as delivered: one `batch` marks the message `sent` and drops the stored envelopes. Any other
+   `2xx` proves nothing and leaves the message queued (reason `server`).
+3. After a lost reply, a timeout or any transient failure the entry stays and the retry sends the **same envelope
+   bytes**. A second copy that reaches the recipient is rejected by their ratchet (§9.3 "Duplicates") and the message
+   id is a second guard.
+4. A new session is built from a fetched bundle (consuming one of the recipient's one-time prekeys); its first
+   envelope is type 2 and is stored like any other, so a retry never builds a second session.
+
+**Sync copies.** After the main leg is delivered, a second leg for the sender's own account is added (`syncTo` set,
+target the own username). It encrypts for the account's other deliverable devices (the cached set minus this device,
+learnt from `GET /v1/bundles/<own username>`). While no other device is known, each send first does one
+`GET /v1/devices` (verified with the account's identity key) to find out whether one has appeared; if only this device
+exists the leg is dropped without a bundle fetch. Sync legs of all entries are processed after the main legs of the
+pass. A `404` or other `4xx` on a sync leg drops the leg; the message is already `sent`.
+
+### 10.3 Recipients and verification
+
+**What is cached** per contact (`contact/<username>`): the pinned identity key, its state (`trusted` or `changed`), the
+new key while `changed`, the last verified device-list version, the deliverable device ids of the last bundle, the held
+envelope counters and the last message. Bundle fetches are limited (60 an hour, 30 distinct users an hour, §9.7), so a
+send uses the cached version and ids when every deliverable device already has a session. A bundle is fetched only
+when the contact has no pin yet, the cached set is empty, a needed device has no session, or a send got `409`.
+
+**What is verified** in every `GET /v1/bundles/<username>` answer before anything is used. The answer is checked for
+shape first (a 32-byte canonical identity key, at most 64 devices, canonical base64url, one-time prekey ids of at
+least 1), then:
+
+1. The signed list names the requested username.
+2. The identity key matches the pin (§10.4). A different key is a `changed` verdict and nothing else in the answer is
+   trusted.
+3. `verifyDeviceList(identityKey, list, cachedVersion)` (§4.12): the signature verifies and the version is not below
+   the cached one (`stale_device_list` from the crypto layer is reported as `bad_response`).
+4. Every device in the bundle is in the verified list and appears once (a device the server added is `bad_response`),
+   and `verifyPreKeyBundle` accepts the signed prekey signature of each. A listed device without published keys is
+   simply absent; the bundle's devices are the deliverable set. A device without a one-time prekey starts a session
+   without one.
+
+Any failure is `bad_response`; the message stays queued (reason `server`) and nothing reaches the store. The own
+account's key is the exception to pinning: a bundle for the own username under another identity key is `bad_response`,
+never `changed`. Own-device lists read for `devices.*` and `login` are verified with the account's identity key in the
+same way.
+
+**`409 stale_device_list`.** The recipient's device set changed since the cached version. Within one delivery step the
+client makes up to 3 attempts in total (`TIMING.staleRetries`, so at most 2 refetches): it refetches and verifies the
+bundle, keeps the stored envelopes of devices that are still deliverable, drops those of devices that are not (their
+counter simply goes unused), creates the missing ones in one batch and repeats the POST with the new version. After
+the third refusal the message stays `queued` with reason `stale_device_list` and the usual backoff (§10.5).
+
+### 10.4 Identity pinning
+
+The first identity key seen for a username is pinned: from a verified bundle when the user starts the conversation, or
+from the first message received when someone writes first. A message from a pinned contact must come from the pinned
+key.
+
+| Event | Effect |
+|---|---|
+| A bundle under another key (send path) | The contact becomes `changed` with the new key; `identityChanged` fires once on the transition; the message waits (`queued`, reason `identity_changed`, no timer). Nothing is sent to the new key. |
+| An incoming message from another key | **Held**: its sealed envelope bytes are stored (`held/<username>/<n>`), nothing is decrypted into the store, the session and the one-time prekey it used are left untouched, the envelope is acknowledged, and `identityChanged` fires once per transition. At most 10 are held per contact (`TIMING.maxHeldPerContact`); further ones are acknowledged and dropped. A redelivery of an already held envelope does not use another slot. |
+| `identity.accept(username)` | One `batch` pins the most recently seen new key (`changedKey` is last-wins), clears the cached device set, deletes every session with that user, drops the stored envelopes of its outbox entries (they are encrypted again) and lets queued messages go. Then each held envelope goes through the normal receive path in its own batch, oldest first. An accept interrupted before its replay finished is resumed at `start()`. Messages already `failed` stay so until `retry`. |
+| `identity.reject(username)` | One `batch` deletes the held envelopes and turns every queued message to that user into `failed` (reason `identity_changed`). The outbox entries stay, so `retry` after a later `accept` sends them. The contact stays `changed`: new sends wait and new envelopes from the new key are held again. |
+
+`accept` and `reject` need a `changed` contact (`invalid_state` otherwise); `accept` also resumes a replay that an
+earlier accept left open. `identity.status` is a local read.
+
+**The stranger limitation.** The sender name inside a sealed envelope is not authenticated (§7), and the server offers
+no way to check it without consuming a prekey. A first message from a username with no pin therefore pins whatever
+key it presents (trust on first use, with no out-of-band verification in this plan). Plan 07 puts strangers into
+message requests that are checked before they are accepted. The same holds for the first bundle of a contact the user
+starts: it is pinned as served, which a hostile server could abuse on first contact.
+
+On the server as it stands, no route changes an identity key, so an honest server never produces a change. The feature
+protects against a hostile server, a forged claim and the identity reset that plan 06 adds. It is stricter than the
+parent design, which blocks only verified contacts, because no verified state exists yet.
+
+### 10.5 Outbox states and timings
+
+A message is `queued`, `sent` or `failed`. `queued` messages carry a `reason` and are retried by a timer or by the
+user; `failed` messages wait for `retry` or `discard`. A `sent` event (`id`, `conversation`, `status`, `reason`) fires
+on every change of status **or** reason, including a queued message whose reason changes; it does not fire again for an
+unchanged reason. `discard` emits nothing.
+
+| Outcome | Message | Reason | Wait before the next attempt |
+|---|---|---|---|
+| `204` | `sent` (a sync leg follows) | none | attempts reset to 0 |
+| Network failure, timeout, local store read failure | `queued` | `network` | 5 s, doubling per failed attempt, at most 5 min (`outboxRetryBaseMs`, `outboxRetryMaxMs`) |
+| `5xx`, a `2xx` other than `204`, a bad or unverifiable bundle, a damaged session | `queued` | `server` | same backoff |
+| `503 busy` | `queued` | `busy` | same backoff |
+| `429 rate_limited` | `queued` | `rate_limited` | at least `Retry-After` (1 s if absent), and the whole loop pauses for it (in memory); `rateLimited` fires |
+| `429 queue_full` | `queued` | `queue_full` | at least 60 s (`queueFullMinWaitMs`) |
+| `409 stale_device_list` on the third attempt (§10.3) | `queued` | `stale_device_list` | same backoff |
+| A recipient with no deliverable device | `queued` | `no_devices` | same backoff |
+| The contact is `changed` (§10.4) | `queued` | `identity_changed` | none; waits for the user |
+| `404` (`not_found`) | `failed` | `unknown_recipient` | waits for `retry` |
+| Any other `4xx` | `failed` | `rejected` | waits for `retry` |
+| `identity.reject` | `failed` | `identity_changed` | waits for `retry` |
+| `401` | unchanged | | the loop stops; the client signs out (§10.6) |
+
+Rules:
+
+- Entries are delivered in `at` order and an entry never overtakes an earlier **queued** one to the same recipient.
+  A `failed` message holds nothing back, so a message that is retried manually arrives after later messages to the
+  same recipient.
+- `retry(id)` puts a `failed` message back to `queued` (backoff reset, `sent` event) and delivers at once, unless a
+  `429` pause is still running. `discard(id)` deletes a `queued` or `failed` message with its entry and envelopes; it
+  cannot recall a POST already in flight. Both reject with `invalid_state` for a `sent` or unknown id.
+- When the connection reaches `ready` (§10.6), entries delayed by reason `network` become due at once; their attempt
+  counts stay, so the backoff keeps growing if they fail again. Other delays stand.
+- A `429` on a bundle or device-list `GET` pauses the whole loop too, not only the entry it belongs to.
+- A transient failure of a `GET` (bundle, own devices) is handled like the matching POST outcome.
+- There is no automatic expiry: a `queued` message stays until it succeeds, fails or is discarded.
+- A refusal of a sync leg (`404`, other `4xx`) drops that leg; a transient failure delays the entry as above while the
+  message stays `sent`.
+
+### 10.6 Connection and close codes
+
+`start()` finishes open login steps (§10.7), runs the prekey upkeep (§10.7), replays an interrupted `identity.accept`,
+starts the outbox and then connects. It rejects with `not_signed_in` without an account and with the server's code when
+a setup step is refused; a network failure is not a refusal and is retried at the next connection. `stop()` is
+idempotent: it acknowledges what is already safe, closes the socket with 1000, cancels every timer and waits for the
+queue work in progress.
+
+The client opens `GET /v1/messages/ws`, sends `{"type":"auth","token"}` when the socket opens (the transport's
+`connect` takes no token), and expects `ready` within 10 s of the attempt (`readyTimeoutMs`), else it closes and
+reconnects. It accepts only the three server frames of §9.5 in exactly their shape; any other frame, a frame over
+1 048 576 characters, or an envelope before `ready` is ignored. A repeated envelope id on one socket is ignored.
+`queue_empty` flushes the acknowledgements and schedules the upkeep once for that connection.
+
+| Close | Handling |
+|---|---|
+| 4000 replaced | Stop, no reconnect, emit `replaced`. A later `start()` connects again. |
+| 4001 revoked, 4002 unauthorized | Stop, no reconnect, forget the session locally (§10.7), emit `signedOut`. |
+| 4003, 4004, 1006, 1009, 1011, any other code, a failed connect, a missing `ready` | State `offline`, reconnect with backoff. |
+
+A `401` to any request that carries the token is treated like 4001: `signedOut`, once per revoked token. A `401` that a
+login or logout in progress meets belongs to that call and is not a revocation.
+
+**Reconnect backoff:** 1, 2, 4, 8, 16, then 30 s (`reconnectBaseMs`, `reconnectMaxMs`), each multiplied by a random
+factor from 1 to 1.2. The count resets after a connection that stayed `ready` for at least 10 s
+(`stableConnectionMs`) and at `start()`. The outbox also retries on its own timer while the socket is down. The
+`connection` event reports `connecting`, `online` (at `ready`) and `offline`.
+
+### 10.7 Account lifecycle and prekey upkeep
+
+**Sign-up** takes two calls because the authenticator code comes between them. `signUpBegin` refuses with
+`invalid_state` while any account record exists (signed in or out; `logout({ wipe: true })` first). It generates the
+salt, the recovery code and the identity key pair, derives the password and recovery keys, encrypts the backup
+(`{v:1, identityPrivateKey}`) with the backup key, solves the proof of work (a challenge above 32 bits is
+`bad_response`), posts `/v1/accounts`, and stores `pending-signup` (username, salt, identity private key, the already
+encrypted backup). The recovery code is returned once and never stored; the password is never stored, so
+`signUpConfirm` asks for it again. `signUpConfirm` posts `/v1/accounts/confirm` with the signed prekey id 1, 100
+one-time prekeys (ids 1 to 100), the signed device list `[1]` at version 1 and the backup, requires device id 1 in
+the answer, and stores the account and the keys in one batch. A reload between the two steps resumes; calling
+`signUpBegin` again with the pending record present replaces it (the server expires the old pending account). If the
+reply to `/v1/accounts` is lost nothing is stored and the name stays held until the pending sign-up expires (§8.9,
+item 9).
+
+**Login on a device that holds the identity.** The identity private key is not on the server, so `login` works only
+if the store already holds this account's identity (a signed-out account of that username, or a pending sign-up);
+otherwise it rejects with `identity_required` (a brand-new device needs plan 06). Steps: `POST /v1/auth/salt`,
+`POST /v1/login`; a fresh signed prekey and 100 one-time prekeys for the new device id are stored with the account
+(`setup: 'keys'`); then `completeSetup` (1) uploads them (`PUT /v1/keys`, at most 100 one-time prekeys per request;
+`duplicate_prekey` for a chunk already uploaded is ignored), then (2) reads `GET /v1/devices`, verifies the list with the
+identity key, and publishes a list at the next version that names this device and drops a leftover device id
+(`PUT /v1/device-list`, up to 3 attempts on `stale_device_list`), then (3) deletes the leftover device, and only then
+marks the setup complete. An open step is finished at the next `start()`. Logging in with a pending sign-up whose
+confirm reply was lost works the same way, after the server's list is verified under the pending identity (otherwise
+the new device is deleted again); it removes device 1, which was created but whose token was lost. A device holding
+the identity key may add itself to the list; that is the trust that linking transfers in plan 06.
+
+**Logout** `logout({ wipe? })`: stops the client, then publishes the list without this device (skipped when it is the
+only device: the list stays as it is, §8.9), then `DELETE /v1/devices/<own id>`, then cleans locally. A failure of
+either call does not stop the local logout; the old device id is remembered as `leftoverDeviceId` and removed at the
+next login. There is a single slot: a second failed logout before a login replaces it. A `401` during logout counts as
+already revoked. Local cleanup (also what 4001, 4002 and `401` do) removes the token, the device id, every `session/`,
+`prekey/` and `held/` record and the stored envelopes of queued messages (they belong to the old device's sessions and
+are encrypted again after the next login), and keeps the identity, contacts, messages, `seen` markers and the outbox.
+`wipe: true` deletes every key of the store instead.
+
+**Device list operations** (the primitives plan 06 builds on). Every list read is verified with the account's identity
+key (`bad_response` otherwise).
+
+- `devices.list()` returns the server's device rows (`self` marks this one) and the verified list.
+- `devices.publishList(ids)` publishes 1 to 64 distinct ids at the server's version plus one (up to 3 attempts); an id
+  that is not a device of the account is `unknown_device`. It can publish a list that does not name this device.
+- `devices.remove(id)` removes another device: it republishes the list without it, then `DELETE`s the device (the
+  server signs it out), then forgets the local sessions with it and the cached own device set. It is idempotent: an id
+  that is neither listed nor a device resolves silently, so a mistyped id looks like success.
+
+**Prekey upkeep** runs at `start()` and once per connection after `queue_empty`; a transient failure is retried at the
+next connection.
+
+| Item | Rule |
+|---|---|
+| Initial one-time prekeys | 100 at sign-up and at each login (`initialOneTimePreKeys`). |
+| Top-up | If `GET /v1/keys/count` reports fewer than 20 (`preKeyLowWater`), upload 80 more (`preKeyTopUp`); ids continue from the stored counter. |
+| Signed prekey rotation | When the current one is more than 7 days old (`signedPreKeyRotateMs`): the new key, the retirement of the old (`retiredAt`) and the counters are stored in one batch before the upload. A failed upload is retried first at the next run. |
+| Retired signed prekey | The private key is kept until 31 days after `retiredAt` (`retiredSignedPreKeyKeepMs`), because envelopes wait up to 30 days (§9.4); a key is therefore usable for decryption for about 38 days after its creation. |
+| `seen` markers | Pruned after 30 days (`seenTtlMs`), by a scan at most once an hour of clock time during a receive. |
+
+New private keys and counters are always stored before they are uploaded, so a failed upload loses no key.
+
+### 10.8 Storage requirements
+
+The client keeps all state in a `Store`: a string key-value store with `get`, `list(prefix)` (ascending key order)
+and `batch(ops)` of `put` and `del`. `batch` must be **atomic and durable when it resolves**: after a crash every
+operation is visible or none is. The client's guarantees in §10.2 depend on it. Values are JSON; binary fields are
+unpadded base64url. Keys use fixed-width decimal numbers so that key order equals numeric order.
+
+The store holds the identity private key, the access token, session and prekey private keys and the message texts in
+the clear. **Adapters must encrypt at rest** (web: a non-extractable WebCrypto key over IndexedDB; mobile: SQLCipher
+with the key in the platform keystore). Key names contain usernames, so they are sensitive too. `MemoryStore` is for
+tests and examples only.
+
+| Key | Holds |
+|---|---|
+| `account` | Username, device id, token, identity private key, setup step, next prekey ids, signed-prekey upload state, backup version, `leftoverDeviceId`. |
+| `pending-signup` | Username, salt, identity private key and encrypted backup of an unconfirmed sign-up. |
+| `prekey/signed/<id>`, `prekey/otp/<id>` | Signed prekeys (current and retired, with `retiredAt`) and unspent one-time prekeys, with their private keys. |
+| `contact/<username>` | The pin, state, cached list version and device ids, held counters, last message (§10.3, §10.4). |
+| `session/<username>/<device id>` | A `SessionRecord` (§10.2). |
+| `message/<conversation>/<at>-<id>` | The message: text, direction, status, reason. |
+| `seen/<sender>/<id>` | Receive-side dedup marker with its time. |
+| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason. |
+| `held/<username>/<n>` | A held sealed envelope (§10.4). |
+
+A record that does not parse, or a session that does not deserialize, is `invalid_state`; error values never carry
+stored content.
+
+### 10.9 Known limitations (plan 04)
+
+1. **A stranger's claimed username is not verified.** A first message pins whatever key it presents (§10.4). Plan 07
+   closes this with message requests.
+2. **Identity change is exercised only by tests and a hostile server** until plan 06, because the honest server never
+   changes an identity key (§10.4).
+3. **A brand-new device cannot join.** `login` needs the identity key already in the store (`identity_required`);
+   linking and recovery are plan 06.
+4. **`identity.accept` takes no expected key.** It pins the most recently held key (`changedKey` is last-wins), so a
+   forger who can inject a newer held key between `status()` and `accept()` changes what is pinned. An expected-key
+   argument is a candidate for a later plan.
+5. **Events are not replayed after a crash** between the receive batch and the acknowledgement (§10.2). Apps read
+   history at startup.
+6. **The `seen` TTL (30 days) is shorter than the about 38-day window in which a signed prekey can still decrypt a
+   message** (§10.7). A stored envelope redelivered after its marker was pruned is caught only by the ratchet.
+7. **A replayed old type-2 message whose id is in `seen` still writes its session**, which can make a stale session
+   `current` (a hardening candidate). A damaged local session or prekey record makes every envelope that needs it fail
+   with `invalid_state` permanently: the envelope is never acknowledged and the connection keeps dropping.
+8. **Acknowledgements are coalesced**, so a crash can redeliver up to about 99 stored envelopes as duplicates.
+9. **No automatic expiry of queued messages**; text only; one device-list version cached per contact; no history for
+   new devices.
+10. **A `429` on a bundle or device-list `GET` pauses the whole outbox loop**, not only the recipient's entries
+    (§10.5). The pause is in memory; each entry's own delay is stored.
+11. **`failed` messages do not block later ones**, so a manually retried message arrives after messages sent later.
+    `discard` cannot recall a POST already in flight, and only a `204` counts as delivered (any other `2xx` keeps the
+    message queued and sends it again).
+12. **Accounts with no other known device pay one extra `GET /v1/devices` per send** to discover new own devices.
+13. **`devices.remove` is idempotent**, so a mistyped id resolves silently. **There is no own-list high-water mark**:
+    the client accepts any own list that verifies under its identity key, including an older one or none, so a hostile
+    server can have a fresh list signed from it (a plan 06 note).
+14. **A lost `login` or `confirm` reply can leave an orphan device or a pending identity.** A pending identity is
+    recovered by `login` (§10.7); an orphan device from a lost `login` reply is not tracked. Only one `leftoverDeviceId`
+    is remembered.
+15. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection without
+    `signedOut` (the call owns the outcome) and can leave the started run stuck until `stop()`. Known and minor.
+16. **Padding is not enforced to be minimal** and a byte-order mark is accepted (§10.1). Both are harmless to security.
+17. **`Transport.connect(handlers)` has no token argument**; the client sends the auth frame itself. An `OrbitError`'s
+    `message` equals its `code`.
+18. **`src/` is platform-neutral by rule**: the `platform-rules` test fails on `node:`, `Buffer`, `process.`, `console.`
+    or `require(` in any source file. The IndexedDB and SQLite adapters are later plans.
+19. **A hostile server is handled defensively.** Every reply is validated (`bad_response` otherwise), only a `204`
+    counts as a delivered send, and garbage never reaches the store; `test/hostile-server.test.ts` drives each endpoint
+    the client calls (challenge, account creation and confirmation, salt, login, devices, device list, key count,
+    bundles and sends).
