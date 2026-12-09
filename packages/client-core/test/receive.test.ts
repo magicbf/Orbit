@@ -1,12 +1,25 @@
-import { generateIdentityKeyPair, openSealedSender, randomBytes, sealSender, toBase64Url } from '@orbit/crypto';
+import {
+  createInitiatorSession,
+  equal,
+  generateIdentityKeyPair,
+  openSealedSender,
+  randomBytes,
+  sealSender,
+  sessionEncrypt,
+  toBase64Url,
+  type Bytes,
+} from '@orbit/crypto';
 import { encodeContent } from '@orbit/protocol';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
-import { ensurePreKeys } from '../src/prekeys';
+import { ensurePreKeys, storedIdentity } from '../src/prekeys';
 import {
   keys,
   listJson,
   loadAccount,
+  loadSessions,
+  putSessions,
+  requireSignedIn,
   newContact,
   put,
   readJson,
@@ -83,6 +96,32 @@ async function contactOf(c: TestClient, u: string): Promise<ContactRecord | unde
 
 async function accountIdentity(c: TestClient): Promise<ReturnType<typeof generateIdentityKeyPair>> {
   return (await RawPeer.ownDevice(c.store, 1)).identity;
+}
+
+/**
+ * What the send path (Task 11) does: encrypt with the current session to `peer` (a new initiator session from the
+ * peer's own bundle when `initiate`, the old current kept as previous), store the sessions, seal the result.
+ */
+async function clientSend(c: TestClient, peer: RawPeer, text: string, o: { initiate?: boolean } = {}): Promise<Bytes> {
+  const a = await requireSignedIn(c.store);
+  const stored = await loadSessions(c.store, peer.username, peer.deviceId);
+  let current = stored?.current;
+  let previous = stored?.previous ?? [];
+  if (o.initiate === true) {
+    if (current !== undefined) previous = [current, ...previous];
+    current = createInitiatorSession(storedIdentity(a.identityPrivateKey), peer.ownBundle());
+  }
+  if (current === undefined) throw new Error('no session');
+  const content = encodeContent({ id: newMessageId(), t: 1, kind: 'text', body: text });
+  const { session, type, body } = sessionEncrypt(current, content);
+  await c.store.batch([putSessions(peer.username, peer.deviceId, { current: session, previous })]);
+  return sealSender(peer.identity.signing.publicKey, { senderUsername: c.username, senderDeviceId: a.deviceId, type, body });
+}
+
+async function baseKeysOf(c: TestClient, u: string, deviceId = 1): Promise<{ current: Bytes; previous: Bytes[] }> {
+  const s = await loadSessions(c.store, u, deviceId);
+  if (s === undefined) throw new Error('no sessions');
+  return { current: s.current.baseKey, previous: s.previous.map((p) => p.baseKey) };
 }
 
 const isKind = (op: StoreOp, type: 'put' | 'del', prefix: string): boolean => op.type === type && op.key.startsWith(prefix);
@@ -343,7 +382,7 @@ describe('receive', () => {
     let snapshot = await c.store.snapshot();
     expect(await receive(c, own.next('no target').envelope)).toBe('dropped');
     expect(await c.store.snapshot()).toEqual(snapshot);
-    expect(ev.undecryptable).toHaveLength(1);
+    expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
     expect(ev.message).toEqual([]);
 
     // Another identity claiming the account's username: dropped.
@@ -353,8 +392,17 @@ describe('receive', () => {
     snapshot = await c.store.snapshot();
     expect(await receive(c, forged.envelope)).toBe('dropped');
     expect(await c.store.snapshot()).toEqual(snapshot);
-    expect(ev.undecryptable).toHaveLength(1);
+    expect(ev.undecryptable).toEqual([{ reason: 'unreadable' }]);
     expect(ev.message).toEqual([]);
+
+    // A copy that claims to come from this very device: dropped.
+    ev.clear();
+    const self = await RawPeer.ownDevice(c.store, (await requireSignedIn(c.store)).deviceId);
+    const looped = self.first(await self.bundleOf(c.store), 'loop', { syncTo: bob });
+    snapshot = await c.store.snapshot();
+    expect(await receive(c, looped.envelope)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect(ev.undecryptable).toEqual([{ reason: 'unreadable' }]);
     expect((await c.client.messages(bob)).map((m) => m.body)).toEqual(['sent from my phone']);
   });
 
@@ -380,6 +428,16 @@ describe('receive', () => {
     expect(contact).toMatchObject({ identityKey: pinned, state: 'changed', changedKey: toBase64Url(impostor.identity.signing.publicKey), heldCount: 1 });
     expect((await c.client.conversations()).find((x) => x.username === peer.username)?.identity).toBe('changed');
 
+    // A redelivery of the held envelope (a crash before the ack) does not spend another slot.
+    const batches = c.store.batches.length;
+    expect(await receive(c, first.envelope)).toBe('held');
+    // Replaying the held record while the key is still not accepted keeps that record.
+    expect(await receive(c, first.envelope, { heldKey: keys.held(peer.username, 0) })).toBe('held');
+    expect(c.store.batches.length).toBe(batches);
+    expect(await c.store.list(keys.heldPrefix(peer.username))).toHaveLength(1);
+    expect((await contactOf(c, peer.username))?.heldCount).toBe(1);
+    expect(ev.identityChanged).toHaveLength(1);
+
     for (let i = 0; i < 9; i++) {
       expect(await receive(c, impostor.first(await impostor.bundleOf(c.store), `again ${i}`).envelope)).toBe('held');
     }
@@ -400,7 +458,7 @@ describe('receive', () => {
     expect(ev.identityChanged).toHaveLength(1);
   });
 
-  it('a held envelope is processed with heldKey in the success batch', async () => {
+  it('heldKey: stored', async () => {
     const peer = new RawPeer(peerName());
     const env = peer.first(await peer.bundleOf(c.store), 'kept').envelope;
     const heldKey = keys.held(peer.username, 0);
@@ -411,9 +469,153 @@ describe('receive', () => {
     const before = c.store.batches.length;
     expect(await receive(c, env, { heldKey })).toBe('stored');
     expect(c.store.batches.slice(before)).toHaveLength(1);
-    expect(c.store.batches.at(-1)?.some((op) => op.type === 'del' && op.key === heldKey)).toBe(true);
+    const ops = c.store.batches.at(-1) ?? [];
+    expect(ops.some((op) => op.type === 'del' && op.key === heldKey)).toBe(true);
+    expect(ops.filter((op) => op.key === keys.contact(peer.username))).toHaveLength(1);
+    expect(await c.store.get(heldKey)).toBeUndefined();
+    const contact = await contactOf(c, peer.username);
+    expect(contact?.heldCount).toBe(0);
+    expect(contact?.identityKey).toBe(toBase64Url(peer.identity.signing.publicKey));
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['kept']);
+  });
+
+  it('heldKey: duplicate', async () => {
+    const peer = new RawPeer(peerName());
+    const env = peer.first(await peer.bundleOf(c.store), 'already here').envelope;
+    expect(await receive(c, env)).toBe('stored');
+    const heldKey = keys.held(peer.username, 0);
+    const contact = await contactOf(c, peer.username);
+    if (contact === undefined) throw new Error('no contact');
+    await c.store.batch([
+      put(keys.contact(peer.username), { ...contact, heldCount: 1, nextHeld: 1 } satisfies ContactRecord),
+      put(heldKey, { envelope: toBase64Url(env), at: c.clock.now() } satisfies HeldRecord),
+    ]);
+    const before = c.store.batches.length;
+    expect(await receive(c, env, { heldKey })).toBe('duplicate');
+    expect(c.store.batches.slice(before)).toHaveLength(1);
     expect(await c.store.get(heldKey)).toBeUndefined();
     expect((await contactOf(c, peer.username))?.heldCount).toBe(0);
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['already here']);
+  });
+
+  it('heldKey: dropped', async () => {
+    ev.clear();
+    const u = peerName();
+    const env = randomBytes(200);
+    const heldKey = keys.held(u, 3);
+    await c.store.batch([
+      put(keys.contact(u), { ...newContact(u), heldCount: 1, nextHeld: 4 } satisfies ContactRecord),
+      put(heldKey, { envelope: toBase64Url(env), at: c.clock.now() } satisfies HeldRecord),
+    ]);
+    const before = c.store.batches.length;
+    expect(await receive(c, env, { heldKey })).toBe('dropped');
+    const batches = c.store.batches.slice(before);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.map((op) => `${op.type} ${op.key}`).sort()).toEqual([`del ${heldKey}`, `put ${keys.contact(u)}`]);
+    expect(await c.store.get(heldKey)).toBeUndefined();
+    expect(await contactOf(c, u)).toMatchObject({ heldCount: 0, nextHeld: 4 });
+    expect(ev.undecryptable).toEqual([{ reason: 'unreadable' }]);
+  });
+
+  it('crash after the batch', async () => {
+    ev.clear();
+    const peer = new RawPeer(peerName());
+    const { envelope } = peer.first(await peer.bundleOf(c.store), 'written, not acknowledged');
+    c.store.failAfterBatch((ops) => ops.some((op) => op.key.startsWith(keys.messagePrefix(peer.username))));
+    await expect(receive(c, envelope)).rejects.toThrow('crash');
+    expect(ev.message).toEqual([]);
+    // The redelivery after the restart.
+    expect(await receive(c, envelope)).toBe('duplicate');
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['written, not acknowledged']);
+    expect(ev.undecryptable).toEqual([]);
+  });
+
+  it('simultaneous initiation', async () => {
+    const peer = new RawPeer(peerName());
+    const identity = await accountIdentity(c);
+    // Both sides start a session at once: the client from the peer's bundle, the peer from the client's.
+    const toPeer = await clientSend(c, peer, 'from client', { initiate: true });
+    const clientBase = (await baseKeysOf(c, peer.username)).current;
+    const fromPeer = peer.first(await peer.bundleOf(c.store), 'from peer');
+    expect(await receive(c, fromPeer.envelope)).toBe('stored');
+    expect(peer.receive(toPeer)).toMatchObject({ type: 2, content: { body: 'from client' } });
+    // The client's own session is kept, the peer's new one is current.
+    let bases = await baseKeysOf(c, peer.username);
+    expect(equal(bases.previous[0] ?? new Uint8Array(), clientBase)).toBe(true);
+
+    // Each side follows up on its newest session; the two are different sessions.
+    const clientFollow = await clientSend(c, peer, 'client again');
+    const peerFollow = peer.next('peer again');
+    expect(openSealedSender(identity, peerFollow.envelope).type).toBe(1);
+    expect(await receive(c, peerFollow.envelope)).toBe('stored');
+    expect(peer.receive(clientFollow)).toMatchObject({ type: 1, content: { body: 'client again' } });
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['from peer', 'peer again']);
+    // The session the peer used was promoted.
+    bases = await baseKeysOf(c, peer.username);
+    expect(equal(bases.current, clientBase)).toBe(true);
+
+    // Both directions keep working.
+    expect(peer.receive(await clientSend(c, peer, 'third'))).toMatchObject({ type: 1, content: { body: 'third' } });
+    expect(await receive(c, peer.next('fourth').envelope)).toBe('stored');
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['from peer', 'peer again', 'fourth']);
+  });
+
+  it('a retained session is promoted', async () => {
+    const peer = new RawPeer(peerName());
+    expect(await receive(c, peer.first(await peer.bundleOf(c.store), 'a').envelope)).toBe('stored');
+    expect(await receive(c, peer.first(await peer.bundleOf(c.store), 'b').envelope)).toBe('stored');
+    const [newer, older] = peer.sessions;
+    if (newer === undefined || older === undefined) throw new Error('two sessions expected');
+    let bases = await baseKeysOf(c, peer.username);
+    expect(equal(bases.current, newer.baseKey)).toBe(true);
+    expect(bases.previous.map((b) => toBase64Url(b))).toEqual([toBase64Url(older.baseKey)]);
+
+    const before = c.store.batches.length;
+    expect(await receive(c, peer.next('on the older one', { session: 1 }).envelope)).toBe('stored');
+    expect(c.store.batches.slice(before)).toHaveLength(1);
+    bases = await baseKeysOf(c, peer.username);
+    expect(equal(bases.current, older.baseKey)).toBe(true);
+    expect(bases.previous.map((b) => toBase64Url(b))).toEqual([toBase64Url(newer.baseKey)]);
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['a', 'b', 'on the older one']);
+  });
+
+  it('at most two previous sessions are kept', async () => {
+    ev.clear();
+    const peer = new RawPeer(peerName());
+    for (const t of ['s1', 's2', 's3', 's4']) {
+      expect(await receive(c, peer.first(await peer.bundleOf(c.store), t).envelope)).toBe('stored');
+    }
+    const [s4, s3, s2, s1] = peer.sessions.map((s) => toBase64Url(s.baseKey));
+    const bases = await baseKeysOf(c, peer.username);
+    expect(toBase64Url(bases.current)).toBe(s4);
+    expect(bases.previous.map((b) => toBase64Url(b))).toEqual([s3, s2]);
+    expect(s1).toBeDefined();
+
+    expect(await receive(c, peer.next('on the oldest', { session: 3 }).envelope)).toBe('dropped');
+    expect(ev.undecryptable).toEqual([{ reason: 'unreadable' }]);
+    expect(await receive(c, peer.next('on the third newest', { session: 2 }).envelope)).toBe('stored');
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['s1', 's2', 's3', 's4', 'on the third newest']);
+  });
+
+  it('duplicate id on a new base key', async () => {
+    const peer = new RawPeer(peerName());
+    const first = peer.first(await peer.bundleOf(c.store), 'original');
+    expect(await receive(c, first.envelope)).toBe('stored');
+    const oldBase = (await baseKeysOf(c, peer.username)).current;
+
+    const bundle = await peer.bundleOf(c.store);
+    const otpId = bundle.oneTimePreKeyId;
+    if (otpId === undefined) throw new Error('bundle without one-time prekey');
+    const again = peer.first(bundle, 'original, resent', { id: first.id });
+    expect(await receive(c, again.envelope)).toBe('duplicate');
+    const bases = await baseKeysOf(c, peer.username);
+    expect(equal(bases.current, peer.sessions[0]?.baseKey ?? new Uint8Array())).toBe(true);
+    expect(equal(bases.previous[0] ?? new Uint8Array(), oldBase)).toBe(true);
+    expect(await c.store.get(keys.oneTimePreKey(otpId))).toBeUndefined();
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['original']);
+
+    expect(await receive(c, peer.next('on the new session').envelope)).toBe('stored');
+    expect((await c.client.messages(peer.username)).map((m) => m.body)).toEqual(['original', 'on the new session']);
   });
 
   it('history', async () => {

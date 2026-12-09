@@ -23,15 +23,17 @@ import {
   del,
   keys,
   listJson,
-  loadSession,
+  loadSessions,
+  MAX_PREVIOUS_SESSIONS,
   newContact,
   put,
-  putSession,
+  putSessions,
   readJson,
   requireSignedIn,
   toMessage,
   type AccountRecord,
   type ContactRecord,
+  type DeviceSessions,
   type HeldRecord,
   type MessageRecord,
   type OneTimePreKeyRecord,
@@ -48,36 +50,72 @@ type DropReason = 'unreadable' | 'unsupported';
 interface Plan {
   outcome: ReceiveOutcome;
   ops: StoreOp[];
+  /** Contact records to write (kept apart from `ops` so a held-record cleanup can adjust them). */
+  contacts: ContactRecord[];
   after(core: Core): void;
+  /** The key of an existing held record that already holds this envelope (it stays). */
+  keepsHeld?: string;
 }
 
 const SEEN_PRUNE_INTERVAL_MS = 3_600_000;
 /** Clock time of the last `seen/` scan, per client. */
 const lastSeenPrune = new WeakMap<Core, number>();
 
+/** docs/protocol.md §4.5: the base key (EK_A) of a type-2 body is bytes 33..65. */
+const PREKEY_BASE_KEY_START = 33;
+const PREKEY_BASE_KEY_END = 65;
+
 const nothing = (): void => {};
 
 function drop(reason: DropReason): Plan {
-  return { outcome: 'dropped', ops: [], after: (core) => core.events.emit('undecryptable', { reason }) };
+  return { outcome: 'dropped', ops: [], contacts: [], after: (core) => core.events.emit('undecryptable', { reason }) };
+}
+
+function duplicate(ops: StoreOp[] = []): Plan {
+  return { outcome: 'duplicate', ops, contacts: [], after: nothing };
 }
 
 /**
  * Receives one sealed envelope. Runs inside `core.queue` (callers wrap it). Resolves for every envelope that is now
  * safe to acknowledge; rejects only when the store fails (then nothing was written and the envelope must NOT be
  * acknowledged). Everything an envelope changes is written in one batch; events fire only after it resolved.
+ *
+ * `opts.heldKey` names the held record this envelope was replayed from: every outcome deletes it (and counts it off
+ * the contact's `heldCount`) in the same batch, except a re-hold, which keeps that record as it is.
  */
 export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldKey?: string } = {}): Promise<ReceiveOutcome> {
   const account = await requireSignedIn(core.store);
   const ours = storedIdentity(account.identityPrivateKey);
   const now = core.clock.now();
 
-  const plan = await planEnvelope(core, account, ours, envelope, opts, now);
+  const plan = await planEnvelope(core, account, ours, envelope, now);
+  const ops = [...plan.ops];
+  let contacts = plan.contacts;
+  if (opts.heldKey !== undefined && plan.keepsHeld !== opts.heldKey) {
+    const owner = heldOwner(opts.heldKey);
+    const contact =
+      contacts.find((c) => c.username === owner) ?? (await readJson<ContactRecord>(core.store, keys.contact(owner)));
+    if (contact !== undefined) {
+      const counted: ContactRecord = { ...contact, heldCount: Math.max(0, contact.heldCount - 1) };
+      contacts = [...contacts.filter((c) => c.username !== owner), counted];
+    }
+    ops.push(del(opts.heldKey));
+  }
+  ops.push(...contacts.map((c) => put(keys.contact(c.username), c)));
   const prune = await seenPruneOps(core, now);
-  const ops = [...plan.ops, ...prune.ops];
+  ops.push(...prune.ops);
   if (ops.length > 0) await core.store.batch(ops);
   if (prune.scanned) lastSeenPrune.set(core, now);
   plan.after(core);
   return plan.outcome;
+}
+
+/** The username of a `held/<u>/<n>` key. */
+function heldOwner(heldKey: string): string {
+  const prefix = 'held/';
+  const slash = heldKey.lastIndexOf('/');
+  if (!heldKey.startsWith(prefix) || slash <= prefix.length) throw new OrbitError('invalid_state');
+  return heldKey.slice(prefix.length, slash);
 }
 
 /** At most one `seen/` scan per hour of clock time; markers older than `seenTtlMs` are deleted. */
@@ -88,14 +126,64 @@ async function seenPruneOps(core: Core, now: number): Promise<{ scanned: boolean
   return { scanned: true, ops: seen.filter((e) => now - e.value.t > TIMING.seenTtlMs).map((e) => del(e.key)) };
 }
 
-async function planEnvelope(
-  core: Core,
-  account: AccountRecord,
-  ours: IdentityKeyPair,
-  envelope: Bytes,
-  opts: { heldKey?: string },
-  now: number,
-): Promise<Plan> {
+type Decrypted =
+  | { kind: 'ok'; session: Session; plaintext: Bytes; remoteKey: Bytes; used: number; usedOneTimePreKeyId: number }
+  | { kind: 'duplicate' }
+  | { kind: 'failed' };
+
+/**
+ * Decrypts with the retained sessions (`retained[0]` is the current one). `used` is the index of the session that
+ * decrypted, or -1 for a new responder session built from a type-2 message with an unknown base key.
+ */
+function decrypt(ours: IdentityKeyPair, sealed: SealedSenderContent, retained: Session[], lookup: PreKeyLookup | undefined): Decrypted {
+  const isDuplicate = (err: unknown): boolean => err instanceof CryptoError && err.code === 'duplicate_message';
+  if (sealed.type === MessageType.Normal) {
+    for (const [i, s] of retained.entries()) {
+      try {
+        const r = sessionDecrypt(s, sealed.body);
+        return { kind: 'ok', session: r.session, plaintext: r.plaintext, remoteKey: s.remoteIdentityKey, used: i, usedOneTimePreKeyId: 0 };
+      } catch (err) {
+        // A replay is specific to the session whose chain it belongs to.
+        if (isDuplicate(err)) return { kind: 'duplicate' };
+      }
+    }
+    return { kind: 'failed' };
+  }
+  const used = matchingSession(sealed.body, retained);
+  try {
+    const r = decryptPreKeyMessage(ours, lookup ?? noPreKeys, sealed.body, used === -1 ? undefined : retained[used]);
+    return {
+      kind: 'ok',
+      session: r.session,
+      plaintext: r.plaintext,
+      remoteKey: r.remoteIdentityKey,
+      used,
+      usedOneTimePreKeyId: r.usedOneTimePreKeyId,
+    };
+  } catch (err) {
+    return isDuplicate(err) ? { kind: 'duplicate' } : { kind: 'failed' };
+  }
+}
+
+/** Index of the retained session whose base key equals the type-2 body's, or -1. */
+function matchingSession(body: Bytes, retained: Session[]): number {
+  if (body.length < PREKEY_BASE_KEY_END) return -1;
+  const baseKey = body.subarray(PREKEY_BASE_KEY_START, PREKEY_BASE_KEY_END);
+  return retained.findIndex((s) => equal(s.baseKey, baseKey));
+}
+
+const noPreKeys: PreKeyLookup = { signedPreKey: () => undefined, oneTimePreKey: () => undefined };
+
+/**
+ * The device's sessions after `session` decrypted: it becomes current. A retained session that decrypted is promoted
+ * (the old current moves to the front of `previous`); a new one pushes the old current to the front of `previous`.
+ */
+function nextSessions(retained: Session[], used: number, session: Session): DeviceSessions {
+  const others = used === -1 ? retained : retained.filter((_, i) => i !== used);
+  return { current: session, previous: others.slice(0, MAX_PREVIOUS_SESSIONS) };
+}
+
+async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKeyPair, envelope: Bytes, now: number): Promise<Plan> {
   const { store } = core;
 
   let sealed: SealedSenderContent;
@@ -109,48 +197,31 @@ async function planEnvelope(
   if (sender === null) return drop('unreadable');
   if (sealed.type !== MessageType.Normal && sealed.type !== MessageType.PreKey) return drop('unreadable');
   const deviceId = sealed.senderDeviceId;
+  const own = sender === account.username;
+  // This device never sends to itself.
+  if (own && deviceId === account.deviceId) return drop('unreadable');
 
-  // Store reads happen outside the crypto `try`, so a store failure rejects instead of dropping the envelope.
-  const existing = await loadSession(store, sender, deviceId);
-  if (sealed.type === MessageType.Normal && existing === undefined) return drop('unreadable');
-  const lookup = sealed.type === MessageType.PreKey ? await preKeyLookup(core) : undefined;
+  // Store reads happen outside the crypto calls, so a store failure rejects instead of dropping the envelope.
+  const stored = await loadSessions(store, sender, deviceId);
+  const retained = stored === undefined ? [] : [stored.current, ...stored.previous];
+  const needsLookup = sealed.type === MessageType.PreKey && matchingSession(sealed.body, retained) === -1;
+  const lookup = needsLookup ? await preKeyLookup(core) : undefined;
 
-  let session: Session;
-  let plaintext: Bytes;
-  let remoteKey: Bytes;
-  let usedOneTimePreKeyId = 0;
-  /** The new state continues the stored session (rather than replacing it with one from another base key). */
-  let continues: boolean;
-  try {
-    if (lookup === undefined) {
-      if (existing === undefined) return drop('unreadable');
-      ({ session, plaintext } = sessionDecrypt(existing, sealed.body));
-      remoteKey = existing.remoteIdentityKey;
-      continues = true;
-    } else {
-      const r = decryptPreKeyMessage(ours, lookup, sealed.body, existing);
-      ({ session, plaintext } = r);
-      remoteKey = r.remoteIdentityKey;
-      usedOneTimePreKeyId = r.usedOneTimePreKeyId;
-      continues = existing !== undefined && equal(existing.baseKey, session.baseKey);
-    }
-  } catch (err) {
-    // A ratchet replay: the envelope was stored before (a crash after the batch and before the ack).
-    if (err instanceof CryptoError && err.code === 'duplicate_message') return { outcome: 'duplicate', ops: [], after: nothing };
-    return drop('unreadable');
-  }
+  const d = decrypt(ours, sealed, retained, lookup);
+  // A ratchet replay: the envelope was stored before (a crash after the batch and before the ack).
+  if (d.kind === 'duplicate') return duplicate();
+  if (d.kind === 'failed') return drop('unreadable');
 
   // Decrypted but not acceptable: nothing is written, so the ratchet and the one-time prekey stay as they were.
-  const content = decodeContent(plaintext);
+  const content = decodeContent(d.plaintext);
   if (content === null) return drop('unsupported');
 
-  const remoteKeyText = toBase64Url(remoteKey);
-  const own = sender === account.username;
+  const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;
   let contact: ContactRecord;
   if (own) {
     // Another device of this account: it must hold the account identity and name the conversation.
-    if (!equal(remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
     if (content.syncTo === undefined || content.syncTo === account.username) return drop('unsupported');
     conversation = content.syncTo;
     contact = (await readJson<ContactRecord>(store, keys.contact(conversation))) ?? newContact(conversation);
@@ -159,15 +230,17 @@ async function planEnvelope(
     conversation = sender;
     contact = (await readJson<ContactRecord>(store, keys.contact(sender))) ?? newContact(sender);
     if (contact.identityKey !== null && contact.identityKey !== remoteKeyText) {
-      return hold(contact, remoteKeyText, envelope, now);
+      return hold(core, contact, remoteKeyText, envelope, now);
     }
   }
 
-  const sessionOp = putSession(sender, deviceId, session);
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+
   const seenKey = keys.seen(sender, content.id);
   if ((await store.get(seenKey)) !== undefined) {
-    // Shown already; keep the ratchet in step when this envelope advanced the stored session.
-    return { outcome: 'duplicate', ops: continues ? [sessionOp] : [], after: nothing };
+    // Shown already: keep the session it came on (and spend its one-time prekey), store no second copy.
+    return duplicate(sessionOps);
   }
 
   // Strictly increasing per conversation, so messages received within one clock tick keep their order.
@@ -185,24 +258,25 @@ async function planEnvelope(
   const updated: ContactRecord = { ...contact, lastMessage: { at, id: content.id } };
   // A sync copy never touches the pin of the conversation's contact.
   if (!own && updated.identityKey === null) updated.identityKey = remoteKeyText;
-  if (!own && opts.heldKey !== undefined) updated.heldCount = Math.max(0, updated.heldCount - 1);
 
-  const ops: StoreOp[] = [
-    sessionOp,
-    put(keys.message(conversation, at, content.id), record),
-    put(seenKey, { t: now } satisfies SeenRecord),
-    put(keys.contact(conversation), updated),
-  ];
-  if (usedOneTimePreKeyId !== 0) ops.push(del(keys.oneTimePreKey(usedOneTimePreKeyId)));
-  if (opts.heldKey !== undefined) ops.push(del(opts.heldKey));
   const message = toMessage(record);
-  return { outcome: 'stored', ops, after: (core) => core.events.emit('message', { message }) };
+  return {
+    outcome: 'stored',
+    ops: [...sessionOps, put(keys.message(conversation, at, content.id), record), put(seenKey, { t: now } satisfies SeenRecord)],
+    contacts: [updated],
+    after: (c) => c.events.emit('message', { message }),
+  };
 }
 
 /** Keeps the envelope of a contact whose key changed until the user decides; nothing is decrypted into the store. */
-function hold(contact: ContactRecord, newKey: string, envelope: Bytes, now: number): Plan {
+async function hold(core: Core, contact: ContactRecord, newKey: string, envelope: Bytes, now: number): Promise<Plan> {
+  const username = contact.username;
+  const envelopeText = toBase64Url(envelope);
+  // A redelivery of an envelope that is already held does not spend another slot.
+  const existing = (await listJson<HeldRecord>(core.store, keys.heldPrefix(username))).find((e) => e.value.envelope === envelopeText);
+  if (existing !== undefined) return { outcome: 'held', ops: [], contacts: [], after: nothing, keepsHeld: existing.key };
   // A forger must not grow the store: further envelopes are acknowledged and dropped.
-  if (contact.heldCount >= TIMING.maxHeldPerContact) return { outcome: 'dropped', ops: [], after: nothing };
+  if (contact.heldCount >= TIMING.maxHeldPerContact) return { outcome: 'dropped', ops: [], contacts: [], after: nothing };
   const transition = contact.state !== 'changed';
   const updated: ContactRecord = {
     ...contact,
@@ -211,15 +285,12 @@ function hold(contact: ContactRecord, newKey: string, envelope: Bytes, now: numb
     heldCount: contact.heldCount + 1,
     nextHeld: contact.nextHeld + 1,
   };
-  const username = contact.username;
   return {
     outcome: 'held',
-    ops: [
-      put(keys.contact(username), updated),
-      put(keys.held(username, contact.nextHeld), { envelope: toBase64Url(envelope), at: now } satisfies HeldRecord),
-    ],
-    after: (core) => {
-      if (transition) core.events.emit('identityChanged', { username });
+    ops: [put(keys.held(username, contact.nextHeld), { envelope: envelopeText, at: now } satisfies HeldRecord)],
+    contacts: [updated],
+    after: (c) => {
+      if (transition) c.events.emit('identityChanged', { username });
     },
   };
 }

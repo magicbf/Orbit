@@ -201,17 +201,42 @@ export function toMessage(r: MessageRecord): Message {
   return m;
 }
 
-/** Sessions are stored in `serializeSession` form. */
-export async function loadSession(store: Store, u: string, deviceId: number): Promise<Session | undefined> {
-  const text = await store.get(keys.session(u, deviceId));
-  if (text === undefined) return undefined;
+/**
+ * The sessions kept for one remote device: `current` (used to encrypt) and up to `MAX_PREVIOUS_SESSIONS` earlier
+ * ones (newest first), kept so that messages on a session the peer still uses (e.g. after both sides started a
+ * session at the same time) still decrypt. Each is in `serializeSession` form.
+ */
+export interface SessionRecord {
+  v: 1;
+  current: string;
+  previous: string[];
+}
+
+export const MAX_PREVIOUS_SESSIONS = 2;
+
+export interface DeviceSessions {
+  current: Session;
+  /** Newest first. */
+  previous: Session[];
+}
+
+export async function loadSessions(store: Store, u: string, deviceId: number): Promise<DeviceSessions | undefined> {
+  const r = await readJson<SessionRecord>(store, keys.session(u, deviceId));
+  if (r === undefined) return undefined;
   try {
-    return deserializeSession(text);
+    if (r.v !== 1 || typeof r.current !== 'string' || !Array.isArray(r.previous)) throw new OrbitError('invalid_state');
+    return { current: deserializeSession(r.current), previous: r.previous.map((p) => deserializeSession(p)) };
   } catch {
     throw new OrbitError('invalid_state');
   }
 }
 
-export function putSession(u: string, deviceId: number, session: Session): StoreOp {
-  return { type: 'put', key: keys.session(u, deviceId), value: serializeSession(session) };
+/** Writes `current` and at most `MAX_PREVIOUS_SESSIONS` of `previous` (the oldest beyond that are dropped). */
+export function putSessions(u: string, deviceId: number, s: DeviceSessions): StoreOp {
+  const record: SessionRecord = {
+    v: 1,
+    current: serializeSession(s.current),
+    previous: s.previous.slice(0, MAX_PREVIOUS_SESSIONS).map((p) => serializeSession(p)),
+  };
+  return put(keys.session(u, deviceId), record);
 }
