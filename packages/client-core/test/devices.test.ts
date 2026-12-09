@@ -246,8 +246,10 @@ describe('devices', () => {
 
     await rejectsWith(b1.client.devices.remove(1), 'invalid_request');
     for (const id of [0, -1, 1.5, 2 ** 32, '2', null]) await rejectsWith(b1.client.devices.remove(id as number), 'invalid_request');
-    await rejectsWith(b1.client.devices.remove(99), 'unknown_device');
+    // No such device: already removed, as far as anyone can tell; nothing listed changes.
+    await b1.client.devices.remove(99);
     expect(await serverDevices(b1)).toEqual([1, 2]);
+    expect(await serverList(b1)).toEqual({ version: 2, deviceIds: [1, 2] });
 
     const log = b1.transport.log.length;
     await b1.client.devices.remove(2);
@@ -274,6 +276,59 @@ describe('devices', () => {
     const after = b1.transport.log.slice(sends);
     expect(after.filter(isPost(b1.username))).toEqual([]);
     expect(after.filter((e) => e.status === 409)).toEqual([]);
+    expect(rb1.signedOut).toBe(0);
+  });
+
+  it('remove: a failed DELETE leaves the local state for a retry; a repeat resolves', async () => {
+    const { b1, b2 } = await twoDevices();
+    const a = await signedUp('a');
+    const ra = listen(a);
+    const rb1 = listen(b1);
+    const rb2 = listen(b2);
+    await start(a, ra);
+    await start(b1, rb1);
+    await start(b2, rb2);
+    await b1.client.send(a.username, 'before');
+    await expect.poll(() => bodies(b2, a.username), WAIT).toEqual(['before']);
+    await expect.poll(() => outbox(b1), WAIT).toEqual([]);
+    const ownContact = () => readJson<ContactRecord>(b1.store, keys.contact(b1.username));
+    const session = await b1.store.get(keys.session(b1.username, 2));
+    expect(session).toBeDefined();
+    expect(await ownContact()).toMatchObject({ deviceIds: [2], listVersion: 2 });
+
+    // The list goes out, the DELETE never reaches the server.
+    const isDelete = (r: { method: string; path: string }) => r.method === 'DELETE' && r.path === '/v1/devices/2';
+    b1.transport.onRequest(isDelete, 'fail-before');
+    await rejectsWith(b1.client.devices.remove(2), 'network');
+    expect(await serverList(b1)).toEqual({ version: 3, deviceIds: [1] });
+    expect(await serverDevices(b1)).toEqual([1, 2]);
+    expect(await b1.store.get(keys.session(b1.username, 2))).toBe(session);
+    expect(await ownContact()).toMatchObject({ deviceIds: [2], listVersion: 2 });
+
+    // B2 is still signed in: its sync copy to B1 still decrypts on the kept session (afterEach: no undecryptable).
+    await b2.client.send(a.username, 'from b2');
+    await expect.poll(() => bodies(b1, a.username), WAIT).toEqual(['before', 'from b2']);
+    await expect.poll(() => outbox(b2), WAIT).toEqual([]);
+    expect(rb2.signedOut).toBe(0);
+
+    // The retry: the list is already without it, so only the DELETE and the cleanup remain.
+    let log = b1.transport.log.length;
+    await b1.client.devices.remove(2);
+    const nonGet = () => b1.transport.log.slice(log).filter((e) => e.method !== 'GET').map((e) => `${e.method} ${e.path} ${e.status}`);
+    expect(nonGet()).toEqual(['DELETE /v1/devices/2 204']);
+    expect(await serverDevices(b1)).toEqual([1]);
+    expect(await serverList(b1)).toEqual({ version: 3, deviceIds: [1] });
+    await expect.poll(() => rb2.signedOut, WAIT).toBe(1);
+    expect(await b1.store.get(keys.session(b1.username, 2))).toBeUndefined();
+    expect(await ownContact()).toMatchObject({ deviceIds: [] });
+
+    // Again: the device is gone on the server and locally; it resolves and changes nothing.
+    const snapshot = await b1.store.snapshot();
+    log = b1.transport.log.length;
+    await b1.client.devices.remove(2);
+    expect(nonGet()).toEqual(['DELETE /v1/devices/2 204']);
+    expect(await b1.store.snapshot()).toEqual(snapshot);
+    expect(await serverList(b1)).toEqual({ version: 3, deviceIds: [1] });
     expect(rb1.signedOut).toBe(0);
   });
 

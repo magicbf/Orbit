@@ -47,10 +47,11 @@ export async function publishList(core: Core, ids: unknown): Promise<void> {
 }
 
 /**
- * Inside the queue: removes another device of this account. The list without it goes first (the DELETE would make
- * the server close the device's socket, and a list naming a removed device makes every sender meet a 409), then the
- * local sessions with it and the cached own device set forget it, then the device row is deleted (which revokes its
- * token: its socket closes with 4001 and it signs out). An id that is neither a device nor listed is `unknown_device`.
+ * Inside the queue: removes another device of this account. The list without it goes first (a list naming a removed
+ * device makes every sender meet a 409), then the device row is deleted (which revokes its token: its socket closes
+ * with 4001 and it signs out), then the local sessions with it and the cached own device set forget it. Idempotent: an
+ * id that is neither listed nor a device is taken as already removed (the server's DELETE of a missing row is a 204),
+ * so a retry after a lost reply resolves and finishes the cleanup. Any failure leaves the local state untouched.
  */
 export async function removeDevice(core: Core, deviceId: unknown): Promise<void> {
   if (!isDeviceId(deviceId)) throw new OrbitError('invalid_request');
@@ -58,14 +59,15 @@ export async function removeDevice(core: Core, deviceId: unknown): Promise<void>
   const own = account.deviceId;
   if (deviceId === own) throw new OrbitError('invalid_request');
   const published = await republish(core, account.username, storedIdentity(account.identityPrivateKey), (listed, rows) => {
-    if (!listed.includes(deviceId) && !rows.includes(deviceId)) throw new OrbitError('unknown_device');
+    // Already unlisted (an earlier remove, or a device never listed): only the DELETE and the cleanup remain.
     if (!listed.includes(deviceId)) return null;
     const ids = listed.filter((id) => id !== deviceId);
     // A list is never empty; this device is always one of the account's devices.
     return ids.length > 0 ? ids : [own];
   });
-  await forgetDevices(core, account.username, own, published, deviceId);
+  // A failed DELETE leaves the device signed in and syncing to us: the local state stays as it was, for a retry.
   await core.api.deleteDevice(deviceId);
+  await forgetDevices(core, account.username, own, published, deviceId);
 }
 
 /**

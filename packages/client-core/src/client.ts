@@ -88,9 +88,9 @@ export interface OrbitClient {
    * - `list`: the server's device rows (`self` marks this device) and its list.
    * - `publishList`: publishes `deviceIds` (1 to 64 distinct ids, `invalid_request` otherwise) at the server's version
    *   plus one, up to 3 attempts on `stale_device_list`; an id that is no device of the account is `unknown_device`.
-   * - `remove`: another device only (this one is `invalid_request`; an id neither listed nor a device is
-   *   `unknown_device`): publishes the list without it, forgets the local sessions with it, then deletes it on the
-   *   server, which signs it out.
+   * - `remove`: another device only (this one, or a malformed id, is `invalid_request`): publishes the list without
+   *   it, deletes it on the server (which signs it out), then forgets the local sessions with it. Idempotent: an id
+   *   neither listed nor a device counts as already removed and resolves. A failure leaves the local state untouched.
    */
   devices: {
     list(): Promise<DeviceListing>;
