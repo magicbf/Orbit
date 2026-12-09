@@ -5,6 +5,14 @@ import type { Message, Store } from './types';
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 500;
 
+/**
+ * The time of a new message in a conversation: the clock, but strictly after the conversation's last message, so
+ * messages stored within one clock tick (sent or received) keep their order.
+ */
+export function nextMessageAt(contact: ContactRecord, now: number): number {
+  return Math.max(now, (contact.lastMessage?.at ?? -1) + 1);
+}
+
 export interface Conversation {
   username: string;
   last: Message | null;

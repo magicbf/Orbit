@@ -8,6 +8,7 @@ import type { Core } from './core';
 import { Emitter } from './emitter';
 import { OrbitError } from './errors';
 import { conversationsOf, messagesOf, type Conversation } from './history';
+import { enqueueMessage, Outbox, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
 import type { ClientEvents, Clock, Message, Store, Transport } from './types';
@@ -46,6 +47,12 @@ export interface OrbitClient {
    * no request and emits no event until the next `start()`. Idempotent. `logout` stops first.
    */
   stop(): Promise<void>;
+  /**
+   * Queues a text message to `username` (normalised; not the account's own) and returns its id at once; delivery
+   * follows in the background (`sent` events). Text is 1 to 8 000 UTF-16 units, well formed. Rejects with
+   * `invalid_request` (before any request) or `not_signed_in`.
+   */
+  send(username: string, text: string): Promise<{ id: string }>;
   /** Local history: conversations with at least one message, newest first. */
   conversations(): Promise<Conversation[]>;
   /** Local history of one conversation, ascending; `before` is a `Message.cursor`, `limit` 1 to 500 (default 50). */
@@ -59,7 +66,7 @@ function conversationName(username: string): string {
   return u;
 }
 
-export function createClientInternals(o: ClientOptions): { client: OrbitClient; core: Core } {
+export function createClientInternals(o: ClientOptions): { client: OrbitClient; core: Core; outbox: Outbox } {
   const { store, transport } = o;
   /** login or logout calls not yet settled: a 401 they meet is theirs to handle, not a revocation. */
   let accountCalls = 0;
@@ -91,6 +98,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     events: new Emitter<ClientEvents>(),
     queue: new SerialQueue(),
   };
+  const outbox = new Outbox(core);
 
   /** Every state-changing call runs after libsodium is ready, one at a time. */
   const serial = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -143,6 +151,9 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         await upkeep(core, true);
       });
       if (r.cancelled) return;
+      // Entries left from before (a restart, a re-login) go out now.
+      outbox.start();
+      outbox.wake();
       r.connection = new Connection(core, hooks);
       r.connection.start();
     })();
@@ -163,10 +174,12 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       r.cancelled = true;
       void r.connection?.stop();
     }
+    void outbox.stop();
     const previous = stopping;
     stopping = (async () => {
       await previous;
       if (r !== null) await r.started.catch(() => {});
+      await outbox.stop();
       await core.queue.idle();
     })();
     return stopping;
@@ -198,11 +211,17 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     },
     start,
     stop: halt,
+    send: async (username, text) => {
+      const v = validateSend(username, text);
+      const sent = await serial(() => enqueueMessage(core, v.to, v.text));
+      outbox.wake();
+      return sent;
+    },
     conversations: () => conversationsOf(store),
     messages: async (username, o) => messagesOf(store, conversationName(username), o),
     on: (name, fn) => core.events.on(name, fn),
   };
-  return { client, core };
+  return { client, core, outbox };
 }
 
 export function createClient(o: ClientOptions): OrbitClient {

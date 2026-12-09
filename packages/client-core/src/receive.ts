@@ -18,6 +18,7 @@ import { decodeContent, normalizeUsername } from '@orbit/protocol';
 import { TIMING } from './constants';
 import type { Core } from './core';
 import { OrbitError } from './errors';
+import { nextMessageAt } from './history';
 import { storedIdentity } from './prekeys';
 import {
   del,
@@ -243,8 +244,7 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     return duplicate(sessionOps);
   }
 
-  // Strictly increasing per conversation, so messages received within one clock tick keep their order.
-  const at = Math.max(now, (contact.lastMessage?.at ?? -1) + 1);
+  const at = nextMessageAt(contact, now);
   const record: MessageRecord = {
     v: 1,
     id: content.id,

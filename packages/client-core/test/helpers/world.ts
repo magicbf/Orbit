@@ -10,6 +10,7 @@ import { createClientInternals, type OrbitClient } from '../../src/client';
 import type { Core } from '../../src/core';
 import { createFetchTransport } from '../../src/fetch-transport';
 import { MemoryStore } from '../../src/memory-store';
+import type { Outbox } from '../../src/outbox';
 import { processEnvelope, type ReceiveOutcome } from '../../src/receive';
 import { keys, loadAccount, put, type AccountRecord } from '../../src/state';
 import { ControlledTransport } from './controlled-transport';
@@ -32,6 +33,7 @@ export interface TestClient {
   totpSecret: string | null;
   client: OrbitClient;
   core: Core;
+  outbox: Outbox;
 }
 
 export interface World {
@@ -129,7 +131,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
       const store = new CrashStore(new MemoryStore());
       const transport = world.makeTransport();
       const clock = new FakeClock();
-      const { client, core } = createClientInternals({ store, transport, clock });
+      const { client, core, outbox } = createClientInternals({ store, transport, clock });
       return {
         store,
         transport,
@@ -139,6 +141,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
         totpSecret: null,
         client,
         core,
+        outbox,
       };
     },
     async signUp(c) {
@@ -162,8 +165,8 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
     reopen(base, store = base.store) {
       const transport = world.makeTransport();
       const clock = new FakeClock();
-      const { client, core } = createClientInternals({ store, transport, clock });
-      return { ...base, store, transport, clock, client, core };
+      const { client, core, outbox } = createClientInternals({ store, transport, clock });
+      return { ...base, store, transport, clock, client, core, outbox };
     },
     async rawSend(from, peer, to, text, o = {}) {
       const token = (await loadAccount(from.store))?.token;

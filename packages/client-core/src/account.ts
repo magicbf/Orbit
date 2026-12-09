@@ -86,7 +86,7 @@ function listWire(identity: IdentityKeyPair, username: string, version: number, 
 }
 
 /** The server's list, verified with our own identity key. A missing list is version 0 and empty. */
-function verifiedList(username: string, identity: IdentityKeyPair, res: DevicesResponse): { version: number; ids: number[] } {
+export function verifiedList(username: string, identity: IdentityKeyPair, res: DevicesResponse): { version: number; ids: number[] } {
   const wire = res.deviceList;
   if (wire === null) {
     if (res.deviceListVersion !== 0) throw new OrbitError('bad_response');
