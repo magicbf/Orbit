@@ -232,7 +232,11 @@ export class Api {
     }
     if (res.status === 401 && token !== null) this.notifyUnauthorized();
     const s = res.status;
-    if (isSuccess(s)) return { kind: 'ok' };
+    // The send answers exactly `204` (docs/protocol.md §8.2). Any other success status is not an answer this
+    // protocol gives, so it proves nothing: the message stays queued and the stored bytes go again (the recipient
+    // drops a duplicate), where taking it as delivered could lose the message.
+    if (s === 204) return { kind: 'ok' };
+    if (isSuccess(s)) return { kind: 'server' };
     const code = serverCode(res.body);
     if (s === 401) return { kind: 'unauthorized' };
     if (s === 404) return { kind: 'not_found' };

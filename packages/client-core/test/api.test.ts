@@ -382,11 +382,12 @@ describe('send outcomes', () => {
     expect(f.calls[0]).toMatchObject({ method: 'POST', path: '/v1/messages/bob', body: req, token: 'tok' });
   });
 
-  it('ok for 204, 204 with a body, and 200', async () => {
+  it('ok for 204 (with or without a body); another 2xx is server (transient)', async () => {
     expect(await outcome({ status: 204, body: undefined })).toEqual({ kind: 'ok' });
     expect(await outcome({ status: 204, body: { junk: 1 } })).toEqual({ kind: 'ok' });
-    expect(await outcome({ status: 200, body: undefined })).toEqual({ kind: 'ok' });
-    expect(await outcome({ status: 200, body: 'x' })).toEqual({ kind: 'ok' });
+    expect(await outcome({ status: 200, body: undefined })).toEqual({ kind: 'server' });
+    expect(await outcome({ status: 200, body: 'x' })).toEqual({ kind: 'server' });
+    expect(await outcome({ status: 201, body: {} })).toEqual({ kind: 'server' });
   });
 
   it('stale, not_found, queue_full', async () => {
