@@ -1,4 +1,5 @@
 import type { JSX } from 'react';
+import { Button } from '../ui/Button';
 import { StateScreen } from './StateScreen';
 
 /** Orbit could not start; no client was started. `unsupported`: the browser lacks Web Locks (no retry helps). */
@@ -17,9 +18,9 @@ export function BootFailed({ reason, onRetry }: { reason: 'unsupported' | 'error
     <StateScreen title="Orbit couldn't start">
       <p>Something went wrong while opening Orbit's storage in this browser. Nothing was changed.</p>
       <div className="state-screen__actions">
-        <button type="button" className="button button--primary" onClick={onRetry}>
+        <Button variant="primary" onClick={onRetry}>
           Try again
-        </button>
+        </Button>
       </div>
     </StateScreen>
   );

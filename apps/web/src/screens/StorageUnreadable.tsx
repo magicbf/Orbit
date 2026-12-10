@@ -1,5 +1,6 @@
 import { useState, type JSX } from 'react';
 import type { StorageUnreadableReason } from '../storage/errors';
+import { Button } from '../ui/Button';
 import { EraseDialog } from '../ui/EraseDialog';
 import { StateScreen } from './StateScreen';
 
@@ -30,13 +31,11 @@ export function StorageUnreadable({
       <p>Orbit won't start over on top of data it can't read. To use Orbit in this browser again, erase it.</p>
       <div className="state-screen__actions">
         {reason === 'unavailable' && onRetry !== undefined ? (
-          <button type="button" className="button" onClick={onRetry}>
-            Try again
-          </button>
+          <Button onClick={onRetry}>Try again</Button>
         ) : null}
-        <button type="button" className="button button--danger" onClick={() => setErasing(true)}>
+        <Button variant="danger" onClick={() => setErasing(true)}>
           Erase this browser…
-        </button>
+        </Button>
       </div>
       <EraseDialog open={erasing} onCancel={() => setErasing(false)} onErase={onErase} />
     </StateScreen>

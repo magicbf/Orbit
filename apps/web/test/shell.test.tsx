@@ -150,3 +150,23 @@ describe('shell', () => {
     }
   });
 });
+
+describe('<StateScreen />', () => {
+  it('labels its card by its own title, with ids that two screens do not share', async () => {
+    const { StateScreen } = await import('../src/screens/StateScreen');
+    render(
+      <>
+        <StateScreen title="First">
+          <p>one</p>
+        </StateScreen>
+        <StateScreen title="Second">
+          <p>two</p>
+        </StateScreen>
+      </>,
+    );
+    expect(screen.getByRole('region', { name: 'First' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Second' })).toBeInTheDocument();
+    const ids = [...document.querySelectorAll('[id]')].map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});

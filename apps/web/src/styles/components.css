@@ -1,0 +1,779 @@
+/*
+ * UI primitives (src/ui) and the responsive frame (src/ui/layout). Tokens only (tokens.css); text in rem; every
+ * interactive target at least --tap (44 px); the shared focus ring of base.css. No inline styles anywhere (CSP
+ * `style-src 'self'`): dynamic values are classes (avatar hues and sizes) or custom properties set through the CSSOM
+ * (the keyboard inset of the frame).
+ */
+
+/* ---- buttons --------------------------------------------------------------------------------- */
+
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform 120ms ease,
+    filter 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.button:hover {
+  text-decoration: none;
+  background-color: var(--surface-2);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* The signature gradient; its text colour is checked against every stop of --gradient (contrast.test.ts). */
+.button--primary {
+  min-height: 3.125rem;
+  border-color: transparent;
+  background: var(--gradient);
+  color: var(--bubble-out-text);
+  box-shadow: 0 8px 20px rgba(106, 61, 232, 0.32);
+}
+
+.button--primary:hover {
+  background: var(--gradient);
+}
+
+.button--primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.button--primary:focus-visible {
+  outline-offset: 3px;
+}
+
+[data-theme='dark'] .button--primary {
+  box-shadow: 0 8px 24px rgba(124, 92, 255, 0.26);
+}
+
+.button--ghost {
+  border-color: transparent;
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.button--ghost:hover {
+  background-color: var(--surface-2);
+  filter: brightness(0.98);
+}
+
+.button--danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--accent-contrast);
+}
+
+.button--danger:hover {
+  background: var(--danger);
+}
+
+.button--danger:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.button[aria-busy='true'] {
+  cursor: progress;
+}
+
+.button--block {
+  display: flex;
+  width: 100%;
+}
+
+/* Icon only: a square tap target; ghost icons are bare (a back chevron, a close cross). */
+.button--icon {
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  border-radius: 0.875rem;
+}
+
+.button--icon.button--ghost {
+  background: transparent;
+}
+
+.button--icon.button--ghost:hover {
+  background: var(--surface-2);
+  filter: none;
+}
+
+/* ---- text fields ----------------------------------------------------------------------------- */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.field__label,
+.code-boxes__label {
+  font-weight: 600;
+  font-size: 0.8125rem;
+  color: var(--text);
+}
+
+.field__box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 3.125rem;
+  padding: 0 var(--space-4);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.field__box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.field--invalid .field__box {
+  border-color: var(--danger);
+}
+
+.field--invalid .field__box:focus-within {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.field__icon {
+  display: inline-flex;
+  color: var(--text-2);
+}
+
+.field__input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 1rem;
+}
+
+/* The box draws the focus ring. */
+.field__input:focus-visible {
+  outline: none;
+}
+
+.field__reveal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap);
+  height: var(--tap);
+  margin-right: calc(-1 * var(--space-3));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.field__reveal:hover,
+.field__reveal[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+.field__hint {
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+
+.field__error {
+  color: var(--danger);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+/* ---- 6-digit code boxes ---------------------------------------------------------------------- */
+
+.code-boxes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.code-boxes__row {
+  display: flex;
+  gap: var(--space-2);
+  max-width: 22.5rem;
+}
+
+.code-boxes__box {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 3.25rem;
+  height: 3.5rem;
+  padding: 0;
+  border: 1.5px solid var(--border);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  color: var(--text);
+  caret-color: var(--accent);
+  font-size: 1.375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+/* The mockup groups the code 3 + 3. */
+.code-boxes__box:nth-child(3) {
+  margin-right: var(--space-2);
+}
+
+.code-boxes__box:focus-visible,
+.code-boxes__box:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.code-boxes__box:disabled {
+  opacity: 0.55;
+}
+
+@media (max-width: 359.98px) {
+  .code-boxes__row {
+    gap: var(--space-1);
+  }
+
+  .code-boxes__box:nth-child(3) {
+    margin-right: var(--space-1);
+  }
+}
+
+/* ---- avatar ---------------------------------------------------------------------------------- */
+
+/*
+ * Initials on a gradient from the username's hue (Avatar.tsx). Same OKLCH lightness for every hue (0.56 to 0.47), so
+ * white initials keep at least 4.5:1 on every one of them; the same in light and dark.
+ */
+.avatar {
+  --avatar-h: 280;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: linear-gradient(135deg, oklch(0.56 0.17 var(--avatar-h)), oklch(0.47 0.19 calc(var(--avatar-h) + 45)));
+  color: #FFFFFF;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  user-select: none;
+  box-shadow: 0 4px 12px rgba(106, 61, 232, 0.18);
+}
+
+[data-theme='dark'] .avatar {
+  box-shadow: none;
+}
+
+.avatar--hue-0 { --avatar-h: 0; }
+.avatar--hue-30 { --avatar-h: 30; }
+.avatar--hue-60 { --avatar-h: 60; }
+.avatar--hue-90 { --avatar-h: 90; }
+.avatar--hue-120 { --avatar-h: 120; }
+.avatar--hue-150 { --avatar-h: 150; }
+.avatar--hue-180 { --avatar-h: 180; }
+.avatar--hue-210 { --avatar-h: 210; }
+.avatar--hue-240 { --avatar-h: 240; }
+.avatar--hue-270 { --avatar-h: 270; }
+.avatar--hue-300 { --avatar-h: 300; }
+.avatar--hue-330 { --avatar-h: 330; }
+
+.avatar--s24 { width: 1.5rem; height: 1.5rem; font-size: 0.625rem; }
+.avatar--s32 { width: 2rem; height: 2rem; font-size: 0.8125rem; }
+.avatar--s40 { width: 2.5rem; height: 2.5rem; font-size: 0.9375rem; }
+.avatar--s44 { width: 2.75rem; height: 2.75rem; font-size: 1rem; }
+.avatar--s56 { width: 3.5rem; height: 3.5rem; font-size: 1.25rem; }
+.avatar--s84 { width: 5.25rem; height: 5.25rem; font-size: 1.875rem; }
+
+/* ---- pill ------------------------------------------------------------------------------------ */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.4375rem 0.875rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.pill--neutral {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.pill--accent {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.pill--success {
+  background: var(--surface-2);
+  color: var(--success);
+}
+
+.pill--danger {
+  background: var(--surface-2);
+  color: var(--danger);
+}
+
+/* ---- toast ----------------------------------------------------------------------------------- */
+
+.toast-region {
+  position: fixed;
+  left: 50%;
+  bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  z-index: 200;
+  width: max-content;
+  max-width: calc(100vw - 2 * var(--space-4));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  padding: 0.625rem 1.125rem;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: center;
+  box-shadow: var(--shadow);
+  animation: orbit-toast-in 180ms ease-out;
+}
+
+@keyframes orbit-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---- modal dialog and sheet ------------------------------------------------------------------ */
+
+.dialog-backdrop,
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: rgba(11, 8, 19, 0.55);
+  backdrop-filter: blur(4px);
+}
+
+.dialog,
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 26rem;
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  animation: orbit-sheet-in 180ms ease-out;
+}
+
+.sheet {
+  max-width: 30rem;
+}
+
+.dialog p,
+.sheet__desc {
+  color: var(--text-2);
+}
+
+.dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.dialog .dialog__error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.sheet__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0 0;
+}
+
+.sheet__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+@keyframes orbit-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A phone: the sheet takes the whole screen, clear of the notch and the home indicator. */
+@media (max-width: 699.98px) {
+  .sheet-backdrop {
+    padding: 0;
+  }
+
+  .sheet {
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    padding: calc(env(safe-area-inset-top, 0px) + var(--space-4)) calc(env(safe-area-inset-right, 0px) + var(--space-4))
+      calc(env(safe-area-inset-bottom, 0px) + var(--space-6)) calc(env(safe-area-inset-left, 0px) + var(--space-4));
+  }
+}
+
+/* ---- the responsive frame (AppFrame) --------------------------------------------------------- */
+
+.frame {
+  position: relative;
+  display: grid;
+  height: 100vh;
+  height: calc(100dvh - var(--keyboard-inset, 0px));
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.frame__list,
+.frame__main,
+.frame__details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.frame__list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* The conversation backdrop: soft glows over the background (the stars show here in the dark theme). */
+.frame__main {
+  overflow: hidden;
+  background:
+    radial-gradient(60% 50% at 85% 0%, rgba(194, 95, 214, 0.07), transparent 70%),
+    radial-gradient(50% 40% at 0% 100%, rgba(75, 107, 255, 0.06), transparent 70%),
+    var(--bg);
+
+  /* Room a screen header leaves on its left for the phone's back control (0 elsewhere). */
+  --frame-back-space: 0px;
+}
+
+.frame__empty {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  opacity: 0.9;
+}
+
+.frame__details {
+  position: relative;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.frame__details-close {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 2;
+}
+
+/* A composer (or any bar at the foot of main): clear of the home indicator, unless the keyboard covers it. */
+.frame__dock {
+  padding-bottom: max(var(--space-3), env(safe-area-inset-bottom, 0px));
+}
+
+.frame[data-keyboard] .frame__dock {
+  padding-bottom: var(--space-3);
+}
+
+/* Navigation items (rail and tab bar). */
+.frame__nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border-radius: var(--radius-m);
+  color: var(--text-2);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.frame__nav-item:hover {
+  text-decoration: none;
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+}
+
+.frame__nav-item--current,
+.frame__nav-item--current:hover {
+  color: var(--accent);
+  background: var(--surface-2);
+}
+
+/* -- rail (tablet, desktop) -- */
+
+.frame__rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 0;
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--space-4));
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--space-4));
+  padding-left: env(safe-area-inset-left, 0px);
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.frame__rail-items {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.frame__rail-items .frame__nav-item {
+  width: 3.125rem;
+  height: 3.125rem;
+}
+
+.frame__rail-foot {
+  margin-top: auto;
+}
+
+/* -- tab bar (phone) -- */
+
+.frame__tabbar {
+  grid-row: 2;
+  padding: 0.625rem calc(env(safe-area-inset-right, 0px) + var(--space-2))
+    calc(env(safe-area-inset-bottom, 0px) + 0.625rem) calc(env(safe-area-inset-left, 0px) + var(--space-2));
+  border-top: 1px solid var(--border);
+  border-radius: 1.625rem 1.625rem 0 0;
+  background: var(--surface);
+  box-shadow: 0 -8px 24px rgba(106, 61, 232, 0.06);
+}
+
+[data-theme='dark'] .frame__tabbar {
+  box-shadow: none;
+}
+
+.frame__tabbar-items {
+  display: flex;
+  justify-content: space-around;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.frame__tabbar-items .frame__nav-item {
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 4.5rem;
+  padding: 0.375rem var(--space-3);
+}
+
+.frame__nav-label {
+  font-size: 0.75rem;
+  line-height: 1.1;
+}
+
+/* -- phone: one pane at a time, stacked in one cell; the others stay mounted (state, scroll) but hidden -- */
+
+.frame--phone {
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.frame--phone > .frame__list,
+.frame--phone > .frame__main,
+.frame--phone > .frame__details {
+  grid-area: 1 / 1;
+  border: 0;
+  transition:
+    opacity 200ms ease,
+    transform 200ms ease;
+}
+
+.frame--phone > .frame__list {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.frame--phone > .frame__main {
+  --frame-back-space: calc(var(--tap) + var(--space-2));
+}
+
+.frame--phone > .frame__details {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
+}
+
+.frame--phone > [inert] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.frame--phone > .frame__main[inert],
+.frame--phone > .frame__details[inert] {
+  transform: translateX(6%);
+}
+
+.frame--phone > .frame__list[inert] {
+  transform: translateX(-4%);
+}
+
+.frame--phone .frame__back {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + var(--space-3));
+  left: calc(env(safe-area-inset-left, 0px) + var(--space-1));
+  z-index: 3;
+}
+
+/* -- tablet: rail, list, conversation; the details slide in over the conversation -- */
+
+.frame--tablet {
+  grid-template-columns: 5.25rem clamp(17.5rem, 32vw, 21.25rem) minmax(0, 1fr);
+}
+
+.frame--tablet > .frame__details {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  width: min(21.25rem, 46vw);
+  padding-right: env(safe-area-inset-right, 0px);
+  box-shadow: -12px 0 32px rgba(30, 22, 56, 0.12);
+  transform: translateX(105%);
+  transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.frame--tablet > .frame__details--open {
+  transform: none;
+}
+
+.frame--tablet > .frame__details[inert] {
+  visibility: hidden;
+  transition:
+    transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s linear 240ms;
+}
+
+/* -- desktop: all four columns -- */
+
+.frame--desktop {
+  grid-template-columns: 5.25rem 21.25rem minmax(0, 1fr);
+}
+
+.frame--desktop.frame--with-details {
+  grid-template-columns: 5.25rem 21.25rem minmax(0, 1fr) 18.75rem;
+}
+
+.frame--desktop > .frame__details {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* The dark mockup: rail, list and details on the background itself, separated by hairlines. */
+[data-theme='dark'] .frame__rail,
+[data-theme='dark'] .frame__list,
+[data-theme='dark'] .frame__details,
+[data-theme='dark'] .frame__tabbar {
+  background: var(--bg);
+}
+
+[data-theme='dark'] .frame__main {
+  background: var(--bg);
+}
+
+/* The tablet's sliding details panel floats over the conversation: a raised surface, also in the dark. */
+[data-theme='dark'] .frame--tablet > .frame__details {
+  background: var(--surface);
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.6);
+}

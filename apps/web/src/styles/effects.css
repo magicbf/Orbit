@@ -5,21 +5,20 @@
  * while the tab is hidden (`html[data-hidden]`, set by the app on `visibilitychange`).
  */
 
-/* A region with a sky behind its content: the stars sit under every other child. */
+/*
+ * A region with a sky behind its content. The sky is its own stacking context (`isolation`), and the stars sit at
+ * z-index -1 inside it: painted over the region's background and under all of its content, positioned or not, without
+ * a rule on the children (which would override a child's own `position: sticky` or `absolute`).
+ */
 .orbit-sky {
   position: relative;
   isolation: isolate;
 }
 
-.orbit-sky > :not(.orbit-stars) {
-  position: relative;
-  z-index: 1;
-}
-
 .orbit-stars {
   position: absolute;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   overflow: hidden;
   pointer-events: none;
   background:

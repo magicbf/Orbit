@@ -136,3 +136,14 @@ describe('effects.css', () => {
     expect(hidden?.[1]).toMatch(/animation-play-state:\s*paused/);
   });
 });
+
+describe('the sky stacking', () => {
+  it('puts the stars under the content without forcing a position on the content', () => {
+    const stars = /\.orbit-stars\s*\{([^}]*)\}/.exec(css);
+    expect(stars?.[1]).toMatch(/z-index:\s*-1/);
+    const sky = /\.orbit-sky\s*\{([^}]*)\}/.exec(css);
+    expect(sky?.[1]).toMatch(/isolation:\s*isolate/);
+    // A child rule such as `.orbit-sky > *` would override a child's own `position: sticky` (higher specificity).
+    expect(css).not.toMatch(/\.orbit-sky\s*>/);
+  });
+});

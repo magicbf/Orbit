@@ -1,4 +1,5 @@
 import type { JSX } from 'react';
+import { Button } from '../ui/Button';
 import { StateScreen } from './StateScreen';
 
 /** Another tab drives the account (spec §4.2), or the server reported this device connected elsewhere. */
@@ -10,9 +11,9 @@ export function OtherTab({ onUseHere }: { onUseHere: () => void }): JSX.Element 
         closes.
       </p>
       <div className="state-screen__actions">
-        <button type="button" className="button button--primary" onClick={onUseHere}>
+        <Button variant="primary" onClick={onUseHere}>
           Use Orbit here
-        </button>
+        </Button>
       </div>
       <p className="state-screen__note">The other tab stops and shows this message instead.</p>
     </StateScreen>

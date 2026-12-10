@@ -1,6 +1,9 @@
-import { useEffect, useId, useRef, useState, type JSX } from 'react';
+import { useId, useRef, useState, type JSX } from 'react';
 import { createPortal } from 'react-dom';
 import { EraseBlockedError } from '../app/erase';
+import { Button } from './Button';
+import { TextField } from './TextField';
+import { useFocusTrap } from './useFocusTrap';
 
 /** The word the user types to confirm (spec §4.4: the username may be unknown or unreadable where erase is offered). */
 const CONFIRM_WORD = 'erase';
@@ -11,8 +14,6 @@ export interface EraseDialogProps {
   /** Erases; normally the page reloads. A rejection is shown and the dialog stays open. */
   onErase(): Promise<void>;
 }
-
-const FOCUSABLE = 'input:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
 /**
  * "Erase this browser?" (spec §4.4), the same warning on every screen that offers it: a modal dialog that confirms
@@ -28,7 +29,6 @@ function EraseDialogBody({ onCancel, onErase }: Omit<EraseDialogProps, 'open'>):
   const id = useId();
   const titleId = `${id}-title`;
   const descId = `${id}-desc`;
-  const inputId = `${id}-word`;
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
@@ -37,48 +37,13 @@ function EraseDialogBody({ onCancel, onErase }: Omit<EraseDialogProps, 'open'>):
   const [error, setError] = useState<string | null>(null);
   const confirmed = word.trim() === CONFIRM_WORD;
 
-  // Focus in on open; back to the element that had it on close.
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    inputRef.current?.focus();
-    return () => {
-      if (previous?.isConnected === true) previous.focus();
-    };
-  }, []);
-
-  // On the document, not the dialog: Escape and Tab still work when focus fell to the body (a button just disabled).
-  const cancelRef = useRef(onCancel);
-  useEffect(() => {
-    cancelRef.current = onCancel;
+  // Focus in on open, Tab wraps, back to the opener on close; Escape cancels as the Cancel button, not while erasing.
+  useFocusTrap(dialogRef, {
+    initialFocus: inputRef,
+    onEscape: () => {
+      if (!busyRef.current) onCancel();
+    },
   });
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent): void => {
-      const dialog = dialogRef.current;
-      if (dialog === null) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        // As the Cancel button: not while erasing.
-        if (!busyRef.current) cancelRef.current();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      const first = items[0];
-      const last = items.at(-1);
-      if (first === undefined || last === undefined) return;
-      const active = document.activeElement;
-      const inside = active !== null && dialog.contains(active);
-      if (e.shiftKey && (active === first || !inside)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (active === last || !inside)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const erase = (): void => {
     if (!confirmed || busyRef.current) return;
@@ -120,13 +85,9 @@ function EraseDialogBody({ onCancel, onErase }: Omit<EraseDialogProps, 'open'>):
             erase();
           }}
         >
-          <label htmlFor={inputId} className="field__label">
-            Type erase to confirm
-          </label>
-          <input
+          <TextField
             ref={inputRef}
-            id={inputId}
-            className="field__input"
+            label="Type erase to confirm"
             type="text"
             value={word}
             onChange={(e) => setWord(e.target.value)}
@@ -141,12 +102,12 @@ function EraseDialogBody({ onCancel, onErase }: Omit<EraseDialogProps, 'open'>):
             </p>
           )}
           <div className="dialog__actions">
-            <button type="button" className="button" onClick={onCancel} disabled={busy}>
+            <Button onClick={onCancel} disabled={busy}>
               Cancel
-            </button>
-            <button type="submit" className="button button--danger" disabled={!confirmed || busy} aria-busy={busy}>
+            </Button>
+            <Button type="submit" variant="danger" disabled={!confirmed || busy} busy={busy}>
               Erase this browser
-            </button>
+            </Button>
           </div>
         </form>
       </div>
