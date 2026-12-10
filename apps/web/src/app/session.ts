@@ -56,7 +56,10 @@ export interface Session {
   boot(): Promise<void>;
   /** Used by the boot and tab-lock code. */
   setPhase(p: Phase, extra?: Partial<SessionState>): void;
-  /** The conversation on screen (marks it read; its incoming messages stay read). */
+  /**
+   * The conversation on screen: marks it read, and its incoming messages stay read, while the page is visible (see
+   * `Visibility`). `markRead` is the explicit form and is never held back.
+   */
   open(username: string | null): void;
   messages(username: string): MessageList;
   markRead(username: string): Promise<void>;
@@ -80,7 +83,31 @@ export interface SessionDeps {
   schedule?: (fn: () => void) => void;
   /** Runs `fn` after `ms`; returns a cancel function. Default `setTimeout`. Used for the start retries. */
   setTimer?: (fn: () => void, ms: number) => () => void;
+  /** Whether the user can see the page. Default: the document's `visibilityState`. */
+  visibility?: Visibility;
 }
+
+/**
+ * The page's visibility. The open conversation is marked read only while the page is visible (a message arriving in a
+ * hidden tab stays unread, so the title count shows it); it is marked read when the page shows again.
+ */
+export interface Visibility {
+  isVisible(): boolean;
+  /** `fn` runs each time the page becomes visible; returns an unsubscribe function. */
+  onVisible(fn: () => void): () => void;
+}
+
+const documentVisibility: Visibility = {
+  isVisible: () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  onVisible: (fn) => {
+    if (typeof document === 'undefined') return () => {};
+    const handler = (): void => {
+      if (document.visibilityState !== 'hidden') fn();
+    };
+    document.addEventListener('visibilitychange', handler);
+    return () => document.removeEventListener('visibilitychange', handler);
+  },
+};
 
 /** The page size of a conversation (spec §4.5). */
 export const PAGE_SIZE = 50;
@@ -254,6 +281,7 @@ export function createSession(deps: SessionDeps): Session {
   const { client, lastRead } = deps;
   const schedule = deps.schedule ?? defaultSchedule;
   const now = deps.now ?? Date.now;
+  const visibility = deps.visibility ?? documentVisibility;
   const setTimer =
     deps.setTimer ??
     ((fn: () => void, ms: number): (() => void) => {
@@ -340,7 +368,7 @@ export function createSession(deps: SessionDeps): Session {
       const u = c.username;
       const counted = counts.get(u) ?? { unread: 0, failed: 0 };
       // The open conversation is read, also when it was opened before the list knew it.
-      if (u === openName && counted.unread > 0 && c.last !== null) {
+      if (u === openName && counted.unread > 0 && c.last !== null && visibility.isVisible()) {
         void markReadUpTo(u, c.last.cursor).catch(() => {});
         counted.unread = 0;
       }
@@ -424,7 +452,9 @@ export function createSession(deps: SessionDeps): Session {
       const u = message.conversation;
       lists.get(u)?.add(message);
       dirty.add(u);
-      if (u === openName && message.direction === 'in') void markReadUpTo(u, message.cursor).catch(() => {});
+      if (u === openName && message.direction === 'in' && visibility.isVisible()) {
+        void markReadUpTo(u, message.cursor).catch(() => {});
+      }
       scheduleRefresh();
     }),
     client.on('sent', (e) => {
@@ -457,6 +487,10 @@ export function createSession(deps: SessionDeps): Session {
     client.on('replaced', () => {
       stopRetrying();
       patch({ phase: 'other_tab' });
+    }),
+    // The open conversation, unread while the page was hidden, is read once the user can see it.
+    visibility.onVisible(() => {
+      if (openName !== null) void markReadUpTo(openName).catch(() => {});
     }),
   ];
 
@@ -551,7 +585,7 @@ export function createSession(deps: SessionDeps): Session {
 
     open(username) {
       openName = username === null ? null : nameOf(username);
-      if (openName !== null) void markReadUpTo(openName).catch(() => {});
+      if (openName !== null && visibility.isVisible()) void markReadUpTo(openName).catch(() => {});
     },
 
     messages(username) {

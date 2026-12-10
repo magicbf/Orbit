@@ -28,7 +28,14 @@ export async function loadOrCreateKey(db: IDBDatabase): Promise<CryptoKey> {
   let found: unknown;
   let hasData = false;
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([KV_STORE, META_STORE], 'readwrite', { durability: 'strict' });
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction([KV_STORE, META_STORE], 'readwrite', { durability: 'strict' });
+    } catch (err) {
+      // The connection closed meanwhile (an erase in another tab asked it to step aside).
+      reject(new StorageUnreadableError('unavailable', { cause: err }));
+      return;
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(new StorageUnreadableError('unavailable', { cause: tx.error }));
     const meta = tx.objectStore(META_STORE);

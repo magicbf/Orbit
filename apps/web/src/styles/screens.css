@@ -1,0 +1,219 @@
+/*
+ * Full-page state screens (splash, other tab, storage unreadable, start failures, 404), the shared buttons and the
+ * modal dialog. Tokens only (tokens.css); text sizes in rem; touch targets of at least --tap.
+ */
+
+/* ---- buttons --------------------------------------------------------------------------------- */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 650;
+  font-size: 0.9375rem;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.button:hover {
+  text-decoration: none;
+  background: var(--surface-2);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.button--primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow: var(--shadow);
+}
+
+.button--primary:hover {
+  background: var(--accent);
+  filter: brightness(1.06);
+}
+
+.button--danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--accent-contrast);
+}
+
+.button--danger:hover {
+  background: var(--danger);
+  filter: brightness(1.06);
+}
+
+/* ---- splash ---------------------------------------------------------------------------------- */
+
+.splash {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
+}
+
+.splash__mark {
+  animation: orbit-splash-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes orbit-splash-breathe {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+html[data-hidden] .splash__mark {
+  animation-play-state: paused;
+}
+
+/* ---- state screens --------------------------------------------------------------------------- */
+
+.state-screen {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: var(--space-6) var(--space-4);
+  background: var(--bg);
+}
+
+.state-screen__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 28rem;
+  padding: var(--space-7) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+.state-screen__card h1 {
+  font-size: 1.5rem;
+  text-wrap: balance;
+}
+
+.state-screen__card p {
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.state-screen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.state-screen__note {
+  font-size: 0.8125rem;
+}
+
+/* A screen not built yet (later tasks replace these). */
+.pending-screen {
+  padding: var(--space-6) var(--space-4);
+}
+
+/* ---- dialog ---------------------------------------------------------------------------------- */
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: rgba(11, 8, 19, 0.55);
+  backdrop-filter: blur(4px);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 26rem;
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dialog p {
+  color: var(--text-2);
+}
+
+.dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.field__label {
+  font-weight: 650;
+  font-size: 0.875rem;
+}
+
+.field__input {
+  min-height: var(--tap);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.field__input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.dialog .dialog__error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}

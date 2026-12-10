@@ -109,6 +109,54 @@ describe('session', () => {
     expect(view(t.session, 'carol')?.unread).toBe(1);
   });
 
+  it('the open conversation is not marked read while the tab is hidden; it is once the tab shows again', async () => {
+    let visible = false;
+    const onShow = new Set<() => void>();
+    const client = new FakeClient({ username: 'alice', state: 'signed_in' });
+    const store = new MemoryStore();
+    const frames = manualFrames();
+    const session = createSession({
+      client,
+      lastRead: createLastReadStore(store),
+      schedule: frames.schedule,
+      visibility: {
+        isVisible: () => visible,
+        onVisible: (fn) => {
+          onShow.add(fn);
+          return () => onShow.delete(fn);
+        },
+      },
+    });
+    const t: Setup = { client, store, frames, timers: manualTimers(), session };
+    client.seed('carol', [{ direction: 'in', body: 'earlier' }]);
+    await session.boot();
+    session.open('carol');
+    await settle();
+    expect(view(session, 'carol')?.unread).toBe(1);
+
+    client.receive('carol', 'while hidden');
+    await frame(t);
+    expect(view(session, 'carol')?.unread).toBe(2);
+    expect(await createLastReadStore(store).get('carol')).toBeUndefined();
+
+    visible = true;
+    for (const fn of [...onShow]) fn();
+    await settle();
+    expect(view(session, 'carol')?.unread).toBe(0);
+    expect(session.getSnapshot().unreadTotal).toBe(0);
+    expect(await createLastReadStore(store).get('carol')).toBeDefined();
+
+    // An explicit markRead (the user acting) is never gated.
+    visible = false;
+    client.receive('carol', 'again');
+    await frame(t);
+    expect(view(session, 'carol')?.unread).toBe(1);
+    await session.markRead('carol');
+    expect(view(session, 'carol')?.unread).toBe(0);
+    session.dispose();
+    expect(onShow.size).toBe(0);
+  });
+
   it('unread survives a new session over the same last-read store (a reload)', async () => {
     const first = setup();
     await first.session.boot();

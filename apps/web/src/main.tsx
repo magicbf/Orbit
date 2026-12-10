@@ -2,14 +2,24 @@ import '@fontsource-variable/inter';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/effects.css';
+import './styles/screens.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router';
 import { App } from './app/App';
+import { createBoot } from './app/boot';
 
 const root = document.getElementById('root');
 if (root === null) throw new Error('root element missing');
+
+// The boot runs outside React (StrictMode renders twice): one lock request, one store, one client per page.
+const boot = createBoot();
+boot.start();
+
 createRoot(root).render(
   <StrictMode>
-    <App />
+    <BrowserRouter>
+      <App boot={boot} />
+    </BrowserRouter>
   </StrictMode>,
 );

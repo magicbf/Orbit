@@ -294,6 +294,49 @@ describe('IdbStore', () => {
     await expect(fresh.get('account')).rejects.toEqual(unreadable('decrypt_failed'));
   });
 
+  it('an IdbStore still opening steps aside for an erase instead of blocking it', async () => {
+    const name = uniqueName();
+    await openStore(name).then((s) => s.batch([{ type: 'put', key: 'account', value: 'data' }]));
+    for (const s of opened.splice(0)) s.close();
+
+    // The erase arrives while the open is reading the key: the connection exists, the store object does not yet.
+    const opening = IdbStore.open(name).then(
+      (s) => {
+        opened.push(s);
+        return s;
+      },
+      (err: unknown) => err,
+    );
+    const onBlocked = vi.fn();
+    const erased = eraseDatabase(name, { onBlocked }).then(() => 'erased');
+    const timeout = new Promise((resolve) => setTimeout(() => resolve('timed out'), 1000));
+    expect(await Promise.race([erased, timeout])).toBe('erased');
+    expect(onBlocked).not.toHaveBeenCalled();
+    // Whatever the open made of it, nothing of the old data is readable through it.
+    const outcome = await opening;
+    if (outcome instanceof IdbStore) await expect(outcome.get('account')).rejects.toThrow(/closed/);
+    else expect(outcome).toBeInstanceOf(Error);
+  });
+
+  it('eraseDatabase reports a connection that does not close as blocked and finishes once it closes', async () => {
+    const name = uniqueName();
+    await openStore(name).then((s) => s.batch([{ type: 'put', key: 'account', value: 'data' }]));
+    for (const s of opened.splice(0)) s.close();
+    const other = await rawOpen(name); // no versionchange handler: it stays open
+
+    const onBlocked = vi.fn();
+    let done = false;
+    const erased = eraseDatabase(name, { onBlocked }).then(() => {
+      done = true;
+    });
+    await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledTimes(1));
+    expect(done).toBe(false);
+
+    other.close();
+    await erased;
+    expect((await indexedDB.databases()).map((d) => d.name)).not.toContain(name);
+  });
+
   it('open and eraseDatabase default to the orbit database', async () => {
     const store = await IdbStore.open();
     opened.push(store);

@@ -122,7 +122,11 @@ function openDatabase(name: string): Promise<IDBDatabase> {
         return;
       }
       settled = true;
-      resolve(req.result);
+      const db = req.result;
+      // Until the store object takes it over (its constructor replaces this handler), a connection still reading its
+      // key steps aside for an erase or upgrade in another tab; otherwise that request would stay blocked.
+      db.onversionchange = () => db.close();
+      resolve(db);
     };
     req.onerror = fail;
     req.onblocked = fail;
@@ -135,6 +139,13 @@ function openDatabase(name: string): Promise<IDBDatabase> {
  * IV, and its key name is the additional authenticated data, so a value moved to another key does not decrypt. Key
  * names are stored in the clear (prefix listing needs them). The key is read with every operation, so a database whose
  * key went missing reports `missing_key` instead of writing under a key nobody has.
+ *
+ * Two differences from `MemoryStore` callers should know:
+ * - Concurrent `batch` calls have no defined commit order: each encrypts first and opens its write transaction
+ *   afterwards, so a later call can commit before an earlier one. client-core serialises its writes (one queue), which
+ *   is what makes this safe; any other writer must await one batch before starting the next on the same keys.
+ * - A value holding a lone surrogate is refused with a `TypeError` before anything is written (it cannot survive
+ *   UTF-8), where `MemoryStore` stores any string as is.
  */
 export class IdbStore implements Store {
   private closed = false;
@@ -252,11 +263,20 @@ export class IdbStore implements Store {
   }
 }
 
+export interface EraseDatabaseOptions {
+  /**
+   * Called (once) when another connection does not close on `versionchange` (an older Orbit tab, a tab of another
+   * app version): the deletion waits for it, and the promise resolves once that connection has closed.
+   */
+  onBlocked?: () => void;
+}
+
 /**
- * Deletes the database. An open `IdbStore` (in this tab or another) closes itself on the `versionchange` this
- * causes; the promise resolves once the database is gone.
+ * Deletes the database. An open `IdbStore` (in this tab or another, also one still opening) closes itself on the
+ * `versionchange` this causes; the promise resolves once the database is gone. A connection that stays open is
+ * reported through `onBlocked`, and the promise then waits for it.
  */
-export function eraseDatabase(name: string = DEFAULT_NAME): Promise<void> {
+export function eraseDatabase(name: string = DEFAULT_NAME, opts: EraseDatabaseOptions = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     let req: IDBOpenDBRequest;
     try {
@@ -268,5 +288,11 @@ export function eraseDatabase(name: string = DEFAULT_NAME): Promise<void> {
     req.onsuccess = () => resolve();
     req.onerror = () => reject(new StorageUnreadableError('unavailable', { cause: req.error }));
     // `blocked`: a connection has not closed yet; the request completes once it has.
+    let reported = false;
+    req.onblocked = () => {
+      if (reported) return;
+      reported = true;
+      opts.onBlocked?.();
+    };
   });
 }
