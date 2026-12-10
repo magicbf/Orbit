@@ -1,0 +1,89 @@
+import { Writable } from 'node:stream';
+import { initCrypto } from '@orbit/crypto';
+import { buildApp } from '@orbit/server/app';
+import { createInlineHasher } from '@orbit/server/hasher';
+import { FakeClock } from '@orbit/server/testing/clock';
+import { testConfig } from '@orbit/server/testing/config';
+import { createTestDatabase } from '@orbit/server/testing/testdb';
+import { totpCode } from './totp';
+
+type Config = ReturnType<typeof testConfig>;
+type App = Awaited<ReturnType<typeof buildApp>>;
+
+export interface World {
+  /** The API base, e.g. `http://127.0.0.1:8787`. */
+  url: string;
+  /** The server clock (fake: moves only through `advance` and `nextTotp`). */
+  serverNow(): number;
+  advance(ms: number): void;
+  /** Advances the server clock by 30 s, then returns the code for that instant. */
+  nextTotp(secretBase32: string): string;
+  /** One line (as written by the server's logger) per entry. */
+  serverLog: string[];
+  /** Closes the app and drops the database. Idempotent. */
+  close(): Promise<void>;
+}
+
+/**
+ * A real Orbit server for the browser tests: its own test database, a controllable server clock, an inline password
+ * hasher and a captured log, listening on `127.0.0.1:port` and answering CORS requests from `corsOrigin`.
+ */
+export async function startWorld(opts: { corsOrigin: string | string[]; port: number }): Promise<World> {
+  const base = testConfig();
+  const config: Config = {
+    ...base,
+    corsOrigins: typeof opts.corsOrigin === 'string' ? [opts.corsOrigin] : [...opts.corsOrigin],
+    // A browser test signs up many accounts from one address.
+    limits: { ...base.limits, signupPerHour: 1_000_000 },
+    // Real browsers on real timers: the unit-test timings (300 ms auth, 200 ms stall) are too tight here.
+    ws: { ...base.ws, authTimeoutMs: 5_000, pingIntervalMs: 30_000, closeTimeoutMs: 1_000 },
+  };
+
+  await initCrypto(); // the server derives its keys with libsodium while it builds
+  const db = await createTestDatabase();
+  const clock = new FakeClock();
+  const serverLog: string[] = [];
+  let app: App | undefined;
+  try {
+    app = await buildApp({
+      config,
+      pool: db.pool,
+      hasher: createInlineHasher(),
+      now: () => clock.now(),
+      logStream: new Writable({
+        write(chunk, _encoding, cb) {
+          serverLog.push(String(chunk).trimEnd());
+          cb();
+        },
+      }),
+    });
+    await app.listen({ port: opts.port, host: '127.0.0.1' });
+  } catch (err) {
+    await app?.close().catch(() => {});
+    await db.drop().catch(() => {});
+    throw err;
+  }
+  const running = app;
+
+  let closing: Promise<void> | undefined;
+  return {
+    url: `http://127.0.0.1:${opts.port}`,
+    serverNow: () => clock.now(),
+    advance: (ms) => clock.advance(ms),
+    nextTotp(secretBase32) {
+      clock.advance(30_000);
+      return totpCode(secretBase32, clock.now());
+    },
+    serverLog,
+    close() {
+      closing ??= (async () => {
+        try {
+          await running.close();
+        } finally {
+          await db.drop();
+        }
+      })();
+      return closing;
+    },
+  };
+}

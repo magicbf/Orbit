@@ -38,6 +38,22 @@ export TEST_DATABASE_URL=postgres://orbit_test:orbit_test@127.0.0.1:5432/postgre
 
 Database tests never skip: with `TEST_DATABASE_URL` unset they fail with a clear message. Each test creates and drops its own `orbit_test_*` database.
 
+## Web end-to-end tests
+
+The Playwright tests of `apps/web` run in Chromium against a real server. They need the Postgres of "Dev database"
+with `TEST_DATABASE_URL` exported, and the Chromium of Playwright 1.63.0 (set `PLAYWRIGHT_CHROMIUM_PATH` to use another
+Chromium binary). Firefox and WebKit are not run: they are not installed in the development container.
+
+```
+export TEST_DATABASE_URL=postgres://orbit_test:orbit_test@127.0.0.1:5432/postgres
+pnpm --filter @orbit/web e2e
+```
+
+The run starts everything itself: the Vite dev server on port 5173 (dev-only spike pages under `apps/web/spike`), a
+production build served by `vite preview` on port 4173 (built with `VITE_ORBIT_API=http://127.0.0.1:8787`), and, inside
+the single Playwright worker, the Orbit server on `127.0.0.1:8787` with its own `orbit_test_*` database and a fake
+clock. Those three ports must be free.
+
 ## Running the server
 
 The server needs Node 22 and a Postgres 16 database it may create tables in. It applies its migrations itself,

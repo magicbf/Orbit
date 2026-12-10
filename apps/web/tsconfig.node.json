@@ -1,6 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "types": ["node"] },
+  "compilerOptions": {
+    // DOM: the e2e specs pass page-side callbacks to `page.evaluate`.
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"]
+  },
   "include": [
     "e2e",
     "scripts",
