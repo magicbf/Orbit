@@ -1,6 +1,6 @@
 # Orbit plan 05: web client (beta)
 
-Status: draft for the owner's approval. Parent spec: `2026-12-08-orbit-design.md` (§5.8 Clients, §5.12 Visual direction,
+Status: draft for the owner's approval (builder check done; its two questions are answered in §4.4 and §4.5). Parent spec: `2026-12-08-orbit-design.md` (§5.8 Clients, §5.12 Visual direction,
 §6 and §7). Builds on plans 01 to 04, above all `@orbit/client-core` (`docs/protocol.md` §10 and
 `packages/client-core/README.md`). Roadmap: `docs/superpowers/roadmap.md`.
 
@@ -137,9 +137,19 @@ wiped can never log in again (`identity_required`), and the recovery code cannot
 
 - **Sign out** calls `logout()` (not `wipe`): the token, device id, sessions and prekeys go, the identity key, contacts
   and history stay. Signing in again on the same browser works and the history is still there.
-- **Erase this browser** (Settings, danger zone) calls `logout({ wipe: true })` after the user types their username; the
+- **Erase this browser** (Settings, danger zone) calls `logout({ wipe: true })` after the user types `erase`; the
   warning says in plain words that the account cannot be signed into again until account recovery exists. The same
   action is offered on the `storage_unreadable` screen.
+- **One account per browser profile.** `client-core` keeps a single account per store: `signUpBegin` is refused
+  (`invalid_state`) while any account record exists, and `login` under another username is refused
+  (`identity_required`), so it can never mix or overwrite another account's identity. The UI makes that visible instead
+  of surfacing the raw error: when the store holds an account (`account.status()` is `signed_out` with a `username`),
+  the sign-in screen shows "Signed out as <username>" with the username fixed, a "Not you? Erase this browser" link, and
+  the create-account route shows a short explanation with the same erase action. Switching accounts in one browser is
+  therefore erase-then-sign-up; real multi-account support is out of scope.
+- **The erase confirmation is the word `erase`**, typed by the user, on every screen that offers it (settings, the
+  signed-out sign-in screen, the create-account block, the `storage_unreadable` screen), because the username may be
+  unknown or unreadable there. The warning text is the same everywhere.
 - The "trust this browser" choice (and an auto-wipe on tab close) is **not built** in this plan; it comes with plan 06,
   which supplies the recovery that makes it safe. This is a decision of the builder (§7 of this document).
 - The beta banner on the sign-up screen says that Orbit is a beta, that no recovery exists yet, and that losing this
@@ -160,10 +170,16 @@ wiped can never log in again (`identity_required`), and the recovery code cannot
   rejected). Retry and discard call `client.retry` and `client.discard`.
 - **Connection**: a quiet pill (`Connecting…`, `Offline, will retry`), hidden while online.
 - **Identity**: `identityChanged` raises a banner on that conversation and a dot in the list. The banner opens a
-  sheet showing which key is pinned and that a different key is now offered, with **Accept new key**
+  sheet showing the pinned key and the key now offered (see **Showing a key** below), with **Accept new key**
   (`identity.accept(username, { expectedKey: newIdentityKey })`) and **Reject** (`identity.reject`). If another key
   replaces the one on offer while the sheet is open, the sheet updates and an accept with the old key is refused by
   `client-core`; the UI then explains and refreshes. Held messages appear after an accept.
+- **Showing a key.** Safety codes are plan 07, so in the beta a key is shown as a *fingerprint*: the SHA-256 of the
+  identity key bytes (`identity.status` returns them base64url), first 20 bytes as five groups of eight lowercase hex
+  characters, computed in the web app with the hash from `@orbit/crypto`. Contact details show the state ("Key pinned
+  on first message", or "Key changed") and the pinned fingerprint; the key-changed sheet shows the pinned and the
+  offered fingerprint one above the other with the line "Compare this with your contact through another channel
+  before accepting." No `client-core` change is needed. Plan 07 replaces this with the safety code.
 - **Errors** from `client-core` (`OrbitError.message === code`) go through one table of user-facing texts; an unknown
   code shows a generic message and the code, never a stack.
 - `signedOut` returns to the sign-in screen with a one-line reason; `replaced` shows §4.2's screen.
@@ -257,6 +273,8 @@ The document title carries the unread total (`(3) Orbit`). No notifications and 
 - Hand-written service worker instead of Workbox.
 - One active tab per browser profile via Web Locks (a correctness requirement of `client-core`, not a feature).
 - Beta navigation is Chats, Devices, Settings; no disabled placeholders for later features.
+- One account per browser profile (erase to switch); the erase confirmation is the typed word `erase`.
+- A key is shown as a SHA-256 fingerprint in five groups of eight hex characters until safety codes (plan 07).
 - Sign out keeps data; "Erase this browser" is a typed-confirmation danger action; "trust this browser" waits for
   plan 06 (owner's decision of this session: data is kept by default).
 - Local unread counts and last-read positions are web-only state, stored under `web/` in the encrypted store.
