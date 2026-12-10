@@ -17,7 +17,16 @@ export interface TextFieldProps extends Omit<InputHTMLAttributes<HTMLInputElemen
  * A labelled text input (the mockups' soft field: rounded, tinted, an accent ring on focus). A password field gets a
  * Show/Hide toggle; the value never leaves the input (no state here holds it).
  */
-export function TextField({ label, hint, error, icon, type = 'text', ref, ...rest }: TextFieldProps): JSX.Element {
+export function TextField({
+  label,
+  hint,
+  error,
+  icon,
+  type = 'text',
+  ref,
+  'aria-describedby': callerDescribedBy,
+  ...rest
+}: TextFieldProps): JSX.Element {
   const id = useId();
   const inputId = `${id}-input`;
   const hintId = `${id}-hint`;
@@ -25,7 +34,10 @@ export function TextField({ label, hint, error, icon, type = 'text', ref, ...res
   const [revealed, setRevealed] = useState(false);
   const isPassword = type === 'password';
   const hasError = error !== undefined && error !== null && error !== '';
-  const describedBy = [hint === undefined ? null : hintId, hasError ? errorId : null].filter((x) => x !== null).join(' ');
+  // The field's own hint and error first, then any description the caller links.
+  const describedBy = [hint === undefined ? null : hintId, hasError ? errorId : null, callerDescribedBy ?? null]
+    .filter((x) => x !== null && x !== '')
+    .join(' ');
 
   return (
     <div className={hasError ? 'field field--invalid' : 'field'}>

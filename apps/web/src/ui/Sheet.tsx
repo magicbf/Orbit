@@ -1,4 +1,4 @@
-import { useId, useRef, type JSX, type ReactNode } from 'react';
+import { useId, useRef, type JSX, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './Button';
 import { IconClose } from './icons';
@@ -13,6 +13,9 @@ export interface SheetProps {
   /** Text under the title, linked as the dialog's description. */
   description?: string;
   children: ReactNode;
+  /** Focused when the sheet opens (a form sheet's first field): a ref, or a selector inside the sheet. Default the
+   * first focusable element (the Close button). */
+  initialFocus?: RefObject<HTMLElement | null> | string;
 }
 
 /**
@@ -25,12 +28,12 @@ export function Sheet({ open, ...props }: SheetProps): JSX.Element | null {
   return createPortal(<SheetBody {...props} />, document.body);
 }
 
-function SheetBody({ onClose, title, description, children }: Omit<SheetProps, 'open'>): JSX.Element {
+function SheetBody({ onClose, title, description, initialFocus, children }: Omit<SheetProps, 'open'>): JSX.Element {
   const id = useId();
   const titleId = `${id}-title`;
   const descId = `${id}-desc`;
   const ref = useRef<HTMLDivElement>(null);
-  useFocusTrap(ref, { onEscape: onClose });
+  useFocusTrap(ref, initialFocus === undefined ? { onEscape: onClose } : { onEscape: onClose, initialFocus });
 
   return (
     <div

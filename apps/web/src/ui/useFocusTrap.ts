@@ -6,8 +6,11 @@ const FOCUSABLE =
 export interface FocusTrapOptions {
   /** Called on Escape (the hook prevents the key's default); leave out for a trap that Escape does not close. */
   onEscape?: () => void;
-  /** Focused on mount; default the first focusable element inside the container, else the container itself. */
-  initialFocus?: RefObject<HTMLElement | null>;
+  /**
+   * Focused on mount: an element ref, or a selector matched inside the container. Default (or when it matches nothing)
+   * the first focusable element inside the container, else the container itself.
+   */
+  initialFocus?: RefObject<HTMLElement | null> | string;
 }
 
 /**
@@ -25,7 +28,9 @@ export function useFocusTrap(container: RefObject<HTMLElement | null>, options: 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const root = container.current;
-    const initial = optionsRef.current.initialFocus?.current ?? root?.querySelector<HTMLElement>(FOCUSABLE) ?? root;
+    const wanted = optionsRef.current.initialFocus;
+    const chosen = typeof wanted === 'string' ? (root?.querySelector<HTMLElement>(wanted) ?? null) : (wanted?.current ?? null);
+    const initial = chosen ?? root?.querySelector<HTMLElement>(FOCUSABLE) ?? root;
     initial?.focus();
     return () => {
       if (previous?.isConnected === true) previous.focus();

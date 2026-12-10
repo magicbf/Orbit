@@ -9,7 +9,7 @@ import { NAV_ITEMS, NavLinkItem } from './nav';
 export function Rail(): JSX.Element {
   const [chats, devices, settings] = NAV_ITEMS;
   return (
-    <nav className="frame__rail safe-top safe-bottom" aria-label="Main">
+    <nav className="frame__rail" aria-label="Main">
       <Logo variant="mark" size={36} label="" />
       <ul className="frame__rail-items">
         <li>

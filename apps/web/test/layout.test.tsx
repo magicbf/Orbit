@@ -88,6 +88,44 @@ describe('useLayout', () => {
   });
 });
 
+describe('useKeyboardInset and pinch zoom', () => {
+  function fakeViewport(init: { height: number; scale: number }) {
+    const vv = Object.assign(new EventTarget(), { height: init.height, offsetTop: 0, scale: init.scale });
+    vi.stubGlobal('visualViewport', vv);
+    vi.stubGlobal('innerHeight', 800);
+    const set = (next: Partial<{ height: number; scale: number; offsetTop: number }>, type = 'resize') =>
+      act(() => {
+        Object.assign(vv, next);
+        vv.dispatchEvent(new Event(type));
+      });
+    return set;
+  }
+
+  it('reports no keyboard while the page is pinch-zoomed', () => {
+    const set = fakeViewport({ height: 800, scale: 1 });
+    const { result } = renderHook(() => useKeyboardInset());
+    // 2x zoom halves the visual viewport: that is not a keyboard.
+    set({ scale: 2, height: 400 });
+    expect(result.current).toBe(0);
+    set({ offsetTop: 200 }, 'scroll');
+    expect(result.current).toBe(0);
+  });
+
+  it('still reports a real keyboard at scale 1, and recomputes when the zoom returns to 1', () => {
+    const set = fakeViewport({ height: 400, scale: 2 });
+    const { result } = renderHook(() => useKeyboardInset());
+    expect(result.current).toBe(0);
+    set({ scale: 1, height: 800 });
+    expect(result.current).toBe(0);
+    set({ height: 480 });
+    expect(result.current).toBe(320);
+    set({ scale: 1.5, height: 320 });
+    expect(result.current).toBe(0);
+    set({ scale: 1, height: 480 });
+    expect(result.current).toBe(320);
+  });
+});
+
 describe('<AppFrame />', () => {
   it('phone shows only the list until a conversation is open, then only the conversation with a back control', () => {
     mockViewport(PHONE);

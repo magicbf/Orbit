@@ -52,3 +52,14 @@ describe('<Avatar />', () => {
     expect(screen.getByTestId('box').firstElementChild).toHaveClass('avatar--s56');
   });
 });
+
+describe('avatar CSS', () => {
+  it('has a plain background-color fallback before the OKLCH gradient', async () => {
+    const css = (await import('../src/styles/components.css?raw')).default;
+    const block = /\.avatar\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const fallback = block.search(/background-color:\s*#[0-9a-f]{6}/i);
+    const gradient = block.search(/background(?:-image)?:\s*linear-gradient\([^;]*oklch/);
+    expect(fallback).toBeGreaterThanOrEqual(0);
+    expect(gradient).toBeGreaterThan(fallback);
+  });
+});

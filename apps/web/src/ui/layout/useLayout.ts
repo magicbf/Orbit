@@ -49,7 +49,7 @@ export function useLayout(): Layout {
 
 /**
  * How many CSS px of the layout viewport the on-screen keyboard covers (0 when it is closed or the browser has no
- * `visualViewport`), from `visualViewport` resize and scroll events. On phones the frame shrinks by it so that the
+ * `visualViewport`, and 0 while the page is pinch-zoomed), from `visualViewport` resize and scroll events. On phones the frame shrinks by it so that the
  * composer stays above the keyboard (iOS does not resize the layout viewport for the keyboard).
  */
 export function useKeyboardInset(): number {
@@ -58,6 +58,12 @@ export function useKeyboardInset(): number {
     const vv = window.visualViewport;
     if (vv === null || vv === undefined) return undefined;
     const update = (): void => {
+      // Pinch zoom shrinks the visual viewport too (2x halves its height): that is not a keyboard, and shrinking the
+      // frame by it would crop the app for people who zoom. Re-evaluated on every resize and scroll.
+      if (vv.scale > 1.01) {
+        setInset(0);
+        return;
+      }
       const covered = window.innerHeight - (vv.height + vv.offsetTop);
       // Sub-pixel noise and browser chrome animating are not a keyboard.
       setInset(covered > 40 ? Math.round(covered) : 0);

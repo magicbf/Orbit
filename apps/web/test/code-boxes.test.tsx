@@ -125,3 +125,15 @@ describe('<CodeBoxes />', () => {
     for (const b of boxes()) expect(b).toBeDisabled();
   });
 });
+
+describe('code-boxes CSS', () => {
+  it('keeps every box at least --tap wide, also under 360 px', async () => {
+    const css = (await import('../src/styles/components.css?raw')).default.replace(/\/\*[\s\S]*?\*\//g, '');
+    const narrow = css.slice(css.indexOf('@media (max-width: 359.98px)'));
+    expect(narrow).toMatch(/\.code-boxes__box\s*\{[^}]*min-width:\s*var\(--tap\)/);
+    expect(narrow).toMatch(/\.code-boxes__row\s*\{[^}]*gap:\s*2px/);
+    expect(narrow).toMatch(/\.code-boxes__box:nth-child\(3\)\s*\{[^}]*margin-right:\s*0/);
+    // Six boxes and five gaps fit a 288 px row (320 px minus 2 x 16 px padding).
+    expect(6 * 44 + 5 * 2).toBeLessThanOrEqual(288);
+  });
+});

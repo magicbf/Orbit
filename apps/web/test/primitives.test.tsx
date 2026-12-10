@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState, type JSX } from 'react';
+import { useRef, useState, type JSX } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Button } from '../src/ui/Button';
 import { IconChats } from '../src/ui/icons';
@@ -64,6 +64,18 @@ describe('<TextField />', () => {
     expect(input).toHaveAttribute('aria-invalid', 'true');
     expect(input).toHaveAccessibleDescription('3 to 32 letters, digits or _ This username is taken.');
     expect(screen.getByText('This username is taken.')).toHaveAttribute('id');
+  });
+
+  it('keeps a caller-supplied aria-describedby after its own hint and error', () => {
+    render(
+      <>
+        <p id="extra-note">Shown to your contacts.</p>
+        <TextField label="Username" hint="3 to 32 letters" error="Taken." aria-describedby="extra-note" />
+      </>,
+    );
+    expect(screen.getByRole('textbox', { name: 'Username' })).toHaveAccessibleDescription(
+      '3 to 32 letters Taken. Shown to your contacts.',
+    );
   });
 
   it('two fields get distinct ids', () => {
@@ -133,6 +145,25 @@ describe('<Sheet />', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
+  });
+
+  it('focuses initialFocus (a ref or a selector) instead of the Close button', async () => {
+    const user = userEvent.setup();
+    function FormSheet({ bySelector }: { bySelector: boolean }): JSX.Element {
+      const ref = useRef<HTMLInputElement>(null);
+      return (
+        <Sheet open onClose={() => {}} title="New chat" initialFocus={bySelector ? 'input[name="username"]' : ref}>
+          <TextField label="Username" name="username" ref={ref} />
+        </Sheet>
+      );
+    }
+    const { unmount } = render(<FormSheet bySelector={false} />);
+    expect(screen.getByRole('textbox', { name: 'Username' })).toHaveFocus();
+    unmount();
+    render(<FormSheet bySelector />);
+    expect(screen.getByRole('textbox', { name: 'Username' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
   });
 
   it('closes from its Close button', async () => {

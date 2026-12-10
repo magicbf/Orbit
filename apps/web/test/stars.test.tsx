@@ -147,3 +147,19 @@ describe('the sky stacking', () => {
     expect(css).not.toMatch(/\.orbit-sky\s*>/);
   });
 });
+
+describe('safe areas are applied once', () => {
+  it('the rail and the toast region pad by their own rules, without the safe-* utility classes', async () => {
+    const { render: r } = await import('@testing-library/react');
+    const { MemoryRouter } = await import('react-router');
+    const { Rail } = await import('../src/ui/layout/Rail');
+    const { ToastProvider } = await import('../src/ui/Toast');
+    const { createElement: h } = await import('react');
+    const { container } = r(h(MemoryRouter, null, h(Rail), h(ToastProvider, null, null)));
+    for (const sel of ['.frame__rail', '.toast-region']) {
+      const el = container.querySelector(sel);
+      expect(el, sel).not.toBeNull();
+      expect([...(el?.classList ?? [])].filter((c) => c.startsWith('safe-')), sel).toEqual([]);
+    }
+  });
+});

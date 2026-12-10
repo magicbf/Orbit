@@ -30,7 +30,7 @@ export function ToastProvider({ children }: { children: ReactNode }): JSX.Elemen
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div className="toast-region safe-bottom" role="status" aria-live="polite">
+      <div className="toast-region" role="status" aria-live="polite">
         {message === null ? null : (
           <p key={message.key} className="toast">
             {message.text}

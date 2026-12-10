@@ -268,13 +268,21 @@
   opacity: 0.55;
 }
 
+/*
+ * Under 360 px: tighter gaps and no 3 + 3 spacing, and the boxes keep the full tap width. Six boxes and five gaps are
+ * 274 px, which fits the 288 px left at 320 px by a card with at most 16 px padding on each side.
+ */
 @media (max-width: 359.98px) {
   .code-boxes__row {
-    gap: var(--space-1);
+    gap: 2px;
+  }
+
+  .code-boxes__box {
+    min-width: var(--tap);
   }
 
   .code-boxes__box:nth-child(3) {
-    margin-right: var(--space-1);
+    margin-right: 0;
   }
 }
 
@@ -291,6 +299,8 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+  /* Without OKLCH support the gradient below is dropped: the brand purple stays behind the white initials. */
+  background-color: #6A3DE8;
   background: linear-gradient(135deg, oklch(0.56 0.17 var(--avatar-h)), oklch(0.47 0.19 calc(var(--avatar-h) + 45)));
   color: #FFFFFF;
   font-weight: 650;
