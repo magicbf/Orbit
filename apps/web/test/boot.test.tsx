@@ -22,7 +22,9 @@ interface World {
 
 interface Tab {
   lock: TabLock;
+  /** The first client built; a boot in place after a takeover builds a fresh one (`clients`). */
   client: FakeClient;
+  clients: FakeClient[];
   openStore: Mock<() => Promise<Store>>;
   createClient: Mock<(store: Store) => FakeClient>;
   reload: Mock<() => void>;
@@ -37,10 +39,15 @@ function tab(w: World, n: number, o: { client?: FakeClient; openStore?: () => Pr
   const lock = o.lock ?? createTabLock({ locks: w.locks.manager(n), channel: w.channels.factory(n) });
   const client = o.client ?? new FakeClient({ username: 'alice' });
   const openStore = vi.fn(o.openStore ?? (() => Promise.resolve<Store>(new MemoryStore())));
-  const createClient = vi.fn((_store: Store) => client);
+  const clients: FakeClient[] = [];
+  const createClient = vi.fn((_store: Store) => {
+    const next = clients.length === 0 ? client : new FakeClient({ username: 'alice' });
+    clients.push(next);
+    return next;
+  });
   const reload = vi.fn();
   const boot = createBoot({ tabLock: lock, openStore, createClient, reload });
-  return { lock, client, openStore, createClient, reload, boot };
+  return { lock, client, clients, openStore, createClient, reload, boot };
 }
 
 /** Renders the tab's app (only one tab is on screen per test) and starts its boot. */
@@ -120,8 +127,7 @@ describe('boot', () => {
     expect(await screen.findByRole('heading', { name: 'Chats' })).toBeInTheDocument();
     expect(methods(first.client)).toContain('stop');
     expect(first.lock.held).toBe(false);
-    const firstState = first.boot.getSnapshot();
-    expect(firstState.status === 'ready' && firstState.session.getSnapshot().phase).toBe('other_tab');
+    expect(first.boot.getSnapshot().status).toBe('waiting');
     expect(second.lock.held).toBe(true);
     expect(second.openStore).toHaveBeenCalledTimes(1);
     expect(methods(second.client)).toContain('start');
@@ -132,6 +138,8 @@ describe('boot', () => {
     const first = tab(w, 1);
     await show(first);
     expect(await screen.findByRole('heading', { name: 'Chats' })).toBeInTheDocument();
+    let finishStop = (): void => {};
+    const stop = vi.spyOn(first.client, 'stop').mockImplementation(() => new Promise<void>((resolve) => (finishStop = resolve)));
     const second = tab(w, 2);
     await act(async () => {
       await startHeadless(second);
@@ -139,14 +147,91 @@ describe('boot', () => {
       await settle();
     });
     expect(await otherTabHeading()).toBeInTheDocument();
-    expect(methods(first.client)).toContain('stop');
+    expect(stop).toHaveBeenCalledTimes(1);
+    // The lock is released only once stop() has resolved.
+    expect(second.lock.held).toBe(false);
+    expect(w.locks.holder('orbit-account')).toBe(1);
+    await act(async () => {
+      finishStop();
+      await settle();
+    });
     expect(first.lock.held).toBe(false);
     expect(second.lock.held).toBe(true);
-    // The first tab queued again: when the second closes, it reloads to start fresh from what that tab wrote.
-    expect(first.reload).not.toHaveBeenCalled();
+    // The first tab queued again: when the second closes, it boots again in place (no reload).
     w.locks.closeTab(2);
     await act(settle);
-    expect(first.reload).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('heading', { name: 'Chats' })).toBeInTheDocument();
+    expect(first.lock.held).toBe(true);
+    expect(first.openStore).toHaveBeenCalledTimes(2);
+    expect(first.clients).toHaveLength(2);
+    expect(methods(first.clients[1]!)).toContain('start');
+    expect(first.reload).not.toHaveBeenCalled();
+  });
+
+  it('a displaced tab that asks for Orbit back runs again in place; the other tab waits; nobody reloads', async () => {
+    const w = world();
+    const a = tab(w, 1);
+    await show(a);
+    expect(await screen.findByRole('heading', { name: 'Chats' })).toBeInTheDocument();
+    // B takes over: A is displaced.
+    const b = tab(w, 2);
+    await act(async () => {
+      await startHeadless(b);
+      b.lock.requestTakeover();
+      await settle();
+    });
+    expect(await otherTabHeading()).toBeInTheDocument();
+    expect(b.boot.getSnapshot().status).toBe('ready');
+    // A asks for it back.
+    await userEvent.click(screen.getByRole('button', { name: 'Use Orbit here' }));
+    await act(settle);
+    expect(await screen.findByRole('heading', { name: 'Chats' })).toBeInTheDocument();
+    expect(a.lock.held).toBe(true);
+    expect(a.boot.getSnapshot().status).toBe('ready');
+    expect(methods(a.clients.at(-1)!)).toContain('start');
+    expect(b.lock.held).toBe(false);
+    expect(b.boot.getSnapshot().status).toBe('waiting');
+    expect(methods(b.client)).toContain('stop');
+    await act(settle);
+    expect(a.reload).not.toHaveBeenCalled();
+    expect(b.reload).not.toHaveBeenCalled();
+    expect(a.lock.held).toBe(true);
+  });
+
+  it('a tab that lost the lock writes nothing more to its store, also when it shows again', async () => {
+    const w = world();
+    const store = Object.assign(new MemoryStore(), { close: vi.fn() });
+    const batch = vi.spyOn(store, 'batch');
+    const client = new FakeClient({ username: 'alice' });
+    client.seed('bob', [{ direction: 'in', body: 'hi' }]);
+    let visibility: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    try {
+      const a = tab(w, 1, { client, openStore: () => Promise.resolve<Store>(store) });
+      await startHeadless(a);
+      const state = a.boot.getSnapshot();
+      if (state.status !== 'ready') throw new Error('not booted');
+      // Hidden, with bob open: a message stays unread (nothing written).
+      visibility = 'hidden';
+      state.session.open('bob');
+      client.receive('bob', 'while hidden');
+      await settle();
+      expect(batch).not.toHaveBeenCalled();
+
+      const b = tab(w, 2);
+      await startHeadless(b);
+      b.lock.requestTakeover();
+      await settle();
+      expect(b.lock.held).toBe(true);
+      expect(store.close).toHaveBeenCalledTimes(1);
+
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(batch).not.toHaveBeenCalled();
+    } finally {
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    }
   });
 
   it('a takeover while the store is opening lets the open finish, closes the store and starts no client', async () => {

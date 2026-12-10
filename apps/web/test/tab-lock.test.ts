@@ -123,6 +123,40 @@ describe('tab lock', () => {
     expect(third.held).toBe(false);
   });
 
+  it('a takeover arriving between the grant and learning the own clientId is not lost', async () => {
+    const b = browser();
+    const manager = b.locks.manager(1);
+    let answer = (): void => {};
+    const realQuery = manager.query.bind(manager);
+    // The first query (at grant) waits until the takeover message has arrived.
+    let first = true;
+    manager.query = () => {
+      if (!first) return realQuery();
+      first = false;
+      return new Promise((resolve) => (answer = () => void realQuery().then(resolve)));
+    };
+    const a = createTabLock({ locks: manager, channel: b.channels.factory(1) });
+    const lost = vi.fn();
+    a.onLost(lost);
+    const acquired = track(a.acquire());
+    await settle();
+    expect(acquired.done).toBe(false);
+    expect(b.locks.holder(TAB_LOCK_NAME)).toBe(1);
+
+    const second = b.tab(2);
+    const p = track(second.acquire());
+    second.requestTakeover();
+    await settle();
+    expect(b.channels.posted).toHaveLength(1);
+
+    answer();
+    await settle();
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(a.held).toBe(false);
+    expect(p.done).toBe(true);
+    expect(second.held).toBe(true);
+  });
+
   it('a holder closing its tab (lock dropped) lets the waiter acquire', async () => {
     const b = browser();
     const a = b.tab(1);

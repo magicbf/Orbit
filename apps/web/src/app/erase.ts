@@ -4,6 +4,9 @@ import type { Session } from './session';
 /** The appearance preferences survive an erase (spec §4.3: they are not account data). */
 const KEPT_KEYS = new Set(['orbit.theme', 'orbit.amoled', 'orbit.stars']);
 
+/** How long the server sign-out may take before the local erase goes on without it. */
+export const LOGOUT_TIMEOUT_MS = 10_000;
+
 /** Another tab keeps the database open, so it cannot be deleted yet. */
 export class EraseBlockedError extends Error {
   constructor() {
@@ -19,6 +22,13 @@ export interface EraseOptions {
   closeStore?: () => void;
   /** Starts the app afresh once erased. Default `location.reload()`. */
   reload?: () => void;
+  /** Runs `fn` after `ms`; returns a cancel function. Default `setTimeout`. Caps the sign-out. */
+  setTimer?: (fn: () => void, ms: number) => () => void;
+}
+
+function defaultSetTimer(fn: () => void, ms: number): () => void {
+  const t = setTimeout(fn, ms);
+  return () => clearTimeout(t);
 }
 
 function clearStorage(storage: Storage | undefined, keep: (key: string) => boolean): void {
@@ -40,7 +50,8 @@ function webStorage(name: 'localStorage' | 'sessionStorage'): Storage | undefine
 
 /**
  * "Erase this browser" (spec §4.4): `logout({ wipe: true })` when a client exists (it removes this device on the
- * server; a failure, such as being offline, does not stop the local erase), closes the open store, deletes the
+ * server; a failure, such as being offline, or no answer within `LOGOUT_TIMEOUT_MS`, does not stop the local erase:
+ * the client is stopped and the erase goes on), closes the open store, deletes the
  * database, clears web storage except the appearance preferences, then reloads.
  *
  * Rejects with `EraseBlockedError` when another connection keeps the database open; the deletion still waits for it,
@@ -50,10 +61,19 @@ export async function eraseBrowser(opts: EraseOptions = {}): Promise<void> {
   const reload = opts.reload ?? ((): void => globalThis.location.reload());
   if (opts.session !== undefined) {
     const { session } = opts;
+    const setTimer = opts.setTimer ?? defaultSetTimer;
+    let cancel = (): void => {};
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      cancel = setTimer(() => reject(new Error('sign-out timed out')), LOGOUT_TIMEOUT_MS);
+    });
     try {
-      await session.client.account.logout({ wipe: true });
+      await Promise.race([session.client.account.logout({ wipe: true }), timedOut]);
     } catch {
-      // Offline, or the store is unreadable: the local erase below still removes everything.
+      // Offline, too slow, or the store is unreadable: the local erase below still removes everything. The client
+      // may still be running (a refused logout does not stop it): stop it before its store goes.
+      await session.client.stop().catch(() => {});
+    } finally {
+      cancel();
     }
     session.dispose();
   }

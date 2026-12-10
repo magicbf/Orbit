@@ -16,11 +16,13 @@ export interface BootDeps {
   createClient?: (store: Store) => OrbitClient;
   /** Another tab holds the lock: this one waits for it (the app shows the other-tab screen). */
   onWaiting?: () => void;
-  /** Starts the app afresh. Default `location.reload()`. */
+  /** The lock went to another tab after `bootApp` resolved; the session is stopped, disposed and its store closed. */
+  onLost?: () => void;
+  /** Starts the app afresh (`createBoot` only: retry with a session, "Use Orbit here" after `replaced`, erase). */
   reload?: () => void;
 }
 
-/** The lock went to another tab before this one had a session: nothing was started; it waits for the lock again. */
+/** The lock went to another tab while `bootApp` ran: what it had opened is stopped and closed. */
 export class TabLockLostError extends Error {
   constructor() {
     super('Orbit was opened in another tab');
@@ -41,33 +43,39 @@ function closeStore(store: Store | undefined): void {
  *
  * - A `StorageUnreadableError` from `session.boot()` gives the session in phase `storage_unreadable`; one from
  *   `openStore` rejects (there is no session), as does any other failure, after closing what was opened.
- * - Losing the lock (another tab's "Use Orbit here") waits for the boot step in flight, stops the client and shows
- *   `other_tab`; this tab queues for the lock again and reloads when it gets it, so it starts from what the other tab
- *   wrote (client-core's in-memory state would be stale).
+ * - Losing the lock (another tab's "Use Orbit here") waits for the boot step in flight, then shows `other_tab`, stops
+ *   the client, disposes the session and closes the store, so this tab writes nothing more; only then is the lock
+ *   released. Lost before `bootApp` resolved, it rejects with `TabLockLostError`; lost later, `onLost` is called.
  */
 export async function bootApp(deps: BootDeps = {}): Promise<Session> {
   const lock = deps.tabLock ?? createTabLock();
   const openStore = deps.openStore ?? defaultOpenStore;
   const makeClient = deps.createClient ?? createRealClient;
-  const reload = deps.reload ?? defaultReload;
 
   await lock.acquire(deps.onWaiting === undefined ? {} : { onWaiting: deps.onWaiting });
+  // A takeover can arrive right at the grant: the lock is gone again before anything was opened.
+  if (!lock.held) throw new TabLockLostError();
 
   let lost = false;
+  let returned = false;
   /** The boot step in flight; a takeover waits for it before stopping what it started. */
   let step: Promise<unknown> = Promise.resolve();
+  let store: Store | undefined;
   let session: Session | undefined;
   const offLost = lock.onLost(async () => {
     lost = true;
+    offLost();
     await step.catch(() => {});
+    // Without a session, bootApp itself closes the store it opened (it sees `lost` and rejects).
     if (session !== undefined) {
       session.setPhase('other_tab');
       await session.client.stop().catch(() => {});
+      session.dispose();
+      closeStore(store);
     }
-    lock.acquire().then(reload, () => {});
+    if (returned) deps.onLost?.();
   });
 
-  let store: Store | undefined;
   try {
     const opening = openStore();
     step = opening;
@@ -77,14 +85,21 @@ export async function bootApp(deps: BootDeps = {}): Promise<Session> {
     session = createSession({ client, lastRead: createLastReadStore(store) });
     const booting = session.boot();
     step = booting;
-    await booting;
+    try {
+      await booting;
+    } catch (err) {
+      if (!(err instanceof StorageUnreadableError) || lost) throw err;
+      session.setPhase('storage_unreadable', { unreadableReason: err.reason });
+    }
+    if (lost) throw new TabLockLostError();
+    returned = true;
     return session;
   } catch (err) {
-    if (err instanceof StorageUnreadableError && session !== undefined && !lost) {
-      session.setPhase('storage_unreadable', { unreadableReason: err.reason });
-      return session;
+    if (lost) {
+      // The takeover stops and closes a session it finds; what came before one is closed here.
+      if (session === undefined) closeStore(store);
+      throw new TabLockLostError();
     }
-    if (lost && session !== undefined) return session; // the takeover has stopped it and shows other_tab
     offLost();
     if (session !== undefined) {
       session.dispose();
@@ -146,15 +161,28 @@ export function createBoot(deps: BootDeps = {}): Boot {
 
   let started = false;
   let running = false;
+  /** Boot again once the run in flight has ended (the lock was lost during it). */
+  let again = false;
+
+  /**
+   * A boot. After a takeover this tab waits on the other-tab screen with a queued lock request and boots again IN PLACE
+   * when it is granted (the user's own "Use Orbit here", or the other tab closing): a fresh store, client and session,
+   * no reload, so the lock is never dropped and re-contended.
+   */
   const run = (): void => {
-    if (running) return;
+    if (running) {
+      again = true;
+      return;
+    }
     running = true;
-    if (state.status !== 'starting') set({ status: 'starting' });
     bootApp({
       openStore,
       tabLock: lock,
-      reload,
       onWaiting: () => set({ status: 'waiting' }),
+      onLost: () => {
+        set({ status: 'waiting' });
+        run();
+      },
       ...(deps.createClient === undefined ? {} : { createClient: deps.createClient }),
     })
       .then(
@@ -162,10 +190,15 @@ export function createBoot(deps: BootDeps = {}): Boot {
         (err: unknown) => {
           store = undefined;
           set(stateFor(err));
+          if (err instanceof TabLockLostError) again = true;
         },
       )
       .finally(() => {
         running = false;
+        if (again) {
+          again = false;
+          run();
+        }
       });
   };
 
@@ -181,8 +214,12 @@ export function createBoot(deps: BootDeps = {}): Boot {
       run();
     },
     retry() {
-      if (state.status === 'ready') reload();
-      else run();
+      if (state.status === 'ready') {
+        reload();
+        return;
+      }
+      set({ status: 'starting' });
+      run();
     },
     useHere() {
       if (lock.held) reload();

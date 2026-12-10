@@ -3,11 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { useState, type JSX } from 'react';
 import { MemoryStore } from '@orbit/client-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EraseBlockedError, eraseBrowser } from '../src/app/erase';
+import { EraseBlockedError, eraseBrowser, LOGOUT_TIMEOUT_MS } from '../src/app/erase';
 import { createLastReadStore } from '../src/app/last-read';
 import { createSession, type Session } from '../src/app/session';
 import { eraseDatabase, IdbStore } from '../src/storage/idb-store';
 import { FakeClient } from '../src/test-support/fake-client';
+import { manualTimers } from '../src/test-support/frames';
 import { EraseDialog } from '../src/ui/EraseDialog';
 
 function Harness({ onErase, onCancel }: { onErase: () => Promise<void>; onCancel?: () => void }): JSX.Element {
@@ -96,6 +97,16 @@ describe('erase dialog', () => {
     await user.type(input, 'erase');
     await user.click(confirm);
     expect(await screen.findByRole('alert')).toHaveTextContent(/Close the other Orbit tabs/);
+  });
+
+  it('Escape does not close the dialog while erasing', async () => {
+    const onCancel = vi.fn();
+    const { user, input, confirm } = await openDialog(() => new Promise<void>(() => {}), onCancel);
+    await user.type(input, 'erase');
+    await user.click(confirm);
+    await user.keyboard('{Escape}');
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('Escape and cancel call onCancel', async () => {
@@ -197,7 +208,30 @@ describe('eraseBrowser', () => {
     client.failNext('account.logout', 'network');
     const reload = vi.fn();
     await eraseBrowser({ session: signedInSession(client), closeStore: () => store.close(), reload });
-    expect(client.calls.some((c) => c.method === 'account.logout')).toBe(true);
+    const methods = client.calls.map((c) => c.method);
+    expect(methods).toContain('account.logout');
+    // The failed logout did not stop the client itself: erase does, before the store goes.
+    expect(methods.indexOf('stop')).toBeGreaterThan(methods.indexOf('account.logout'));
+    expect(await storeIsEmpty()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('a logout that never answers is given up after the cap; the client is stopped and the erase goes on', async () => {
+    const store = await seededStore();
+    const client = new FakeClient({ username: 'alice' });
+    vi.spyOn(client.account, 'logout').mockImplementation(() => new Promise<void>(() => {}));
+    const timers = manualTimers();
+    const reload = vi.fn();
+    let done = false;
+    const erasing = eraseBrowser({ session: signedInSession(client), closeStore: () => store.close(), reload, setTimer: timers.setTimer }).then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
+    expect(timers.delays).toEqual([LOGOUT_TIMEOUT_MS]);
+    timers.run();
+    await erasing;
+    expect(client.calls.map((c) => c.method)).toContain('stop');
     expect(await storeIsEmpty()).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
   });

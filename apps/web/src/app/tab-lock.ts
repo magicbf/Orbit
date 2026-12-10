@@ -57,6 +57,9 @@ export function createTabLock(deps: { locks?: LockManager; channel?: (name: stri
   let held = false;
   /** This tab's Web Locks `clientId`, learnt when the lock is granted. */
   let ownId: string | undefined;
+  /** Granted, but `ownId` not known yet: a takeover arriving now waits in `deferred` until it is. */
+  let granting = false;
+  let deferred: TakeoverMessage | null = null;
   /** Resolves the promise the granted lock's callback returned: the browser then releases the lock. */
   let releaseHeld: (() => void) | null = null;
   let pending: Promise<void> | null = null;
@@ -75,12 +78,17 @@ export function createTabLock(deps: { locks?: LockManager; channel?: (name: stri
   /** The holder of one granted lock (the callback's promise): keeps the lock until `releaseHeld` runs. */
   const hold = (manager: LockManager, granted: () => void): Promise<void> =>
     new Promise<void>((release) => {
+      granting = true;
       void holderId(manager).then((id) => {
         ownId = id;
         held = true;
         releaseHeld = release;
         pending = null;
+        granting = false;
         granted();
+        const waiting = deferred;
+        deferred = null;
+        if (waiting !== null) onTakeover(waiting);
       });
     });
 
@@ -98,9 +106,14 @@ export function createTabLock(deps: { locks?: LockManager; channel?: (name: stri
     void Promise.allSettled(results).then(() => release?.());
   };
 
+  const onTakeover = (m: TakeoverMessage): void => {
+    if (held && (m.to === undefined || m.to === ownId)) giveUp();
+  };
+
   channel?.addEventListener('message', (e: MessageEvent) => {
-    if (!held || !isTakeover(e.data)) return;
-    if (e.data.to === undefined || e.data.to === ownId) giveUp();
+    if (!isTakeover(e.data)) return;
+    if (granting) deferred = e.data;
+    else onTakeover(e.data);
   });
 
   return {

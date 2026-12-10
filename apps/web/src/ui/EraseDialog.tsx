@@ -57,7 +57,8 @@ function EraseDialogBody({ onCancel, onErase }: Omit<EraseDialogProps, 'open'>):
       if (dialog === null) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        cancelRef.current();
+        // As the Cancel button: not while erasing.
+        if (!busyRef.current) cancelRef.current();
         return;
       }
       if (e.key !== 'Tab') return;
