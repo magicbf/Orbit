@@ -1,6 +1,7 @@
 import type { JSX, ReactNode } from 'react';
 import { Navigate, Route, Routes, useParams } from 'react-router';
 import { NotFound } from '../screens/NotFound';
+import { SignIn } from '../screens/SignIn';
 import { useSessionState } from './hooks';
 
 /**
@@ -39,7 +40,7 @@ export function AppRoutes(): JSX.Element {
     ) : phase === 'pending_signup' ? (
       <Navigate to="/create" replace />
     ) : (
-      <Pending title="Sign in" />
+      <SignIn />
     );
   return (
     <Routes>

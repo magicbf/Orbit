@@ -218,12 +218,36 @@
   font-weight: 600;
 }
 
+/* A button that reads as a link ("Not you? Erase this browser"). */
+.link-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
 /* ---- 6-digit code boxes ---------------------------------------------------------------------- */
 
+/*
+ * The component is its own size container, so its rules follow the room it is given, not the viewport (cards of
+ * different padding hold it): 312 px is six 44 px boxes with 8 px gaps and the 3 + 3 grouping space.
+ */
 .code-boxes {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  container-type: inline-size;
 }
 
 .code-boxes__row {
@@ -232,9 +256,10 @@
   max-width: 22.5rem;
 }
 
+/* Never narrower than a touch target: the row tightens its gaps (below) before a box shrinks. */
 .code-boxes__box {
   flex: 1 1 0;
-  min-width: 0;
+  min-width: var(--tap);
   max-width: 3.25rem;
   height: 3.5rem;
   padding: 0;
@@ -269,16 +294,12 @@
 }
 
 /*
- * Under 360 px: tighter gaps and no 3 + 3 spacing, and the boxes keep the full tap width. Six boxes and five gaps are
- * 274 px, which fits the 288 px left at 320 px by a card with at most 16 px padding on each side.
+ * Under 312 px of room: tighter gaps and no 3 + 3 spacing; the boxes keep the full tap width. Six boxes and five gaps
+ * are 274 px, which fits the 288 px a 320 px viewport leaves a card with 16 px padding on each side.
  */
-@media (max-width: 359.98px) {
+@container (max-width: 311.98px) {
   .code-boxes__row {
     gap: 2px;
-  }
-
-  .code-boxes__box {
-    min-width: var(--tap);
   }
 
   .code-boxes__box:nth-child(3) {

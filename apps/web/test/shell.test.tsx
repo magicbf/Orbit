@@ -43,7 +43,7 @@ describe('routes', () => {
   });
 
   it.each([
-    ['/', 'Sign in'],
+    ['/', 'Welcome back'],
     ['/create', 'Create account'],
   ])('signed out, %s renders %s', async (route, name) => {
     const session = await booted(new FakeClient());
@@ -54,7 +54,7 @@ describe('routes', () => {
   it('signed out, a signed-in page goes to sign-in', async () => {
     const session = await booted(new FakeClient({ username: 'alice', state: 'signed_out' }));
     renderWithSession(<AppRoutes />, { route: '/devices', session });
-    expect(heading('Sign in')).toBeInTheDocument();
+    expect(heading('Welcome back')).toBeInTheDocument();
   });
 
   it('a pending sign-up resumes on the create-account page', async () => {

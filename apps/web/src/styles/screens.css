@@ -85,3 +85,211 @@ html[data-hidden] .splash__mark {
 .pending-screen {
   padding: var(--space-6) var(--space-4);
 }
+
+/* ---- sign-in --------------------------------------------------------------------------------- */
+
+/*
+ * Phones: one opaque surface holds the brand and the form (full width under 360 px, a card with 8 px of sky around it
+ * from 360 px), so no text sits on the stars. 360 px less 2 x 8 px and 2 x 16 px of padding leaves the code boxes
+ * their 312 px. From 700 px the brand and the form are two opaque panels side by side over the sky.
+ */
+.sign-in {
+  --sign-in-gap: 0px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: calc(var(--sign-in-gap) + env(safe-area-inset-top, 0px)) calc(var(--sign-in-gap) + env(safe-area-inset-right, 0px))
+    calc(var(--sign-in-gap) + env(safe-area-inset-bottom, 0px)) calc(var(--sign-in-gap) + env(safe-area-inset-left, 0px));
+  background: var(--bg);
+}
+
+.sign-in__layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: 100%;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4);
+  background: var(--surface);
+}
+
+.sign-in__brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.sign-in__brand .orbit-logo {
+  width: 4.5rem;
+  height: 4.5rem;
+}
+
+.sign-in__name {
+  font-size: 1.875rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.sign-in__tagline {
+  max-width: 24rem;
+  color: var(--text-2);
+  text-wrap: balance;
+}
+
+.sign-in__features {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sign-in__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.sign-in__card h1 {
+  font-size: 1.625rem;
+}
+
+.sign-in__lead {
+  margin-top: calc(-1 * var(--space-2));
+  color: var(--text-2);
+}
+
+.sign-in__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.sign-in__remembered {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--space-3);
+}
+
+.sign-in__remembered strong {
+  color: var(--text);
+}
+
+.sign-in__code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sign-in__code-hint {
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+
+.sign-in__notice {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.875rem;
+}
+
+.sign-in__error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1.5px solid var(--danger);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.sign-in__links {
+  display: flex;
+  justify-content: center;
+}
+
+.sign-in__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+}
+
+@media (min-width: 360px) {
+  .sign-in {
+    --sign-in-gap: 8px;
+  }
+
+  .sign-in__layout {
+    align-self: center;
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow);
+  }
+}
+
+@media (min-width: 700px) {
+  .sign-in {
+    --sign-in-gap: var(--space-6);
+    place-items: center;
+  }
+
+  .sign-in__layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 26rem);
+    gap: var(--space-5);
+    max-width: 64rem;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+  }
+
+  .sign-in__brand,
+  .sign-in__card {
+    padding: var(--space-8) var(--space-6);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow);
+  }
+
+  .sign-in__brand {
+    justify-content: center;
+    background: var(--surface-2);
+  }
+
+  .sign-in__brand .orbit-logo {
+    width: 6rem;
+    height: 6rem;
+  }
+
+  .sign-in__card {
+    align-self: center;
+    padding: var(--space-7);
+    background: var(--surface);
+  }
+}
+
+@media (min-width: 900px) {
+  .sign-in__features {
+    display: flex;
+  }
+
+  .sign-in__features .pill {
+    font-size: 0.8125rem;
+  }
+}
