@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, JSX } from 'react';
+import type { ButtonHTMLAttributes, JSX, Ref } from 'react';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -24,6 +24,7 @@ export interface ButtonProps extends ButtonStyle, Omit<ButtonHTMLAttributes<HTML
   /** Work in progress: announced with `aria-busy`, and clicks do nothing until it ends. */
   busy?: boolean;
   className?: string;
+  ref?: Ref<HTMLButtonElement>;
 }
 
 /**

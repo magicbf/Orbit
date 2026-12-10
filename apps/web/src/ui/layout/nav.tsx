@@ -1,5 +1,7 @@
 import type { JSX } from 'react';
 import { Link, useLocation } from 'react-router';
+import { useUnreadTotal } from '../../app/hooks';
+import { UnreadBadge } from '../UnreadBadge';
 import { IconChats, IconDevices, IconSettings, type IconProps } from '../icons';
 
 /** The beta's three destinations (spec §4.6), in order. A conversation (`/chats/:username`) belongs to Chats. */
@@ -30,6 +32,7 @@ export function NavLinkItem({
 }): JSX.Element {
   const { pathname } = useLocation();
   const current = item.matches(pathname);
+  const unread = useUnreadTotal();
   return (
     <Link
       to={item.to}
@@ -39,6 +42,7 @@ export function NavLinkItem({
     >
       <item.Icon size={23} />
       <span className={labelClass}>{item.label}</span>
+      {item.key === 'chats' ? <UnreadBadge count={unread} className="badge--nav" /> : null}
     </Link>
   );
 }

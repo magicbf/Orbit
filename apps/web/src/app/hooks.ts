@@ -31,3 +31,14 @@ export function useMessages(username: string): MessagesView {
   const snap = useSyncExternalStore(list.subscribe, list.getSnapshot);
   return useMemo(() => ({ ...snap, loadEarlier: list.loadEarlier }), [snap, list]);
 }
+
+const noSubscribe = (): (() => void) => () => {};
+
+/**
+ * The unread total for chrome that may render without a session (the navigation in previews and layout tests): 0
+ * there; otherwise it follows the session like `useSessionState`.
+ */
+export function useUnreadTotal(): number {
+  const session = useContext(SessionContext);
+  return useSyncExternalStore(session?.subscribe ?? noSubscribe, () => session?.getSnapshot().unreadTotal ?? 0);
+}

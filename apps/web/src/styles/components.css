@@ -817,3 +817,38 @@
   height: auto;
   border-radius: var(--radius-m);
 }
+
+/* ---- unread badge (ui/UnreadBadge.tsx) ------------------------------------------------------- */
+
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 0.4375rem;
+  border-radius: 999px;
+  background: var(--gradient);
+  color: var(--bubble-out-text);
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* On a navigation item (the Chats tab and rail icon): over the icon's top right corner. */
+.frame__nav-item > .badge--nav {
+  position: absolute;
+  top: 0.125rem;
+  left: calc(50% + 0.25rem);
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  font-size: 0.6875rem;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+[data-theme='dark'] .frame__nav-item > .badge--nav {
+  box-shadow: 0 0 0 2px var(--bg);
+}
