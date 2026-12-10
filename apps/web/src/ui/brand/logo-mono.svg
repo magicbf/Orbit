@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+<title>Orbit</title>
+<defs>
+<mask id="mo-globe" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+<rect width="200" height="200" fill="#fff"/>
+<g transform="translate(100 100) rotate(-24)"><path d="M-95 0A95 46.5 0 0 0 95 0L87.5 0A87.5 33.5 0 0 1 -87.5 0Z" fill="#000" stroke="#000" stroke-width="12" stroke-linejoin="round"/></g>
+<g transform="translate(100 100) rotate(-20)" fill="none" stroke="#000" stroke-width="3.2"><ellipse rx="21" ry="44"/><path d="M-46 -2A46 14 0 0 0 46 -2"/></g>
+</mask>
+<mask id="mo-back" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+<rect width="200" height="200" fill="#fff"/><circle cx="100" cy="100" r="52" fill="#000"/>
+</mask>
+</defs>
+<g fill="currentColor">
+<path d="M28 31Q28 40 37 40Q28 40 28 49Q28 40 19 40Q28 40 28 31Z" fill="currentColor" opacity="1"/><path d="M170 154Q170 160 176 160Q170 160 170 166Q170 160 164 160Q170 160 170 154Z" fill="currentColor" opacity="1"/>
+<g mask="url(#mo-back)"><g transform="translate(100 100) rotate(-24)"><path d="M-95 0A95 27 0 0 1 95 0L86 0A86 21.5 0 0 0 -86 0Z"/></g></g>
+<circle cx="100" cy="100" r="46" mask="url(#mo-globe)"/>
+<g transform="translate(100 100) rotate(-24)"><path d="M-95 0A95 46.5 0 0 0 95 0L87.5 0A87.5 33.5 0 0 1 -87.5 0Z"/></g>
+</g>
+</svg>

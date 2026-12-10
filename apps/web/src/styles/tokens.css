@@ -1,0 +1,83 @@
+/*
+ * Design tokens (spec §4.7). Three palettes, chosen by attributes on <html> that `public/theme-init.js` sets before
+ * first paint and `applyAppearance` keeps current:
+ *   :root                                  light
+ *   [data-theme='dark']                    dark, pure black (the default dark)
+ *   [data-theme='dark'][data-amoled='0']   dark with pure black off
+ * A dark palette inherits every token it does not override. Every text/background pair is checked against WCAG AA by
+ * test/contrast.test.ts; keep each declaration on the form `--name: value;` (the test parses this file).
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #FAF8FF;
+  --surface: #FFFFFF;
+  --surface-2: #F3EEFF;
+  --border: #E8E1F8;
+
+  /* Text */
+  --text: #1E1638;
+  --text-2: #685E82;
+
+  /* Brand. The gradient's last stop is a deeper orchid than the logo's #C25FD6 so white text stays AA on all of it. */
+  --accent: #6A3DE8;
+  --accent-contrast: #FFFFFF;
+  --gradient: linear-gradient(135deg, #3A1C9A 0%, #6A3DE8 52%, #A84BC9 100%);
+
+  /* Messages */
+  --bubble-in: #FFFFFF;
+  --bubble-in-text: #1E1638;
+  --bubble-out-text: #FFFFFF;
+
+  /* Status */
+  --danger: #B4234F;
+  --success: #177245;
+
+  --shadow: 0 1px 2px rgba(30, 22, 56, 0.05), 0 8px 24px rgba(106, 61, 232, 0.08);
+
+  /* Shape and spacing */
+  --radius-s: 0.625rem;
+  --radius-m: 1rem;
+  --radius-l: 1.5rem;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-7: 2rem;
+  --space-8: 3rem;
+  --tap: 44px;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #000000;
+  --surface: #0B0813;
+  --surface-2: #131020;
+  --border: rgba(255, 255, 255, 0.07);
+
+  --text: #EEEAFB;
+  --text-2: #A39BC2;
+
+  --accent: #A88BFF;
+  --accent-contrast: #12082E;
+
+  --bubble-in: #16122A;
+  --bubble-in-text: #EEEAFB;
+
+  --danger: #FF7A99;
+  --success: #5ED4A0;
+
+  --shadow: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 8px 26px rgba(0, 0, 0, 0.6);
+}
+
+[data-theme='dark'][data-amoled='0'] {
+  --bg: #0B0813;
+  --surface: #131020;
+  --surface-2: #1A1530;
+  --bubble-in: #1E1937;
+}
