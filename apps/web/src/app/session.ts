@@ -1,4 +1,4 @@
-import type { ClientEvents, Conversation, Message, OrbitClient } from '@orbit/client-core';
+import type { ClientEvents, Conversation, Message, OrbitClient, OrbitErrorCode } from '@orbit/client-core';
 import { normalizeUsername } from '@orbit/protocol';
 import { StorageUnreadableError } from '../storage/errors';
 import type { LastReadStore } from './last-read';
@@ -23,6 +23,8 @@ export interface SessionState {
   unreadTotal: number;
   signedOutReason?: 'revoked' | 'replaced' | 'signed_out';
   unreadableReason?: 'missing_key' | 'decrypt_failed' | 'unavailable';
+  /** Why the last `client.start()` was refused; absent once a start succeeds or the connection reports a state. */
+  startError?: OrbitErrorCode;
 }
 
 export interface MessageListState {
@@ -76,10 +78,15 @@ export interface SessionDeps {
   now?: () => number;
   /** Runs `fn` at the next animation frame; refreshes of the conversation list are coalesced to one per frame. */
   schedule?: (fn: () => void) => void;
+  /** Runs `fn` after `ms`; returns a cancel function. Default `setTimeout`. Used for the start retries. */
+  setTimer?: (fn: () => void, ms: number) => () => void;
 }
 
 /** The page size of a conversation (spec §4.5). */
 export const PAGE_SIZE = 50;
+/** A refused `start()` is tried again after 1 s, doubling up to this bound. */
+const START_RETRY_BASE_MS = 1000;
+const START_RETRY_MAX_MS = 60_000;
 /** How many recent messages of a conversation are read to count its unread and failed messages. */
 const SCAN_LIMIT = 500;
 
@@ -108,6 +115,11 @@ const sameMessage = (a: Message | null, b: Message | null): boolean =>
 
 const signature = (m: Message | null): string => (m === null ? '' : `${m.cursor}|${m.status}|${m.reason ?? ''}`);
 
+function withoutStartError(s: SessionState): SessionState {
+  const { startError: _gone, ...rest } = s;
+  return rest;
+}
+
 const byCursor = (a: Message, b: Message): number => (a.cursor < b.cursor ? -1 : a.cursor > b.cursor ? 1 : 0);
 
 function withStatus(m: Message, status: Message['status'], reason: string | undefined): Message {
@@ -126,6 +138,8 @@ interface ListInternals extends MessageList {
   /** True when the id was listed. */
   remove(id: string): boolean;
   newestCursor(): string | undefined;
+  /** Empties the list and reads it again (another account's store); reads still in flight are ignored. */
+  reset(): void;
 }
 
 function createMessageList(client: OrbitClient, username: string): ListInternals {
@@ -134,6 +148,8 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
   /** `sent` events for ids not listed yet: a read already in flight may return the older status. */
   const pendingStatus = new Map<string, SentEvent>();
   let earlier: Promise<void> | null = null;
+  /** Bumped by `reset`: a read started before it no longer applies. */
+  let generation = 0;
 
   const set = (next: MessageListState): void => {
     if (next === snap) return;
@@ -169,9 +185,11 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
       if (earlier !== null) return earlier;
       const first = snap.messages[0];
       if (!snap.hasMore || first === undefined) return Promise.resolve();
+      const g = generation;
       earlier = client
         .messages(username, { before: first.cursor, limit: PAGE_SIZE })
         .then((page) => {
+          if (g !== generation) return;
           set({ ...snap, messages: merge(page), hasMore: page.length === PAGE_SIZE });
         })
         .finally(() => {
@@ -197,8 +215,13 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
       set({ ...snap, messages });
     },
     reloadNewest: async () => {
+      const g = generation;
+      // The statuses waiting now are settled by this read: one it does not find is outside the page (or stray).
+      const waiting = [...pendingStatus.keys()];
       const page = await client.messages(username, { limit: PAGE_SIZE });
+      if (g !== generation) return;
       const messages = merge(page);
+      for (const id of waiting) pendingStatus.delete(id);
       set(snap.loaded ? (messages === snap.messages ? snap : { ...snap, messages }) : { messages, hasMore: page.length === PAGE_SIZE, loaded: true });
     },
     remove: (id) => {
@@ -207,12 +230,23 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
       return true;
     },
     newestCursor: () => snap.messages.at(-1)?.cursor,
+    reset: () => {
+      generation += 1;
+      pendingStatus.clear();
+      earlier = null;
+      set({ messages: [], hasMore: false, loaded: false });
+      loadFirst();
+    },
   };
 
   // The first page; a conversation that cannot be read (an invalid name) shows as empty.
-  list.reloadNewest().catch(() => {
-    if (!snap.loaded) set({ ...snap, loaded: true });
-  });
+  const loadFirst = (): void => {
+    const g = generation;
+    list.reloadNewest().catch(() => {
+      if (g === generation && !snap.loaded) set({ ...snap, loaded: true });
+    });
+  };
+  loadFirst();
   return list;
 }
 
@@ -220,6 +254,12 @@ export function createSession(deps: SessionDeps): Session {
   const { client, lastRead } = deps;
   const schedule = deps.schedule ?? defaultSchedule;
   const now = deps.now ?? Date.now;
+  const setTimer =
+    deps.setTimer ??
+    ((fn: () => void, ms: number): (() => void) => {
+      const t = setTimeout(fn, ms);
+      return () => clearTimeout(t);
+    });
 
   let state: SessionState = { phase: 'booting', connection: 'connecting', conversations: [], unreadTotal: 0 };
   const subscribers = new Set<() => void>();
@@ -233,6 +273,18 @@ export function createSession(deps: SessionDeps): Session {
   const counts = new Map<string, { sig: string; unread: number; failed: number }>();
   /** Conversations whose counts must be read again. */
   const dirty = new Set<string>();
+  /** Bumped when the caches are dropped (another account, or none): reads started before no longer apply. */
+  let epoch = 0;
+
+  /** Forgets everything read for the previous account; the lists already handed out empty and read again. */
+  const resetCaches = (): void => {
+    epoch += 1;
+    readCursors.clear();
+    counts.clear();
+    dirty.clear();
+    openName = null;
+    for (const list of lists.values()) list.reset();
+  };
 
   const setState = (next: SessionState): void => {
     if (disposed || next === state) return;
@@ -252,8 +304,9 @@ export function createSession(deps: SessionDeps): Session {
 
   const readCursorOf = async (u: string): Promise<string | undefined> => {
     if (!readCursors.has(u)) {
+      const e = epoch;
       const stored = await lastRead.get(u);
-      if (!readCursors.has(u)) readCursors.set(u, stored);
+      if (e === epoch && !readCursors.has(u)) readCursors.set(u, stored);
     }
     return readCursors.get(u);
   };
@@ -261,6 +314,7 @@ export function createSession(deps: SessionDeps): Session {
   // ---- the conversation list ---------------------------------------------------------------
 
   const refreshOnce = async (): Promise<void> => {
+    const e = epoch;
     const conversations: Conversation[] = await client.conversations();
     // The reads first; the views are built after the last await, from the counts as they are then (a conversation
     // marked read meanwhile keeps its 0).
@@ -273,6 +327,7 @@ export function createSession(deps: SessionDeps): Session {
       dirty.delete(u);
       await readCursorOf(u);
       const recent = await client.messages(u, { limit: SCAN_LIMIT });
+      if (e !== epoch) return;
       const read = readCursors.get(u);
       counts.set(u, {
         sig,
@@ -280,7 +335,7 @@ export function createSession(deps: SessionDeps): Session {
         failed: recent.filter((m) => m.direction === 'out' && m.status === 'failed').length,
       });
     }
-    if (disposed) return;
+    if (disposed || e !== epoch) return;
     const views = conversations.map((c): ConversationView => {
       const u = c.username;
       const counted = counts.get(u) ?? { unread: 0, failed: 0 };
@@ -377,7 +432,11 @@ export function createSession(deps: SessionDeps): Session {
       dirty.add(e.conversation);
       scheduleRefresh();
     }),
-    client.on('connection', ({ state: connection }) => patch({ connection })),
+    client.on('connection', ({ state: connection }) => {
+      // A connection state means the start went through.
+      if (state.startError !== undefined) setState(withoutStartError({ ...state, connection }));
+      else patch({ connection });
+    }),
     client.on('identityChanged', ({ username }) => {
       dirty.add(username);
       const i = state.conversations.findIndex((c) => c.username === username);
@@ -391,11 +450,57 @@ export function createSession(deps: SessionDeps): Session {
     }),
     client.on('signedOut', () => {
       // client-core has already removed the session and stopped; stop() makes sure nothing runs on (idempotent).
+      stopRetrying();
       patch({ phase: 'signed_out', signedOutReason: 'revoked' });
       void client.stop().catch(() => {});
     }),
-    client.on('replaced', () => patch({ phase: 'other_tab' })),
+    client.on('replaced', () => {
+      stopRetrying();
+      patch({ phase: 'other_tab' });
+    }),
   ];
+
+  // ---- starting the client -----------------------------------------------------------------
+
+  let cancelRetry: (() => void) | null = null;
+  let startFailures = 0;
+  const stopRetrying = (): void => {
+    cancelRetry?.();
+    cancelRetry = null;
+    startFailures = 0;
+  };
+
+  /**
+   * `client.start()`. A refusal before any connection exists (a setup step the server refused) emits no `connection`
+   * event (client-core client.ts `start`), so the pill would stay on "Connecting": the state goes `offline` with
+   * `startError`, and the start is tried again with a doubling delay up to `START_RETRY_MAX_MS`. `not_signed_in`
+   * means the account is gone: signed out, no retry.
+   */
+  const startClient = (): void => {
+    cancelRetry = null;
+    client.start().then(
+      () => {
+        if (disposed) return;
+        startFailures = 0;
+        if (state.startError !== undefined) setState(withoutStartError(state));
+      },
+      (e: unknown) => {
+        if (disposed || state.phase !== 'signed_in') return;
+        const raw = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
+        const code = (typeof raw === 'string' ? raw : 'internal') as OrbitErrorCode;
+        if (code === 'not_signed_in') {
+          patch({ phase: 'signed_out' });
+          return;
+        }
+        patch({ connection: 'offline', startError: code });
+        const delay = Math.min(START_RETRY_MAX_MS, START_RETRY_BASE_MS * 2 ** startFailures);
+        startFailures += 1;
+        cancelRetry = setTimer(() => {
+          if (!disposed && state.phase === 'signed_in') startClient();
+        }, delay);
+      },
+    );
+  };
 
   // ---- the session -------------------------------------------------------------------------
 
@@ -411,23 +516,28 @@ export function createSession(deps: SessionDeps): Session {
       await client.init();
       const status = await client.account.status();
       if (disposed) return;
+      stopRetrying();
+      // Another account, or none: nothing read for the previous one may show (an erase then a new sign-up).
+      const sameAccount = status.state === 'signed_in' && status.username === state.username;
+      if (!sameAccount) resetCaches();
       // A fresh state for the phase: no reason left over from an earlier sign-out or failure.
-      const enter = (phase: Phase, username?: string): void =>
-        setState({
+      const enter = (phase: Phase, username?: string): void => {
+        const conversations = phase === 'signed_in' ? state.conversations : [];
+        const next: SessionState = {
           phase,
           connection: state.connection,
-          conversations: state.conversations,
-          unreadTotal: state.unreadTotal,
+          conversations: conversations.length === 0 && state.conversations.length === 0 ? state.conversations : conversations,
+          unreadTotal: phase === 'signed_in' ? state.unreadTotal : 0,
           ...(username === undefined ? {} : { username }),
-        });
+        };
+        const same = (Object.keys(next) as (keyof SessionState)[]).every((k) => next[k] === state[k]) && Object.keys(state).length === Object.keys(next).length;
+        if (!same) setState(next);
+      };
       if (status.state === 'signed_in') {
         // The list first, so the signed-in screen does not open empty.
         await refresh();
         enter('signed_in', status.username);
-        client.start().catch((e: unknown) => {
-          // The account went away meanwhile; any other refusal leaves the client stopped and the history readable.
-          if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'not_signed_in') patch({ phase: 'signed_out' });
-        });
+        startClient();
       } else if (status.state === 'pending_signup') {
         enter('pending_signup');
       } else {
@@ -461,7 +571,8 @@ export function createSession(deps: SessionDeps): Session {
       const u = nameOf(username);
       dirty.add(u);
       scheduleRefresh();
-      await lists.get(u)?.reloadNewest();
+      // The message is queued either way; a failed read-back shows it at the next event or reload.
+      await lists.get(u)?.reloadNewest().catch(() => {});
       return sent;
     },
 
@@ -483,6 +594,7 @@ export function createSession(deps: SessionDeps): Session {
 
     dispose() {
       disposed = true;
+      stopRetrying();
       for (const off of offs) off();
     },
   };

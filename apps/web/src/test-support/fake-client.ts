@@ -558,9 +558,11 @@ export class FakeClient implements OrbitClient {
     },
     remove: async (deviceId) => {
       this.call('devices.remove', [deviceId]);
-      // client.ts doc: another device only (this one or a malformed id is `invalid_request`); idempotent.
+      // devices.ts `removeDevice`: a malformed id is `invalid_request` before the sign-in check; then this device is
+      // `invalid_request` too; idempotent.
+      if (!Number.isSafeInteger(deviceId) || deviceId <= 0) throw new OrbitError('invalid_request');
       const account = this.requireSignedIn();
-      if (!Number.isSafeInteger(deviceId) || deviceId <= 0 || deviceId === account.deviceId) throw new OrbitError('invalid_request');
+      if (deviceId === account.deviceId) throw new OrbitError('invalid_request');
       const listed = this.deviceList?.deviceIds.includes(deviceId) ?? false;
       if (listed && this.deviceList !== null) {
         this.deviceList = { version: this.deviceList.version + 1, deviceIds: this.deviceList.deviceIds.filter((d) => d !== deviceId) };

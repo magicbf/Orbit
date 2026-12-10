@@ -166,6 +166,12 @@ describe('FakeClient', () => {
     expect(bob[0]!.cursor < bob[1]!.cursor).toBe(true);
   });
 
+  it('devices.remove validates the id before the sign-in check', async () => {
+    const c = new FakeClient();
+    expect(await code(c.devices.remove(0))).toBe('invalid_request');
+    expect(await code(c.devices.remove(2))).toBe('not_signed_in');
+  });
+
   it('devices, failNext, revoke and replace', async () => {
     const c = new FakeClient({ username: 'alice' });
     const r = recorder(c);

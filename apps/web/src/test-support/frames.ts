@@ -21,3 +21,36 @@ export function manualFrames(): ManualFrames {
     },
   };
 }
+
+/** A hand-driven timer for tests: `setTimer` records the delay, `run()` fires every pending timer once. */
+export interface ManualTimers {
+  setTimer(fn: () => void, ms: number): () => void;
+  run(): void;
+  /** Every delay asked for, in order. */
+  readonly delays: number[];
+  readonly pending: number;
+}
+
+export function manualTimers(): ManualTimers {
+  let queue: { fn: () => void }[] = [];
+  const delays: number[] = [];
+  return {
+    setTimer(fn, ms) {
+      const entry = { fn };
+      queue.push(entry);
+      delays.push(ms);
+      return () => {
+        queue = queue.filter((e) => e !== entry);
+      };
+    },
+    run() {
+      const due = queue;
+      queue = [];
+      for (const e of due) e.fn();
+    },
+    delays,
+    get pending() {
+      return queue.length;
+    },
+  };
+}

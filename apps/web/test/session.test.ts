@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createLastReadStore } from '../src/app/last-read';
 import { createSession, type Session } from '../src/app/session';
 import { FakeClient, fakeIdentityKey } from '../src/test-support/fake-client';
-import { manualFrames, type ManualFrames } from '../src/test-support/frames';
+import { manualFrames, manualTimers, type ManualFrames, type ManualTimers } from '../src/test-support/frames';
 
 /** Lets every pending promise and zero-delay timer run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -12,6 +12,7 @@ interface Setup {
   client: FakeClient;
   store: MemoryStore;
   frames: ManualFrames;
+  timers: ManualTimers;
   session: Session;
 }
 
@@ -19,8 +20,9 @@ function setup(o: { client?: FakeClient; store?: MemoryStore } = {}): Setup {
   const client = o.client ?? new FakeClient({ username: 'alice', state: 'signed_in' });
   const store = o.store ?? new MemoryStore();
   const frames = manualFrames();
-  const session = createSession({ client, lastRead: createLastReadStore(store), schedule: frames.schedule });
-  return { client, store, frames, session };
+  const timers = manualTimers();
+  const session = createSession({ client, lastRead: createLastReadStore(store), schedule: frames.schedule, setTimer: timers.setTimer });
+  return { client, store, frames, timers, session };
 }
 
 /** Runs the pending animation frame (the coalesced refresh) and waits for its reads. */
@@ -309,5 +311,118 @@ describe('session', () => {
     t.client.emit('connection', { state: 'offline' });
     t.client.revoke();
     expect(t.session.getSnapshot()).toBe(state);
+  });
+
+  it('a start that fails goes offline, shows the error and retries until it succeeds', async () => {
+    const t = setup();
+    t.client.failNext('start', 'internal');
+    await t.session.boot();
+    await settle();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_in', connection: 'offline', startError: 'internal' });
+    expect(t.timers.delays).toEqual([1000]);
+
+    t.client.failNext('start', 'busy');
+    t.timers.run();
+    await settle();
+    expect(t.session.getSnapshot()).toMatchObject({ connection: 'offline', startError: 'busy' });
+    expect(t.timers.delays).toEqual([1000, 2000]);
+
+    t.timers.run();
+    await settle();
+    expect(t.session.getSnapshot().startError).toBeUndefined();
+    expect('startError' in t.session.getSnapshot()).toBe(false);
+    expect(t.session.getSnapshot().connection).toBe('online');
+    expect(methods(t.client).filter((m) => m === 'start')).toHaveLength(3);
+    expect(t.timers.pending).toBe(0);
+  });
+
+  it('start retries back off up to a bound; not_signed_in does not retry', async () => {
+    const t = setup();
+    for (let i = 0; i < 12; i++) t.client.failNext('start', 'internal');
+    await t.session.boot();
+    await settle();
+    for (let i = 0; i < 11; i++) {
+      t.timers.run();
+      await settle();
+    }
+    expect(t.timers.delays).toHaveLength(12);
+    expect(Math.max(...t.timers.delays)).toBe(60_000);
+    expect(t.timers.delays.slice(0, 4)).toEqual([1000, 2000, 4000, 8000]);
+    // Disposing cancels the pending retry.
+    t.session.dispose();
+    expect(t.timers.pending).toBe(0);
+
+    const u = setup();
+    u.client.failNext('start', 'not_signed_in');
+    await u.session.boot();
+    await settle();
+    expect(u.session.getSnapshot().phase).toBe('signed_out');
+    expect(u.timers.delays).toEqual([]);
+  });
+
+  it('boot after a wipe and a new account shows none of the old messages or unread', async () => {
+    const t = setup();
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await settle();
+    for (const text of ['one', 'two', 'three']) t.client.receive('bob', text);
+    await frame(t);
+    expect(t.session.getSnapshot().unreadTotal).toBe(3);
+    expect(list.getSnapshot().messages).toHaveLength(3);
+
+    await t.client.account.logout({ wipe: true });
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_out', conversations: [], unreadTotal: 0 });
+    expect(list.getSnapshot().messages).toEqual([]);
+
+    await t.client.account.signUpBegin({ username: 'carol', password: 'pw' });
+    await t.client.account.signUpConfirm({ password: 'pw', code: '123456' });
+    await t.session.boot();
+    await settle();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_in', username: 'carol', conversations: [], unreadTotal: 0 });
+    expect(t.session.messages('bob').getSnapshot().messages).toEqual([]);
+    expect(t.session.messages('bob').getSnapshot().loaded).toBe(true);
+    t.client.receive('bob', 'to carol');
+    await frame(t);
+    expect(view(t.session, 'bob')?.unread).toBe(1);
+    expect(t.session.messages('bob').getSnapshot().messages.map((m) => m.body)).toEqual(['to carol']);
+  });
+
+  it('a signed-out state has zero unread', async () => {
+    const t = setup();
+    await t.session.boot();
+    t.client.receive('bob', 'unread');
+    await frame(t);
+    expect(t.session.getSnapshot().unreadTotal).toBe(1);
+    await t.client.account.logout();
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_out', username: 'alice', conversations: [], unreadTotal: 0 });
+    // Booting again with nothing changed keeps the snapshot.
+    const state = t.session.getSnapshot();
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toBe(state);
+  });
+
+  it('send resolves when the message is queued even if reading it back fails', async () => {
+    const t = setup();
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await settle();
+    t.client.failNext('messages', 'internal');
+    await expect(t.session.send('bob', 'hi')).resolves.toMatchObject({ id: expect.any(String) });
+  });
+
+  it('a status recorded for an unknown id is dropped once the list reloads', async () => {
+    const t = setup();
+    t.client.seed('bob', [{ direction: 'in', body: 'first' }]);
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await settle();
+    // A stray event for an id the reload does not find (the fake's next id is m000002).
+    t.client.emit('sent', { id: 'm000002', conversation: 'bob', status: 'failed', reason: 'rejected' });
+    await settle();
+    const { id } = await t.session.send('bob', 'fresh');
+    expect(id).toBe('m000002');
+    expect(list.getSnapshot().messages.find((m) => m.id === id)).toMatchObject({ status: 'queued' });
   });
 });
