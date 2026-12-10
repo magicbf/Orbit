@@ -29,15 +29,22 @@ export interface StepAuthenticatorProps {
   password(): string | null;
   /** `signUpConfirm` went through. */
   onConfirmed(): void;
-  /** A resumed sign-up that cannot be finished: erase this browser and start again. */
+  /** A resumed sign-up that cannot be finished (no authenticator, or expired): erase this browser and start again. */
   onStartOver?(): void;
+  /** A resumed sign-up that may have finished on the server already: sign in instead. */
+  onSignIn?(): void;
+  /**
+   * A resumed confirm was refused with `invalid_state` (no pending record any more): resolves `true` when the account
+   * turned out to be complete and the screen moved on, `false` to show the refusal.
+   */
+  onStale?(): Promise<boolean>;
 }
 
 /**
  * Step 2: scan the QR code (or type the key), enter the 6-digit code, `signUpConfirm({ password, code })`. A wrong
  * code keeps the step and clears the code (a resumed sign-up clears the password too).
  */
-export function StepAuthenticator({ totp, password, onConfirmed, onStartOver }: StepAuthenticatorProps): JSX.Element {
+export function StepAuthenticator({ totp, password, onConfirmed, onStartOver, onSignIn, onStale }: StepAuthenticatorProps): JSX.Element {
   const session = useSession();
   const titleId = `${useId()}-title`;
   const resumed = totp === null;
@@ -78,6 +85,18 @@ export function StepAuthenticator({ totp, password, onConfirmed, onStartOver }: 
     try {
       await session.client.account.signUpConfirm({ password: pw, code });
     } catch (err) {
+      if (resumed && errorCode(err) === 'invalid_state' && onStale !== undefined) {
+        let moved = false;
+        try {
+          moved = await onStale();
+        } catch {
+          moved = false;
+        }
+        if (moved) {
+          submitting.current = false;
+          return;
+        }
+      }
       submitting.current = false;
       if (!mounted.current) return;
       setBusy(false);
@@ -111,9 +130,14 @@ export function StepAuthenticator({ totp, password, onConfirmed, onStartOver }: 
             This page was reloaded during sign-up. The QR code and key cannot be shown again, so use the authenticator
             you already set up, and enter your password once more.
           </p>
+          {onSignIn === undefined ? null : (
+            <button type="button" className="link-button create__start-over" onClick={onSignIn}>
+              Already finished signing up? Sign in
+            </button>
+          )}
           {onStartOver === undefined ? null : (
             <button type="button" className="link-button create__start-over" onClick={onStartOver}>
-              Did not set up an authenticator? Erase this browser and start over
+              No authenticator set up, or began more than an hour ago? Erase this browser and start over
             </button>
           )}
         </>

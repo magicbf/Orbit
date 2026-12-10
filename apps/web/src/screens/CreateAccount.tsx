@@ -2,10 +2,12 @@ import { useEffect, useId, useRef, useState, type JSX } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useAppActions } from '../app/AppProviders';
 import { useSession, useSessionState } from '../app/hooks';
+import { useLeaveGuard } from '../app/useLeaveGuard';
 import { Button, buttonClass } from '../ui/Button';
 import { EraseDialog } from '../ui/EraseDialog';
 import { Logo } from '../ui/brand/Logo';
 import { Stars } from '../ui/brand/Stars';
+import { ResumeSignIn } from './create/ResumeSignIn';
 import { StepAccount, type Begun } from './create/StepAccount';
 import { StepAuthenticator } from './create/StepAuthenticator';
 import { StepRecovery } from './create/StepRecovery';
@@ -91,7 +93,11 @@ export function CreateAccount(): JSX.Element {
   const [stored, setStep] = useState<Step>({ kind: 'account' });
   const [username, setUsername] = useState<string | null>(null);
   const [erasing, setErasing] = useState(false);
+  const [resumeSignIn, setResumeSignIn] = useState(false);
+  const [backNotice, setBackNotice] = useState(false);
   const password = useRef<string | null>(null);
+  /** The status read started after `signUpBegin`; Finish waits for it so it can never land after Finish's boot. */
+  const beginBoot = useRef<Promise<void>>(Promise.resolve());
   const mounted = useRef(true);
   const layoutRef = useRef<HTMLDivElement>(null);
 
@@ -107,19 +113,43 @@ export function CreateAccount(): JSX.Element {
   const step: Step = stored.kind === 'account' && phase === 'pending_signup' ? { kind: 'resume' } : stored;
 
   // Focus follows the step (not on the first render): the new step's heading, so it is announced.
-  const shownKind = useRef(step.kind);
+  const shownKind = useRef(`${step.kind}${resumeSignIn ? '+sign-in' : ''}`);
   useEffect(() => {
-    if (shownKind.current === step.kind) return;
-    shownKind.current = step.kind;
+    const kind = `${step.kind}${resumeSignIn ? '+sign-in' : ''}`;
+    if (shownKind.current === kind) return;
+    shownKind.current = kind;
+    setBackNotice(false);
     layoutRef.current?.querySelector<HTMLElement>('h1')?.focus();
-  }, [step.kind]);
+  }, [step.kind, resumeSignIn]);
+
+  // Something that cannot be shown again is on screen: Back stays here and explains, a reload asks first.
+  const showsSecret = step.kind === 'authenticator' || (step.kind === 'recovery' && step.recoveryCode !== null);
+  useLeaveGuard(showsSecret, () => setBackNotice(true));
+
+  /**
+   * The store may already hold the finished account while the session still says `pending_signup` (a confirm that
+   * went through before the screen was left, or in another way): then only the notice and Finish remain.
+   */
+  const completedElsewhere = async (): Promise<boolean> => {
+    const status = await session.client.account.status();
+    if (status.state !== 'signed_in' || !mounted.current) return false;
+    password.current = null;
+    setResumeSignIn(false);
+    setStep({ kind: 'recovery', recoveryCode: null });
+    return true;
+  };
+  const resuming = step.kind === 'resume';
+  useEffect(() => {
+    if (resuming) void completedElsewhere().catch(() => {});
+    // Once per entry into the resumed step.
+  }, [resuming]);
 
   const onBegun = (b: Begun): void => {
     password.current = b.password;
     setUsername(b.username);
     setStep({ kind: 'authenticator', totp: b.totp, recoveryCode: b.recoveryCode });
     // The app learns of the pending sign-up (a later visit to `/` comes back here); not signed in yet.
-    void session.boot().catch(() => {});
+    beginBoot.current = session.boot().catch(() => {});
   };
 
   const onConfirmed = (): void => {
@@ -128,6 +158,7 @@ export function CreateAccount(): JSX.Element {
   };
 
   const onFinish = async (): Promise<void> => {
+    await beginBoot.current;
     // The session enters `signed_in` only by reading the status again: it loads the chats and starts the client.
     await session.boot();
     if (!mounted.current) return;
@@ -142,6 +173,8 @@ export function CreateAccount(): JSX.Element {
     body = <AccountExists username={held} />;
   } else if (step.kind === 'account') {
     body = <StepAccount onBegun={onBegun} />;
+  } else if (step.kind === 'resume' && resumeSignIn) {
+    body = <ResumeSignIn onBack={() => setResumeSignIn(false)} onErase={() => setErasing(true)} />;
   } else if (step.kind === 'authenticator' || step.kind === 'resume') {
     body = (
       <StepAuthenticator
@@ -149,7 +182,9 @@ export function CreateAccount(): JSX.Element {
         totp={step.kind === 'authenticator' ? step.totp : null}
         password={() => password.current}
         onConfirmed={onConfirmed}
-        {...(step.kind === 'resume' ? { onStartOver: () => setErasing(true) } : {})}
+        {...(step.kind === 'resume'
+          ? { onStartOver: () => setErasing(true), onSignIn: () => setResumeSignIn(true), onStale: completedElsewhere }
+          : {})}
       />
     );
   } else {
@@ -167,6 +202,12 @@ export function CreateAccount(): JSX.Element {
           </div>
           {exists ? null : <StepList current={stepIndex(step.kind)} />}
         </header>
+        {backNotice ? (
+          <p className="create__notice" role="status">
+            Going back would lose your {step.kind === 'recovery' ? 'recovery code' : 'authenticator key'}: it cannot be
+            shown again. Finish this step first.
+          </p>
+        ) : null}
         {body}
         {step.kind === 'account' && !exists ? (
           <p className="create__links">

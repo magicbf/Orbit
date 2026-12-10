@@ -1,8 +1,12 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { MemoryStore } from '@orbit/client-core';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useLocation } from 'react-router';
+import { BrowserRouter, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppProviders } from '../src/app/AppProviders';
 import { ERROR_TEXTS } from '../src/app/errors';
+import { createLastReadStore } from '../src/app/last-read';
+import { createSession } from '../src/app/session';
 import { AppRoutes } from '../src/app/routes';
 import { CreateAccount } from '../src/screens/CreateAccount';
 import { FakeClient } from '../src/test-support/fake-client';
@@ -102,6 +106,7 @@ const currentStep = (): string | null => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.history.replaceState(null, '', '/');
   const urlApi = URL as unknown as Record<string, unknown>;
   delete urlApi['createObjectURL'];
   delete urlApi['revokeObjectURL'];
@@ -286,12 +291,22 @@ describe('create account', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       clicks.push({ download: this.download, href: this.href, attached: this.isConnected });
     });
-    await user.click(screen.getByRole('button', { name: 'Download' }));
-    expect(clicks).toEqual([{ download: 'orbit-recovery-code.txt', href: created[0], attached: true }]);
+    // The URL is revoked 1 s after the click (fake timers; a synchronous click under them).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+      expect(clicks).toEqual([{ download: 'orbit-recovery-code.txt', href: created[0], attached: true }]);
+      expect(revoked).toEqual([]);
+      vi.advanceTimersByTime(999);
+      expect(revoked).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(revoked).toEqual(created);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(blobs).toHaveLength(1);
     expect(blobs[0]!.type).toMatch(/^text\/plain/);
     expect(await blobs[0]!.text()).toContain(RECOVERY);
-    await waitFor(() => expect(revoked).toEqual(created), { timeout: 3000 });
     // The link is gone from the page.
     expect(document.querySelector('a[download]')).toBeNull();
   });
@@ -463,4 +478,200 @@ describe('create account', () => {
     await user.click(screen.getByRole('button', { name: 'Finish and open Orbit' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/reload/i);
   });
+
+  // ---- fix round 1: history, a stale phase, a sign-up already finished --------------------------
+
+  it('Back from step 2 keeps the QR and the secret', async () => {
+    const user = userEvent.setup();
+    await openInBrowser(new FakeClient());
+    await user.click(screen.getByRole('link', { name: 'Create account' }));
+    await toAuthenticator(user);
+    await back();
+    expect(await screen.findByText(/going back would lose/i)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/create');
+    expect(screen.getByRole('heading', { level: 1, name: 'Set up two-step login' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: QR_NAME })).toBeInTheDocument();
+    expect(screen.getByText(SECRET_GROUPED)).toBeInTheDocument();
+    // A second Back is held as well.
+    await back();
+    expect(screen.getByRole('img', { name: QR_NAME })).toBeInTheDocument();
+    // The step goes on as usual.
+    await enterCode(user, '123456');
+    await user.click(screen.getByRole('button', { name: 'Verify and continue' }));
+    await screen.findByRole('heading', { level: 1, name: 'Save your recovery code' });
+  });
+
+  it('Back from step 3 keeps the recovery code', async () => {
+    const user = userEvent.setup();
+    const { session } = await openInBrowser(new FakeClient());
+    await user.click(screen.getByRole('link', { name: 'Create account' }));
+    await toRecovery(user);
+    await back();
+    expect(await screen.findByText(/going back would lose/i)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/create');
+    expect(screen.getByText(RECOVERY_GROUPS[1]!)).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /I've stored my recovery code/ }));
+    await user.click(screen.getByRole('button', { name: 'Finish and open Orbit' }));
+    await screen.findByRole('heading', { level: 1, name: 'Chats' });
+    expect(window.location.pathname).toBe('/');
+    expect(session.getSnapshot().phase).toBe('signed_in');
+    expectNowhere(RECOVERY);
+  });
+
+  it('while a secret or code is on screen, leaving the page asks first (beforeunload)', async () => {
+    const user = userEvent.setup();
+    await open();
+    const unload = (): boolean => {
+      const e = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(unload()).toBe(false);
+    await toAuthenticator(user);
+    expect(unload()).toBe(true);
+    await enterCode(user, '123456');
+    await user.click(screen.getByRole('button', { name: 'Verify and continue' }));
+    await screen.findByRole('heading', { level: 1, name: 'Save your recovery code' });
+    expect(unload()).toBe(true);
+    await user.click(screen.getByRole('checkbox', { name: /I've stored my recovery code/ }));
+    await user.click(screen.getByRole('button', { name: 'Finish and open Orbit' }));
+    await screen.findByRole('heading', { level: 1, name: 'Chats' });
+    expect(unload()).toBe(false);
+  });
+
+  it('resume with an already-signed-in store shows that the account is ready instead of the erase-only screen', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'maya', state: 'pending_signup' });
+    const { session } = await open({ client });
+    // The confirm went through after the session last read the status (as when step 3 was left by Back).
+    await act(() => client.account.signUpConfirm({ password: 'password', code: '123456' }));
+    const view = renderWithSession(<AppRoutes />, { route: '/create', session });
+    await within(view.container).findByRole('heading', { level: 1, name: 'Your account is ready' });
+    expect(within(view.container).getByText(/recovery code .* cannot be shown/i)).toBeInTheDocument();
+    expect(within(view.container).queryByRole('button', { name: /erase this browser/i })).not.toBeInTheDocument();
+    await user.click(within(view.container).getByRole('button', { name: 'Finish and open Orbit' }));
+    await within(view.container).findByRole('heading', { level: 1, name: 'Chats' });
+    expect(session.getSnapshot().phase).toBe('signed_in');
+  });
+
+  it('a resumed confirm refused with invalid_state checks the status and continues when the account is ready', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'maya', state: 'pending_signup' });
+    await open({ client });
+    await screen.findByRole('heading', { level: 1, name: 'Set up two-step login' });
+    // Another path finished the sign-up meanwhile: the pending record is gone, the confirm is refused.
+    await act(() => client.account.signUpConfirm({ password: 'password', code: '123456' }));
+    await user.type(passwordField(), 'password');
+    await enterCode(user, '123456');
+    await user.click(screen.getByRole('button', { name: 'Verify and continue' }));
+    await screen.findByRole('heading', { level: 1, name: 'Your account is ready' });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('resume: "Already finished signing up? Sign in" signs in and opens the chat list', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'maya', state: 'pending_signup' });
+    const { session } = await open({ client });
+    await user.click(await screen.findByRole('button', { name: 'Already finished signing up? Sign in' }));
+    expect(screen.queryByRole('button', { name: 'Verify and continue' })).not.toBeInTheDocument();
+    await user.type(usernameField(), 'maya');
+    await user.type(passwordField(), 'password');
+    await enterCode(user, '123456');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { level: 1, name: 'Chats' });
+    expect(callsOf(client, 'account.login').map((c) => c.args)).toEqual([[{ username: 'maya', password: 'password', code: '123456' }]]);
+    expect(callsOf(client, 'account.signUpConfirm')).toEqual([]);
+    expect(session.getSnapshot().phase).toBe('signed_in');
+  });
+
+  it('resume: a failed sign-in shows its text and clears the password and code', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'maya', state: 'pending_signup' });
+    await open({ client });
+    await user.click(await screen.findByRole('button', { name: 'Already finished signing up? Sign in' }));
+    client.failNext('account.login', 'invalid_credentials');
+    await user.type(usernameField(), 'maya');
+    await user.type(passwordField(), 'password');
+    await enterCode(user, '123456');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(ERROR_TEXTS.invalid_credentials);
+    expect(passwordField()).toHaveValue('');
+    expect(codeValue()).toBe('');
+    expect(usernameField()).toHaveValue('maya');
+    // Back to finishing the sign-up.
+    await user.click(screen.getByRole('button', { name: 'Back to finishing sign-up' }));
+    expect(screen.getByRole('button', { name: 'Verify and continue' })).toBeInTheDocument();
+  });
+
+  it('resume: the erase link also covers a sign-up that expired', async () => {
+    const user = userEvent.setup();
+    const erase = vi.fn(() => Promise.resolve());
+    await open({ client: new FakeClient({ username: 'maya', state: 'pending_signup' }), actions: { erase } });
+    const link = await screen.findByRole('button', {
+      name: 'No authenticator set up, or began more than an hour ago? Erase this browser and start over',
+    });
+    await user.click(link);
+    const dialog = screen.getByRole('dialog', { name: 'Erase this browser?' });
+    await user.type(within(dialog).getByLabelText('Type erase to confirm'), 'erase');
+    await user.click(within(dialog).getByRole('button', { name: 'Erase this browser' }));
+    expect(erase).toHaveBeenCalledTimes(1);
+  });
+
+  it('Finish waits for the status read started after signUpBegin (it can never land after Finish)', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient();
+    const original = client.account.status.bind(client.account);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let gated = false;
+    const { session } = await open({ client });
+    // The next status read (the one after signUpBegin) answers late, with what it read at the time.
+    (client.account as { status: typeof original }).status = async () => {
+      const r = await original();
+      if (!gated) {
+        gated = true;
+        await gate;
+      }
+      return r;
+    };
+    await toRecovery(user);
+    await user.click(screen.getByRole('checkbox', { name: /I've stored my recovery code/ }));
+    await user.click(screen.getByRole('button', { name: 'Finish and open Orbit' }));
+    await act(async () => {
+      release();
+      await gate;
+    });
+    await screen.findByRole('heading', { level: 1, name: 'Chats' });
+    // Settle any late answer; the phase stays signed in.
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    expect(session.getSnapshot().phase).toBe('signed_in');
+    expect(screen.getByRole('heading', { level: 1, name: 'Chats' })).toBeInTheDocument();
+  });
 });
+
+/** The app as main.tsx mounts it: a BrowserRouter over the window's history, starting at `/`. */
+async function openInBrowser(client: FakeClient) {
+  window.history.replaceState(null, '', '/');
+  const session = createSession({ client, lastRead: createLastReadStore(new MemoryStore()), schedule: (fn) => setTimeout(fn, 0) });
+  await session.boot();
+  const view = render(
+    <BrowserRouter>
+      <AppProviders session={session} actions={{ erase: () => Promise.resolve(), useHere: () => {}, retry: () => {} }}>
+        <AppRoutes />
+      </AppProviders>
+    </BrowserRouter>,
+  );
+  return { ...view, session, client };
+}
+
+/** The browser's Back button: `history.back()` and its `popstate`. */
+async function back(): Promise<void> {
+  await act(async () => {
+    const popped = new Promise<void>((r) => window.addEventListener('popstate', () => r(), { once: true }));
+    window.history.back();
+    await popped;
+    await new Promise<void>((r) => setTimeout(r, 0));
+  });
+}
