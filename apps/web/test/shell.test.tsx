@@ -44,7 +44,7 @@ describe('routes', () => {
 
   it.each([
     ['/', 'Welcome back'],
-    ['/create', 'Create account'],
+    ['/create', 'Create your account'],
   ])('signed out, %s renders %s', async (route, name) => {
     const session = await booted(new FakeClient());
     renderWithSession(<AppRoutes />, { route, session });
@@ -60,7 +60,7 @@ describe('routes', () => {
   it('a pending sign-up resumes on the create-account page', async () => {
     const session = await booted(new FakeClient({ username: 'alice', state: 'pending_signup' }));
     renderWithSession(<AppRoutes />, { route: '/', session });
-    expect(heading('Create account')).toBeInTheDocument();
+    expect(heading('Set up two-step login')).toBeInTheDocument();
   });
 
   it('signed in, the create-account page goes to the chats', async () => {

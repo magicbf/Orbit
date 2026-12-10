@@ -1,5 +1,6 @@
 import type { JSX, ReactNode } from 'react';
 import { Navigate, Route, Routes, useParams } from 'react-router';
+import { CreateAccount } from '../screens/CreateAccount';
 import { NotFound } from '../screens/NotFound';
 import { SignIn } from '../screens/SignIn';
 import { useSessionState } from './hooks';
@@ -45,7 +46,7 @@ export function AppRoutes(): JSX.Element {
   return (
     <Routes>
       <Route path="/" element={home} />
-      <Route path="/create" element={phase === 'signed_in' ? <Navigate to="/" replace /> : <Pending title="Create account" />} />
+      <Route path="/create" element={phase === 'signed_in' ? <Navigate to="/" replace /> : <CreateAccount />} />
       <Route
         path="/chats/:username"
         element={

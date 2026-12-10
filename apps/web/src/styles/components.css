@@ -808,3 +808,12 @@
   background: var(--surface);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.6);
 }
+
+/* ---- QR code (ui/qr/QrCode.tsx): its own white square with the quiet zone, in every theme ---------- */
+
+.qr-code {
+  display: block;
+  width: min(100%, 13rem);
+  height: auto;
+  border-radius: var(--radius-m);
+}
