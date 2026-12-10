@@ -8,6 +8,7 @@ Orbit is an end-to-end encrypted messenger. The cryptographic core is a pure Typ
 - `packages/protocol` - `@orbit/protocol`, the shared HTTP contract (wire types, limits, error codes, JSON schemas)
 - `packages/client-core` - `@orbit/client-core`, the headless client (accounts, keys, 1:1 messaging, outbox, identity pinning); see its [README](packages/client-core/README.md)
 - `apps/server` - `@orbit/server`, the Orbit server (accounts, two-step login, devices, keys, backup, recovery)
+- `apps/web` - `@orbit/web`, the browser client (React, Vite, installable PWA) on top of `@orbit/client-core`; its Playwright end-to-end tests (`pnpm --filter @orbit/web e2e`) need Postgres with `TEST_DATABASE_URL` set (see Dev database) and a Chromium installed for Playwright
 
 ## Getting started
 
