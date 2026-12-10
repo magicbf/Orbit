@@ -42,7 +42,9 @@ Database tests never skip: with `TEST_DATABASE_URL` unset they fail with a clear
 
 The Playwright tests of `apps/web` run in Chromium against a real server. They need the Postgres of "Dev database"
 with `TEST_DATABASE_URL` exported, and the Chromium of Playwright 1.63.0 (set `PLAYWRIGHT_CHROMIUM_PATH` to use another
-Chromium binary). Firefox and WebKit are not run: they are not installed in the development container.
+Chromium binary). The storage contract (`e2e/idb-store.spec.ts`) is also listed for the `firefox` and `webkit`
+projects, which skip it when their Playwright browser is not installed. Engines tested so far: Chromium only; Firefox
+and WebKit are not installed in the development container and have not been run.
 
 ```
 export TEST_DATABASE_URL=postgres://orbit_test:orbit_test@127.0.0.1:5432/postgres

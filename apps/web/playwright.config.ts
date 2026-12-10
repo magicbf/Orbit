@@ -34,6 +34,10 @@ export default defineConfig({
         ...(chromiumPath === undefined || chromiumPath === '' ? {} : { launchOptions: { executablePath: chromiumPath } }),
       },
     },
+    // The other engines run the storage contract only, and skip it where their browser is not installed (see
+    // e2e/idb-store.spec.ts): the development container has Chromium alone.
+    { name: 'firefox', testMatch: 'idb-store.spec.ts', use: { ...devices['Desktop Firefox'] } },
+    { name: 'webkit', testMatch: 'idb-store.spec.ts', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: [
     {
