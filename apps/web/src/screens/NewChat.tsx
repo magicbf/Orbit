@@ -33,7 +33,7 @@ export function NewChat({ onClose }: { onClose: () => void }): JSX.Element {
       setError(INVALID_ERROR);
       return;
     }
-    if (name === own) {
+    if (name === own?.toLowerCase()) {
       setError(OWN_ERROR);
       return;
     }

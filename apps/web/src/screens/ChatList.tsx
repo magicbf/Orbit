@@ -29,9 +29,11 @@ export function ChatList(): JSX.Element {
   const titleId = useId();
   const emptyId = useId();
 
-  // Focus goes back to the "+" button once the dialog is gone (the dialog's own restore runs first).
+  // Focus goes back to the "+" button once the dialog is gone, unless the dialog's own restore did it already or the page
+  // moved focus on (after "Start chat" the conversation may take it): only focus lost to the body is picked up here.
   useEffect(() => {
-    if (wasCreating.current && !creating) plus.current?.focus();
+    const active = document.activeElement;
+    if (wasCreating.current && !creating && (active === null || active === document.body)) plus.current?.focus();
     wasCreating.current = creating;
   }, [creating]);
 

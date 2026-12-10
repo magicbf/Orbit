@@ -50,6 +50,10 @@ if (params.get('empty') !== '1') {
   ]);
   ago(30 * MINUTE);
   client.seed('verylongusername_verylong_name', [{ direction: 'in', body: 'x'.repeat(200) }]);
+  ago(25 * MINUTE);
+  client.seed('rtl_in', [{ direction: 'in', body: 'مرحبا بالعالم، هذه رسالة طويلة جدا باللغة العربية لاختبار القص بنقاط الحذف عند حافة السطر '.repeat(3) }]);
+  ago(22 * MINUTE);
+  client.seed('rtl_out', [{ direction: 'out', body: 'שלום עולם, זו הודעה ארוכה מאוד בעברית כדי לבדוק חיתוך עם שלוש נקודות '.repeat(3) }]);
   ago(20 * MINUTE);
   client.seed('bob', [{ direction: 'out', body: 'did this arrive?', status: 'failed', reason: 'network' }]);
   ago(5 * MINUTE);

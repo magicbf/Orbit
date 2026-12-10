@@ -1,7 +1,7 @@
 import { MemoryStore } from '@orbit/client-core';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { JSX } from 'react';
+import { useLayoutEffect, useRef, type JSX } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { AppShell } from '../src/app/App';
@@ -74,6 +74,9 @@ function threeChats({ client, ago }: Pick<World, 'client' | 'ago'>): void {
   client.seed('carol', [{ direction: 'out', body: 'see you at seven' }]);
 }
 
+/** The declarations of the stylesheet rule whose selector is exactly `sel` (at the start of a line, alone or first of a list), or ''. */
+const rule = (sel: string): string => new RegExp(`^${sel.replaceAll('.', '\\.')}\\s*(?:,[^{}]*)?\\{([^}]*)\\}`, 'm').exec(screensCss)?.[1] ?? '';
+
 describe('chat list', () => {
   it('rows are ordered newest first and show preview, time and unread badge', async () => {
     const w = await boot(threeChats);
@@ -141,7 +144,8 @@ describe('chat list', () => {
   it('an outgoing last message is prefixed You:', async () => {
     const w = await boot(threeChats);
     show(w);
-    expect(within(rows()[0]!).getByText('You: see you at seven')).toBeInTheDocument();
+    expect(rows()[0]!.querySelector('.chat-row__preview')).toHaveTextContent('You: see you at seven');
+    expect(within(rows()[0]!).getByRole('link', { name: /You:\s*see you at seven/ })).toBeInTheDocument();
     expect(within(rows()[1]!).getByText('second line from bob')).toBeInTheDocument();
     expect(within(rows()[1]!).queryByText(/^You:/)).not.toBeInTheDocument();
   });
@@ -248,12 +252,47 @@ describe('chat list', () => {
     const preview = screen.getByText(long);
     // The class carries the ellipsis rules (jsdom does not lay out): see the stylesheet check below.
     expect(preview).toHaveClass('chat-row__preview');
-    const css = screensCss;
-    const rule = (sel: string): string => new RegExp(`${sel.replace('.', '\\.')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+    // The whole chain from the pane to the preview may shrink below its content, and the preview clips with an ellipsis.
+    for (const sel of ['.chat-list', '.chat-list__rows', '.chat-list__rows > li', '.chat-row', '.chat-row__text', '.chat-row__top', '.chat-row__bottom', '.chat-row__preview']) {
+      expect(rule(sel), sel).toMatch(/min-width:\s*0/);
+    }
     expect(rule('.chat-row__preview')).toMatch(/text-overflow:\s*ellipsis/);
     expect(rule('.chat-row__preview')).toMatch(/white-space:\s*nowrap/);
     expect(rule('.chat-row__preview')).toMatch(/overflow:\s*hidden/);
-    expect(rule('.chat-row__text')).toMatch(/min-width:\s*0/);
+    // Alignment follows the text's own direction.
+    expect(rule('.chat-row__preview')).toMatch(/text-align:\s*start/);
+  });
+
+  it('the stylesheet rule helper matches a whole selector only', () => {
+    expect(rule('.chat-row__text')).not.toBe('');
+    // `.chat-row__text` also ends other selectors' compound parts; `.text` alone is never a rule of its own.
+    expect(rule('.text')).toBe('');
+    expect(rule('.chat-row')).not.toBe(rule('.chat-row__text'));
+  });
+
+  it('a right-to-left preview is isolated: its own direction, the You: prefix a separate span, the name still reads in full', async () => {
+    const arabic = 'مرحبا بالعالم';
+    const w = await boot(({ client, ago }) => {
+      ago(2 * MINUTE);
+      client.seed('bob', [{ direction: 'in', body: arabic }]);
+      ago(MINUTE);
+      client.seed('carol', [{ direction: 'out', body: arabic }]);
+    });
+    show(w);
+    // Incoming: the preview takes the direction of its first strong character.
+    const incoming = within(rows()[1]!).getByText(arabic);
+    expect(incoming.closest('[dir="auto"]')).toHaveClass('chat-row__preview');
+    expect(incoming).not.toHaveTextContent('You:');
+    // Outgoing: the prefix is its own left-to-right span, so it does not decide the direction of the message.
+    const preview = rows()[0]!.querySelector('.chat-row__preview')!;
+    expect(preview).toHaveAttribute('dir', 'auto');
+    const you = preview.querySelector('.chat-row__you')!;
+    expect(you).toHaveTextContent(/^You:\s*$/);
+    expect(you).toHaveAttribute('dir', 'ltr');
+    expect(within(rows()[0]!).getByText(arabic)).not.toBe(you);
+    expect(you.contains(within(rows()[0]!).getByText(arabic))).toBe(false);
+    expect(preview).toHaveTextContent(`You: ${arabic}`);
+    expect(within(rows()[0]!).getByRole('link', { name: new RegExp(`You:\\s*${arabic}`) })).toBeInTheDocument();
   });
 
   it('the rows are a labelled list of links, with a labelled search and a New chat button', async () => {
@@ -279,6 +318,43 @@ describe('chat list', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(plus).toHaveFocus();
+  });
+
+  it('after Start chat, focus the new conversation took is not pulled back to the plus button', async () => {
+    const user = userEvent.setup();
+    const w = await boot(threeChats);
+    /** The conversation's composer: takes focus as soon as the conversation's route shows (a layout effect: early). */
+    function Composer(): JSX.Element {
+      const path = useLocation().pathname;
+      const input = useRef<HTMLInputElement>(null);
+      useLayoutEffect(() => {
+        if (path.startsWith('/chats/')) input.current?.focus();
+      }, [path]);
+      return <input ref={input} aria-label="Message" />;
+    }
+    renderWithSession(
+      <>
+        <ChatList />
+        <Composer />
+      </>,
+      { session: w.session },
+    );
+    await user.click(screen.getByRole('button', { name: 'New chat' }));
+    await user.type(screen.getByLabelText('Username'), 'erin');
+    await user.click(screen.getByRole('button', { name: 'Start chat' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus();
+  });
+
+  it('after Start chat with nothing else taking focus, focus is not left on a removed dialog', async () => {
+    const user = userEvent.setup();
+    const w = await boot(threeChats);
+    show(w);
+    await user.click(screen.getByRole('button', { name: 'New chat' }));
+    await user.type(screen.getByLabelText('Username'), 'erin');
+    await user.click(screen.getByRole('button', { name: 'Start chat' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect([document.body, screen.getByRole('button', { name: 'New chat' })]).toContain(document.activeElement);
   });
 
   it('starting a chat from the dialog opens that conversation', async () => {

@@ -1,7 +1,7 @@
 import { MemoryStore } from '@orbit/client-core';
 import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState, type JSX } from 'react';
+import { useLayoutEffect, useRef, useState, type JSX } from 'react';
 import { useLocation } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { createLastReadStore } from '../src/app/last-read';
@@ -9,6 +9,7 @@ import { createSession } from '../src/app/session';
 import { NewChat } from '../src/screens/NewChat';
 import { FakeClient } from '../src/test-support/fake-client';
 import { renderWithSession } from '../src/test-support/render';
+import { Sheet } from '../src/ui/Sheet';
 
 function Where(): JSX.Element {
   return <p data-testid="where">{useLocation().pathname}</p>;
@@ -84,6 +85,16 @@ describe('NewChat', () => {
     expect(client.calls.length).toBe(callsBefore);
   });
 
+  it('rejects your own name whatever the case of the session username', async () => {
+    const user = userEvent.setup();
+    const { session } = await open();
+    act(() => session.setPhase('signed_in', { username: 'Alice' }));
+    await user.type(field(), 'alice');
+    await user.click(start());
+    expect(screen.getByText('That is your own username. Enter someone else’s.')).toBeInTheDocument();
+    expect(where()).toBe('/');
+  });
+
   it('Enter in the field starts the chat', async () => {
     const user = userEvent.setup();
     await open();
@@ -111,5 +122,43 @@ describe('NewChat', () => {
     expect(field()).toHaveAttribute('autocomplete', 'off');
     expect(field()).toHaveAttribute('spellcheck', 'false');
     expect(screen.getByRole('dialog', { name: 'New chat' })).toBeInTheDocument();
+  });
+});
+
+describe('Sheet focus on close', () => {
+  function Host({ elsewhere }: { elsewhere: boolean }): JSX.Element {
+    const [open, setOpen] = useState(false);
+    const other = useRef<HTMLInputElement>(null);
+    // The page behind moves focus as the sheet goes away (a conversation taking focus), before effects clean up.
+    useLayoutEffect(() => {
+      if (!open && elsewhere) other.current?.focus();
+    }, [open, elsewhere]);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Opener
+        </button>
+        <input ref={other} aria-label="Elsewhere" />
+        <Sheet open={open} onClose={() => setOpen(false)} title="Sheet">
+          <p>body</p>
+        </Sheet>
+      </>
+    );
+  }
+
+  it('returns focus to what had it before when nothing else took focus', async () => {
+    const user = userEvent.setup();
+    renderWithSession(<Host elsewhere={false} />);
+    await user.click(screen.getByRole('button', { name: 'Opener' }));
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: 'Opener' })).toHaveFocus();
+  });
+
+  it('leaves focus where the page moved it while the sheet closed', async () => {
+    const user = userEvent.setup();
+    renderWithSession(<Host elsewhere />);
+    await user.click(screen.getByRole('button', { name: 'Opener' }));
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('textbox', { name: 'Elsewhere' })).toHaveFocus();
   });
 });

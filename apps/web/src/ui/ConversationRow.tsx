@@ -21,7 +21,7 @@ export interface ConversationRowProps {
 export function ConversationRow({ conversation, now, open }: ConversationRowProps): JSX.Element {
   const { username, last, unread, identity } = conversation;
   const failed = last !== null && last.direction === 'out' && last.status === 'failed';
-  const preview = last === null ? '' : last.direction === 'out' ? `You: ${last.body}` : last.body;
+  const mine = last !== null && last.direction === 'out';
   return (
     <Link
       to={`/chats/${encodeURIComponent(username)}`}
@@ -43,7 +43,17 @@ export function ConversationRow({ conversation, now, open }: ConversationRowProp
           {failed ? (
             <span className="chat-row__preview chat-row__preview--failed">Failed to send</span>
           ) : (
-            <span className="chat-row__preview">{preview}</span>
+            // `dir="auto"`: the line follows the message's own direction (alignment, and which end the ellipsis cuts). The
+            // "You: " prefix is a left-to-right span of its own (the browser skips elements with a `dir` when it decides),
+            // so an Arabic or Hebrew message of yours is not forced left-to-right by the Latin prefix.
+            <span className="chat-row__preview" dir="auto">
+              {mine ? (
+                <span className="chat-row__you" dir="ltr">
+                  You:{' '}
+                </span>
+              ) : null}
+              {last?.body}
+            </span>
           )}
           <UnreadBadge count={unread} />
         </span>

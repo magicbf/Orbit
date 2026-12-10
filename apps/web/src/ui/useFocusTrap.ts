@@ -15,7 +15,7 @@ export interface FocusTrapOptions {
 
 /**
  * The keyboard behaviour of a modal (dialogs, sheets): focus moves into `container` on mount, Tab and Shift+Tab wrap
- * inside it, Escape calls `onEscape`, and focus returns on unmount to the element that had it before. The keys are
+ * inside it, Escape calls `onEscape`, and focus returns on unmount to the element that had it before (unless something else has taken focus by then). The keys are
  * handled on the document, not the container, so they still work when focus fell to the body (a button that was just
  * disabled). Mount the hook with the modal: it runs once per mount.
  */
@@ -33,7 +33,12 @@ export function useFocusTrap(container: RefObject<HTMLElement | null>, options: 
     const initial = chosen ?? root?.querySelector<HTMLElement>(FOCUSABLE) ?? root;
     initial?.focus();
     return () => {
-      if (previous?.isConnected === true) previous.focus();
+      // Back to where focus was before, unless the page already moved it elsewhere while the modal closed (a
+      // conversation opened by "Start chat" focusing its composer): then it stays there. Focus on the body (the modal's
+      // element was removed) or still inside the modal means nothing has taken it.
+      const active = document.activeElement;
+      const free = active === null || active === document.body || root?.contains(active) === true;
+      if (free && previous?.isConnected === true) previous.focus();
     };
   }, [container]);
 
