@@ -1015,3 +1015,218 @@
   color: var(--danger);
   font-weight: 600;
 }
+
+/* ---- pages: devices and settings (screens/Devices.tsx, screens/Settings.tsx, ui/AppearanceControls.tsx) ------ */
+
+.page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4);
+  padding-left: calc(var(--space-4) + env(safe-area-inset-left, 0px));
+  padding-right: calc(var(--space-4) + env(safe-area-inset-right, 0px));
+  background: var(--surface);
+  color: var(--text);
+}
+
+[data-theme='dark'] .page {
+  background: var(--bg);
+}
+
+.page__title {
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+.page__lead,
+.page__note,
+.page__status,
+.settings__hint,
+.device-row__meta {
+  color: var(--text-2);
+  font-size: 0.875rem;
+}
+
+.page__error,
+.page__problem [role='alert'] {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.page__problem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.device-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--tap);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+
+.device-row__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.device-row__name {
+  font-weight: 600;
+}
+
+.settings__group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+
+.settings__group h2 {
+  font-size: 1.0625rem;
+}
+
+.settings__group--danger {
+  border-color: var(--danger);
+}
+
+.settings__row {
+  display: flex;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.settings__label {
+  font-weight: 600;
+}
+
+.settings__hint--warn {
+  color: var(--text);
+  border-left: 3px solid var(--danger);
+  padding-left: var(--space-3);
+}
+
+.appearance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+}
+
+.segmented__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.segmented__option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented__option input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segmented__option:has(input:checked) {
+  border-color: transparent;
+  background: var(--text);
+  color: var(--bg);
+}
+
+.segmented__option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: var(--tap);
+}
+
+.switch-row__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  width: 3rem;
+  min-height: var(--tap);
+  height: var(--tap);
+  margin: 0;
+  background: linear-gradient(var(--text-2), var(--text-2)) center / 100% 1.5rem no-repeat;
+  border-radius: 999px;
+  cursor: pointer;
+  position: relative;
+}
+
+.switch::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0.25rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--surface);
+  transform: translateY(-50%);
+  transition: left 120ms ease-out;
+}
+
+.switch:checked {
+  background-image: linear-gradient(var(--accent), var(--accent));
+}
+
+.switch:checked::before {
+  left: calc(100% - 1.75rem);
+  background: var(--accent-contrast);
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

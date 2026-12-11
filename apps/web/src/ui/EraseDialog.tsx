@@ -76,7 +76,8 @@ function EraseDialogBody({ onCancel, onErase }: Omit<EraseDialogProps, 'open'>):
         <h2 id={titleId}>Erase this browser?</h2>
         <p id={descId}>
           This removes your account&apos;s keys, contacts and messages from this browser and signs this device out. The
-          account cannot be signed into again until account recovery exists, so do this only if you are done with it.
+          account cannot be signed into again until account recovery exists, so do this only if you are done with it. If this device cannot reach the server while erasing, it may stay listed as a
+          device on your account until you remove it from another device.
         </p>
         <form
           className="dialog__form"
