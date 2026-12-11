@@ -20,5 +20,5 @@
   var dark = theme === 'dark' || (theme === 'system' && media('(prefers-color-scheme: dark)'));
   root.setAttribute('data-theme', dark ? 'dark' : 'light');
   root.setAttribute('data-amoled', amoled ? '1' : '0');
-  root.setAttribute('data-stars', stars && !media('(prefers-reduced-motion: reduce)') ? 'on' : 'off');
+  root.setAttribute('data-stars', !stars ? 'off' : media('(prefers-reduced-motion: reduce)') ? 'still' : 'on');
 })();

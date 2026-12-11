@@ -207,7 +207,7 @@ test.describe('signed-in screens', () => {
   });
 });
 
-test('prefers-reduced-motion stops the star animations; Star effects off keeps static stars', async ({ browser, world }) => {
+test('prefers-reduced-motion stops the star animations; Star effects off hides the stars', async ({ browser, world }) => {
   const context = await browser.newContext({ reducedMotion: 'no-preference' });
   const page = await context.newPage();
   await signUpThroughUi(page, world, uniqueName('mot'));
@@ -240,13 +240,11 @@ test('prefers-reduced-motion stops the star animations; Star effects off keeps s
   await expect(near).toBeAttached();
   await expect(shoot).toBeAttached();
 
-  // Star effects off (the switch): animations stop, the stars stay where they are, drawn.
+  // Star effects off (the switch): the stars are not shown at all.
   await page.getByRole('switch', { name: 'Star effects' }).uncheck();
   const off = await animations();
-  expect(off).toMatchObject({ near: 'none', far: 'none', shoot: 'none', attr: 'off' });
-  expect(off.display).not.toBe('none');
-  expect(off.starsDisplay).not.toBe('none');
-  expect(off.pattern).toBeGreaterThan(20);
+  expect(off).toMatchObject({ attr: 'off', starsDisplay: 'none' });
+  await expect(page.locator('.orbit-stars').first()).toBeHidden();
   await page.getByRole('switch', { name: 'Star effects' }).check();
   expect((await animations()).near).toBe('orbit-twinkle');
 
@@ -256,9 +254,11 @@ test('prefers-reduced-motion stops the star animations; Star effects off keeps s
   const reduced = await animations();
   expect(reduced).toMatchObject({ near: 'none', far: 'none', shoot: 'none' });
   expect(reduced.display).not.toBe('none');
+  expect(reduced.starsDisplay).not.toBe('none');
+  expect(reduced.pattern).toBeGreaterThan(20);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
-  expect(await animations()).toMatchObject({ near: 'none', far: 'none', shoot: 'none', attr: 'off' });
+  expect(await animations()).toMatchObject({ near: 'none', far: 'none', shoot: 'none', attr: 'still' });
   await context.close();
 });
 
