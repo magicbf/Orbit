@@ -81,6 +81,19 @@ describe('createFetchTransport request', () => {
     expect(await t.request({ method: 'DELETE', path: '/v1/x' })).toEqual({ status: 204, body: undefined });
   });
 
+  it('reads a 204 response to its end, so the browser does not report the request as cancelled', async () => {
+    const res = new Response(null, { status: 204 });
+    let read = false;
+    const text = res.text.bind(res);
+    res.text = () => {
+      read = true;
+      return text();
+    };
+    const t = createFetchTransport('http://h:1', { fetch: fakeFetch(() => res).fn });
+    expect(await t.request({ method: 'POST', path: '/v1/x' })).toEqual({ status: 204, body: undefined });
+    expect(read).toBe(true);
+  });
+
   it('resolves a 500 with an HTML body as body undefined', async () => {
     const f = fakeFetch(() => new Response('<html>oops</html>', { status: 500 }));
     const t = createFetchTransport('http://h:1', { fetch: f.fn });
