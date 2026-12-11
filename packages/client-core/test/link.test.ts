@@ -191,7 +191,7 @@ describe('link, new-device side', () => {
 });
 
 describe('link, approver side', () => {
-  it('approves with a sloppy code; trusted pinned contacts travel, the account itself and changed pins do not', async () => {
+  it('approves with a sloppy code; pinned contacts (changed ones under the old pin) travel, unpinned ones and the account itself do not', async () => {
     const approver = world.newClient('apr');
     await world.signUp(approver);
     const mk = (username: string, over: Partial<ContactRecord>): [string, string] => [
@@ -217,7 +217,9 @@ describe('link, approver side', () => {
     expect(await approver.client.devices.approveLink(sloppy)).toEqual({ deviceId: id });
     expect(await c.client.link.poll()).toBe('linked');
     const names = (await c.store.list(keys.contactPrefix)).map((e) => e.key).sort();
-    expect(names).toEqual([keys.contact('pinned_peer')]);
+    expect(names).toEqual([keys.contact('changed_peer'), keys.contact('pinned_peer')]);
+    // A changed contact travels under its old pin, as a trusted record.
+    expect((await readJson<ContactRecord>(c.store, keys.contact('changed_peer')))!.identityKey).toBe(peerKey);
     expect((await readJson<ContactRecord>(c.store, keys.contact('pinned_peer')))!.identityKey).toBe(peerKey);
     // The approver published nothing and stores nothing of the link.
     expect(JSON.stringify(await approver.store.snapshot())).not.toContain(normalizeLinkCode(code));

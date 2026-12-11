@@ -132,7 +132,7 @@ export async function approveLink(core: Core, code: unknown): Promise<{ deviceId
 
   const contacts = (await listJson<ContactRecord>(core.store, keys.contactPrefix))
     .map((e) => e.value)
-    .filter((c) => c.username !== account.username && c.state === 'trusted' && c.identityKey !== null)
+    .filter((c) => c.username !== account.username && c.identityKey !== null)
     .map((c) => ({ username: c.username, identityKey: c.identityKey as string, updatedAt: c.updatedAt ?? 0 }));
   const plaintext = encodePayload({
     username: account.username,

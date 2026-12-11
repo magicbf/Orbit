@@ -333,6 +333,14 @@ describe('hostile server: approving a link', () => {
     made();
     expect(posted()).toBe(1);
 
+    // The same request twice: ambiguous, so refused.
+    before = await approver.store.snapshot();
+    made = hostile(approver.transport, isLinkRequests, rewriteRequests((rs) => [...rs, ...rs]));
+    await rejectsWith(approver.client.devices.approveLink(code), 'link_not_found', 'duplicate request');
+    made();
+    expect(posted()).toBe(1);
+    expect(await approver.store.snapshot()).toEqual(before);
+
     // Malformed replies.
     for (const [reply, rewrite] of REPLIES) {
       before = await approver.store.snapshot();
