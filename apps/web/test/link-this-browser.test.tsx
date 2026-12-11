@@ -173,4 +173,73 @@ describe('Link this browser', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText(CODE)).toBeInTheDocument();
   });
+
+  it('does not poll while the tab is hidden and resumes when it shows again', async () => {
+    vi.useFakeTimers();
+    const { client } = await open({ poll: ['waiting', 'waiting'] });
+    await tick(0);
+    let state: DocumentVisibilityState = 'hidden';
+    const spy = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+    try {
+      await tick(POLL_MS * 6);
+      expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(0);
+      state = 'visible';
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await tick(POLL_MS);
+      expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(1);
+      await tick(POLL_MS);
+      expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a boot failure after linked shows the error and Try again, which boots into the chat list', async () => {
+    vi.useFakeTimers();
+    const { client, session } = await open({ poll: ['linked'] });
+    await tick(0);
+    const boot = session.boot.bind(session);
+    let fail = true;
+    vi.spyOn(session, 'boot').mockImplementation(() => {
+      if (fail) {
+        fail = false;
+        return Promise.reject(new Error('store down'));
+      }
+      return boot();
+    });
+    await tick(POLL_MS);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Get a new code' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Waiting for approval…')).not.toBeInTheDocument();
+    await tick(POLL_MS * 3);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(1);
+    await act(async () => {
+      screen.getByRole('button', { name: 'Try again' }).click();
+    });
+    await tick(0);
+    expect(session.getSnapshot().phase).toBe('signed_in');
+    expect(screen.getByRole('heading', { level: 1, name: 'Chats' })).toBeInTheDocument();
+  });
+
+  it('a boot failure after a successful restore shows the error and Try again, which boots into the chat list', async () => {
+    const user = userEvent.setup();
+    const { session } = await open();
+    await user.click(await screen.findByRole('button', { name: 'Use your recovery code instead' }));
+    const boot = session.boot.bind(session);
+    let fail = true;
+    vi.spyOn(session, 'boot').mockImplementation(() => {
+      if (fail) {
+        fail = false;
+        return Promise.reject(new Error('store down'));
+      }
+      return boot();
+    });
+    await user.type(screen.getByLabelText('Recovery code'), 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R{Enter}');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Recovery code')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Chats' })).toBeInTheDocument();
+  });
 });

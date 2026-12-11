@@ -8,7 +8,8 @@ import { StateScreen } from './StateScreen';
 /** How often the approval is looked for while the screen is visible. */
 const POLL_MS = 2500;
 
-type Stage = 'requesting' | 'ready' | 'request_failed' | 'stalled';
+/** `entering_failed`: the identity arrived (linked or restored) but the session could not read the account yet. */
+type Stage = 'requesting' | 'ready' | 'request_failed' | 'stalled' | 'entering_failed';
 
 /** The code group by group, each character on its own, so a screen reader spells it ("K 7 M 2, Q X 4 P, 9 W N D"). */
 function spelled(code: string): string {
@@ -80,12 +81,28 @@ export function LinkThisBrowser(): JSX.Element {
   }, [session, attempt]);
 
   // The session reads the account again: linked (or restored) opens the app. Failing that, say so.
-  const enter = async (): Promise<void> => {
+  const enter = async (): Promise<boolean> => {
     try {
       await session.boot();
+      return true;
     } catch (err) {
-      if (mounted.current) setError(describeError(err));
+      // The link or the recovery code is used up: the only way on is to read the account again.
+      if (mounted.current) {
+        setError(describeError(err));
+        setStage('entering_failed');
+      }
+      return false;
     }
+  };
+
+  const retryEnter = async (): Promise<void> => {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError(null);
+    await enter();
+    working.current = false;
+    if (mounted.current) setBusy(false);
   };
 
   // Poll while a code is shown. A network failure is waited out; any other failure ends the request: the status is read
@@ -94,12 +111,26 @@ export function LinkThisBrowser(): JSX.Element {
     if (stage !== 'ready') return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = (): void => {
-      timer = setTimeout(() => void tick(), POLL_MS);
+    // A hidden tab does not poll at all: the chain is paused and picks up when the page shows again.
+    const onShown = (): void => {
+      if (session.isVisible() && timer === undefined) schedule();
     };
+    const schedule = (): void => {
+      if (stopped) return;
+      if (!session.isVisible()) {
+        timer = undefined;
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = undefined;
+        // Hidden meanwhile: pause; `onShown` picks the chain up again.
+        if (session.isVisible()) void tick();
+      }, POLL_MS);
+    };
+    document.addEventListener('visibilitychange', onShown);
     const tick = async (): Promise<void> => {
       if (stopped) return;
-      if (working.current || !session.isVisible()) {
+      if (working.current) {
         schedule();
         return;
       }
@@ -116,7 +147,7 @@ export function LinkThisBrowser(): JSX.Element {
           schedule();
           return;
         }
-        await enter();
+        if (!(await enter())) return;
         if (mounted.current && !stopped) {
           setError(describeError(err));
           setStage('stalled');
@@ -129,6 +160,7 @@ export function LinkThisBrowser(): JSX.Element {
     return () => {
       stopped = true;
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onShown);
     };
     // `enter` only reads `session` and refs.
   }, [stage, session]);
@@ -185,7 +217,11 @@ export function LinkThisBrowser(): JSX.Element {
 
   return (
     <StateScreen title="Link this browser" titleRef={titleRef}>
-      {recovering ? (
+      {stage === 'entering_failed' ? (
+        <Button variant="primary" busy={busy} onClick={() => void retryEnter()}>
+          Try again
+        </Button>
+      ) : recovering ? (
         <form className="link-browser__form" noValidate onSubmit={(e) => void restore(e)}>
           <p>Type the recovery code you saved when you created this account.</p>
           <TextField
