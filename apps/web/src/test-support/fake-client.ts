@@ -35,6 +35,7 @@ export type FakeMethod =
   | 'account.recoverFinish'
   | 'account.enableBackup'
   | 'account.backupState'
+  | 'account.newRecoveryCode'
   | 'start'
   | 'stop'
   | 'send'
@@ -403,6 +404,11 @@ export class FakeClient implements OrbitClient {
     enableBackup: async (a) => {
       this.call('account.enableBackup', [a]);
       this.requireSignedIn();
+    },
+    newRecoveryCode: async (a) => {
+      this.call('account.newRecoveryCode', [a]);
+      this.requireSignedIn();
+      return { recoveryCode: 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA' };
     },
     backupState: async () => {
       this.call('account.backupState', []);

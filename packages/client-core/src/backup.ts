@@ -137,6 +137,31 @@ function storedBackupKey(account: AccountRecord): Bytes {
 }
 
 /**
+ * Inside `core.queue`. Merges `remote` with this device's pinned contacts (its pins win) and stores the contacts that
+ * only `remote` held; returns the content to upload, carrying this account's identity key.
+ */
+export async function mergeWithLocal(core: Core, account: AccountRecord, remote: BackupContent): Promise<BackupContent> {
+  const stored = (await listJson<ContactRecord>(core.store, keys.contactPrefix)).map((e) => e.value);
+  const { contactsToAdd, content } = mergeBackup(
+    { contacts: stored.filter((c) => c.username !== account.username), ownListVersion: account.ownListVersion ?? 0 },
+    remote,
+  );
+  content.identityPrivateKey = account.identityPrivateKey;
+
+  if (contactsToAdd.length > 0) {
+    const now = core.clock.now();
+    const ops: StoreOp[] = [];
+    for (const c of restoredContacts({ ...content, contacts: contactsToAdd }, now)) {
+      const existing = stored.find((s) => s.username === c.username);
+      // A record that only lacked a pin keeps its counters and history.
+      ops.push(put(keys.contact(c.username), existing === undefined ? c : { ...existing, identityKey: c.identityKey, state: 'trusted', changedKey: null, updatedAt: now }));
+    }
+    await core.store.batch(ops);
+  }
+  return content;
+}
+
+/**
  * Inside `core.queue`. Reads the server's backup, merges it with this device's contacts, adds what only the backup
  * held, and uploads the result with the version read as base. `version_conflict` re-reads and retries (3 attempts in
  * all). A box that does not open under the stored key is `key_outdated`: nothing is uploaded, the backup stays
@@ -163,23 +188,7 @@ export async function uploadBackup(core: Core): Promise<'uploaded' | 'off' | 'ke
       return 'key_outdated';
     }
 
-    const stored = (await listJson<ContactRecord>(core.store, keys.contactPrefix)).map((e) => e.value);
-    const { contactsToAdd, content } = mergeBackup(
-      { contacts: stored.filter((c) => c.username !== account.username), ownListVersion: account.ownListVersion ?? 0 },
-      remote,
-    );
-    content.identityPrivateKey = account.identityPrivateKey;
-
-    if (contactsToAdd.length > 0) {
-      const now = core.clock.now();
-      const ops: StoreOp[] = [];
-      for (const c of restoredContacts({ ...content, contacts: contactsToAdd }, now)) {
-        const existing = stored.find((s) => s.username === c.username);
-        // A record that only lacked a pin keeps its counters and history.
-        ops.push(put(keys.contact(c.username), existing === undefined ? c : { ...existing, identityKey: c.identityKey, state: 'trusted', changedKey: null, updatedAt: now }));
-      }
-      await core.store.batch(ops);
-    }
+    const content = await mergeWithLocal(core, account, remote);
 
     let version: number;
     try {

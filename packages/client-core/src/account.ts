@@ -57,7 +57,7 @@ function checkCode(c: unknown): asserts c is string {
 }
 
 /** Argon2id over the password; text that is not well-formed is the caller's mistake. */
-function authKeyFor(password: string, salt: Bytes): string {
+export function authKeyFor(password: string, salt: Bytes): string {
   try {
     return toBase64Url(derivePasswordAuthKey(password, salt));
   } catch {

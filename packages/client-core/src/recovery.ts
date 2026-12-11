@@ -1,5 +1,6 @@
 import {
   decryptBackup,
+  generateRecoveryCode,
   derivePasswordAuthKey,
   deriveRecoveryKeys,
   encryptBackup,
@@ -11,8 +12,9 @@ import {
   type Bytes,
 } from '@orbit/crypto';
 import { LIMITS, normalizeUsername } from '@orbit/protocol';
-import { completeSetup, verifiedList } from './account';
-import { decodeBackup, encodeBackup, mergeBackup, restoredContacts, type BackupContact, type BackupContent } from './backup';
+import { authKeyFor, completeSetup, verifiedList } from './account';
+import { backupKeyEntryOp } from './outbox';
+import { decodeBackup, encodeBackup, mergeBackup, mergeWithLocal, restoredContacts, type BackupContact, type BackupContent } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { generateDeviceKeys } from './prekeys';
@@ -137,6 +139,65 @@ export async function enableBackup(core: Core, a: { recoveryCode: string }): Pro
     } satisfies AccountRecord),
   ]);
   core.backupChanged?.();
+}
+
+/** Attempts of `newRecoveryCode` when the server's backup moves under it (the first included). */
+const NEW_CODE_ATTEMPTS = 3;
+
+/**
+ * Inside the queue. Signed in only. Replaces the recovery code: the backup is merged with this device's contacts
+ * (the current one is opened with the stored key when there is one, else this device's state alone is the base) and
+ * re-keyed under the new code, which the server takes together with the new recovery verifier. The new key is stored
+ * with a `backup_key` outbox entry for the own other devices in the same batch. The code is returned once, never kept.
+ * The caller wakes the outbox. A wrong password is `invalid_credentials`.
+ */
+export async function newRecoveryCode(core: Core, a: { password: string }): Promise<{ recoveryCode: string }> {
+  const first = await requireSignedIn(core.store);
+  if (typeof a.password !== 'string' || a.password.length === 0) throw new OrbitError('invalid_request');
+  const currentAuthKey = authKeyFor(a.password, await core.api.salt(first.username));
+
+  for (let attempt = 1; ; attempt++) {
+    const account = await requireSignedIn(core.store);
+    const got = await core.api.getBackup();
+    // A server must not replay an older backup.
+    if (got.version < account.backupVersion) throw new OrbitError('bad_response');
+
+    let remote: BackupContent = { v: 2, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0 };
+    if (account.backupKey !== undefined) {
+      try {
+        remote = decodeBackup(decryptBackup(fromBase64Url(account.backupKey), got.backup));
+      } catch (e) {
+        // A bad plaintext is the server's fault; a box that does not open (an outdated key) leaves this device's state.
+        if (e instanceof OrbitError) throw e;
+      }
+    }
+    const content = await mergeWithLocal(core, account, remote);
+
+    const recoveryCode = generateRecoveryCode();
+    const next = deriveRecoveryKeys(recoveryCode);
+    let version: number;
+    try {
+      version = await core.api.putRecovery({
+        currentAuthKey,
+        newRecoveryAuthKey: toBase64Url(next.recoveryAuthKey),
+        backup: toBase64Url(encryptBackup(next.backupKey, encodeBackup(content))),
+        baseVersion: got.version,
+      });
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'version_conflict' && attempt < NEW_CODE_ATTEMPTS) continue;
+      throw e;
+    }
+    const latest = await requireSignedIn(core.store);
+    const { backupKeyOutdated: _cleared, ...rest } = latest;
+    const updated: AccountRecord = {
+      ...rest,
+      backupKey: toBase64Url(next.backupKey),
+      backupVersion: Math.max(latest.backupVersion, version),
+      backupDirty: false,
+    };
+    await core.store.batch([put(keys.account, updated), backupKeyEntryOp(core, updated)]);
+    return { recoveryCode };
+  }
 }
 
 export async function backupState(core: Core): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }> {

@@ -2,7 +2,7 @@ import { decryptBackup, encryptBackup, generateRecoveryCode, fromBase64Url, gene
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { uploadBackup, encodeBackup } from '../src/backup';
 import { OrbitError } from '../src/errors';
-import { keys, loadAccount, put, readJson, type ContactRecord } from '../src/state';
+import { keys, listJson, loadAccount, put, readJson, type ContactRecord } from '../src/state';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
 const WAIT = { timeout: 15_000, interval: 20 };
@@ -201,6 +201,72 @@ describe('enableBackup and backupState', () => {
     const empty = world.newClient();
     expect(await code(empty.client.account.enableBackup({ recoveryCode: generateRecoveryCode() }))).toBe('not_signed_in');
     expect(await code(empty.client.account.backupState())).toBe('not_signed_in');
+  });
+});
+
+describe('newRecoveryCode', () => {
+  it('re-keys the backup, sends the key to another device and shows nothing as a message', async () => {
+    const { old: a, recoveryCode: oldCode } = await oldDevice('nc');
+    const b = await world.addDevice(a);
+    const { backupKey: _copied, ...withoutKey } = (await loadAccount(b.store))!;
+    await b.store.batch([put(keys.account, withoutKey)]);
+    for (const c of [a, b]) {
+      started.push(c);
+      await c.client.start();
+    }
+    expect(await b.client.account.backupState()).toEqual({ state: 'off', reason: 'no_key' });
+    await a.store.batch([put(keys.account, { ...(await loadAccount(a.store))!, backupKeyOutdated: true })]);
+
+    expect(await code(a.client.account.newRecoveryCode({ password: 'not-the-password' }))).toBe('invalid_credentials');
+    expect((await loadAccount(a.store))!.backupKey).toBe(toBase64Url(deriveRecoveryKeys(oldCode).backupKey));
+
+    const { recoveryCode } = await a.client.account.newRecoveryCode({ password: a.password });
+    expect(recoveryCode).toMatch(/^([0-9A-Z]{4}-){5}[0-9A-Z]{4}$/);
+    expect(recoveryCode).not.toBe(oldCode);
+    expect(await a.client.account.backupState()).toEqual({ state: 'on' });
+    const newKey = toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey);
+    expect((await loadAccount(a.store))).toMatchObject({ backupKey: newKey, backupDirty: false });
+    // The code is nowhere in the store.
+    expect(JSON.stringify(await a.store.snapshot())).not.toContain(recoveryCode.replace(/-/g, ''));
+
+    await expect.poll(() => b.client.account.backupState(), WAIT).toEqual({ state: 'on' });
+    expect((await loadAccount(b.store))).toMatchObject({ backupKey: newKey, backupDirty: true });
+    for (const c of [a, b]) {
+      expect(await c.client.conversations()).toEqual([]);
+      expect(await c.client.messages(a.username)).toEqual([]);
+    }
+    await expect.poll(async () => (await listJson<unknown>(a.store, keys.outboxPrefix)).length, WAIT).toBe(0);
+
+    // A contact pinned on B reaches the backup under the new code.
+    await b.store.batch([put(keys.contact('erin_peer'), contact('erin_peer', peerKey))]);
+    expect(await b.core.queue.run(() => uploadBackup(b.core))).toBe('uploaded');
+    const got = await b.core.api.getBackup();
+    const text = new TextDecoder().decode(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup));
+    expect(text).toContain('erin_peer');
+    expect(text).toContain('carol_peer');
+
+    // R1: the old code is dead, the new one restores.
+    const f1 = await awaiting(a);
+    expect(await code(f1.client.account.restore({ recoveryCode: oldCode }))).toBe('invalid_recovery_code');
+    await f1.client.account.restore({ recoveryCode });
+    expect((await loadAccount(f1.store))!.setup).toBe('complete');
+  });
+
+  it('works for an account without a backup key, from local state', async () => {
+    const { old } = await oldDevice('nk');
+    const a = (await loadAccount(old.store))!;
+    const { backupKey: _k, ...legacy } = a;
+    await old.store.batch([put(keys.account, legacy)]);
+    const { recoveryCode } = await old.client.account.newRecoveryCode({ password: old.password });
+    const got = await old.core.api.getBackup();
+    expect(new TextDecoder().decode(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup))).toContain('carol_peer');
+  });
+
+  it('needs a signed-in device and a password', async () => {
+    const empty = world.newClient();
+    expect(await code(empty.client.account.newRecoveryCode({ password: 'x' }))).toBe('not_signed_in');
+    const { old } = await oldDevice('np');
+    expect(await code(old.client.account.newRecoveryCode({ password: '' }))).toBe('invalid_request');
   });
 });
 

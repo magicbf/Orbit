@@ -99,6 +99,30 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
   return { id };
 }
 
+/**
+ * The write that queues the delivery of this account's backup key to its other devices: one entry of kind `backup_key`
+ * addressed to the own username, whose only leg is the own-device sync leg. It has no message and no conversation.
+ * The key itself is not stored in the entry; it is read from the account record when the envelopes are made. The caller
+ * puts the op in a batch and wakes the outbox.
+ */
+export function backupKeyEntryOp(core: Core, account: AccountRecord): StoreOp {
+  const id = toBase64Url(randomBytes(CONTENT_ID_BYTES));
+  const at = core.clock.now();
+  const entry: OutboxRecord = {
+    v: 1,
+    id,
+    at,
+    to: account.username,
+    kind: 'backup_key',
+    legs: [{ target: account.username, syncTo: account.username, version: 0, envelopes: [], done: false }],
+    attempts: 0,
+    nextAttemptAt: at,
+    reason: null,
+    staleStreak: 0,
+  };
+  return put(keys.outbox(at, id), entry);
+}
+
 // ---- the loop ----------------------------------------------------------------------------
 
 /** Main legs (to the recipient) go in a first round over the outbox, own-device copies in a second. */
@@ -436,8 +460,9 @@ export class Outbox {
       return { kind: 'gone' };
     }
     const target = leg.target;
-    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined) {
+    // A backup_key entry has no message.
+    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && entry.kind !== 'backup_key') {
       // The message is gone (`discardMessage` deletes both together); its entry has nothing left to send.
       await store.batch([del(key)]);
       return { kind: 'gone' };
@@ -446,9 +471,9 @@ export class Outbox {
     // The other round takes this leg.
     if (sync !== (phase === 'sync')) return { kind: 'gone' };
     // A failed message waits for the user and holds no later message back (a ruling of plan 04, task 12).
-    if (message.status === 'failed') return { kind: 'gone' };
+    if (message?.status === 'failed') return { kind: 'gone' };
     // Nothing goes to a contact whose identity changed until the user decides (spec §4.8); every message to it says so.
-    if (!sync && (await readJson<ContactRecord>(store, keys.contact(target)))?.state === 'changed') {
+    if (!sync && message !== undefined && (await readJson<ContactRecord>(store, keys.contact(target)))?.state === 'changed') {
       return this.waitWith(key, entry, message, 'identity_changed', target);
     }
     if (blocked.has(target)) return { kind: 'wait', target };
@@ -475,13 +500,15 @@ export class Outbox {
     entry: OutboxRecord,
     index: number,
     leg: OutboxLeg,
-    message: MessageRecord,
+    message: MessageRecord | undefined,
     input: Input,
   ): Promise<Step> {
     const { store } = this.core;
     const target = leg.target;
     const sync = leg.syncTo !== undefined;
     const self = account.deviceId;
+    // No key to send (it was cleared since the entry was queued): nothing goes anywhere.
+    if (entry.kind === 'backup_key' && account.backupKey === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
@@ -555,13 +582,16 @@ export class Outbox {
     const envelopes = [...kept];
     const ops: StoreOp[] = [];
     if (need.length > 0) {
-      const plaintext = encodeContent({
-        id: entry.id,
-        t: entry.at,
-        kind: 'text',
-        body: message.body,
-        ...(sync ? { syncTo: leg.syncTo } : {}),
-      });
+      const plaintext =
+        entry.kind === 'backup_key'
+          ? encodeContent({ id: entry.id, t: entry.at, kind: 'backup_key', key: account.backupKey as string })
+          : encodeContent({
+              id: entry.id,
+              t: entry.at,
+              kind: 'text',
+              body: (message as MessageRecord).body,
+              ...(sync ? { syncTo: leg.syncTo } : {}),
+            });
       for (const id of need) {
         const s = sessions.get(id) as DeviceSessions;
         const r = sessionEncrypt(s.current, plaintext);
@@ -598,14 +628,14 @@ export class Outbox {
   private async waitWith(
     key: string,
     entry: OutboxRecord,
-    message: MessageRecord,
+    message: MessageRecord | undefined,
     reason: string,
     target: string,
     extra: StoreOp[] = [],
     after: () => void = () => {},
   ): Promise<Step> {
     const ops = [...extra];
-    const changed = message.reason !== reason;
+    const changed = message !== undefined && message.reason !== reason;
     if (changed) ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, reason } satisfies MessageRecord));
     if (entry.reason !== reason) ops.push(put(key, { ...entry, reason } satisfies OutboxRecord));
     if (ops.length > 0) await this.core.store.batch(ops);
@@ -689,14 +719,15 @@ export class Outbox {
     const leg = entry.legs[index];
     if (leg === undefined || leg.target !== target) return;
     const sync = leg.syncTo !== undefined;
-    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined) return;
+    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && entry.kind !== 'backup_key') return;
     if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
       if (sync) {
         await this.dropLeg(key, entry, index);
         return;
       }
       const reason = outcome.kind === 'not_found' ? 'unknown_recipient' : 'rejected';
+      if (message === undefined) return;
       // Kept with its stored envelopes, so that `retryMessage` can send them again.
       await store.batch([
         put(key, { ...entry, reason } satisfies OutboxRecord),

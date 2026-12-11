@@ -224,8 +224,13 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
 
   // Decrypted but not acceptable: nothing is written, so the ratchet and the one-time prekey stay as they were.
   const content = decodeContent(d.plaintext);
-  // A backup_key is not handled yet (plan 06 task 12): it is dropped like any other unsupported content.
-  if (content === null || content.kind !== 'text') return drop('unsupported');
+  if (content === null) return drop('unsupported');
+  if (content.kind === 'backup_key') {
+    // Only another device of this account may hand over the backup key (the sealed sender holds the account identity).
+    if (!own) return drop('unsupported');
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
+  }
 
   const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;
@@ -278,6 +283,38 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     ops: [...sessionOps, put(keys.message(conversation, at, content.id), record), put(seenKey, { t: now } satisfies SeenRecord)],
     contacts: [updated],
     after: (c) => c.events.emit('message', { message }),
+  };
+}
+
+/**
+ * An own device's new backup key: kept on the account (no longer outdated) and the backup marked pending, so the next
+ * upload carries this device's contacts under it. No message, no conversation, no event; the key is never logged.
+ */
+async function backupKeyPlan(
+  core: Core,
+  account: AccountRecord,
+  id: string,
+  key: string,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  const seenKey = keys.seen(sender, id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  const { backupKeyOutdated: _cleared, ...rest } = account;
+  return {
+    outcome: 'stored',
+    ops: [
+      ...sessionOps,
+      put(keys.account, { ...rest, backupKey: key, backupDirty: true } satisfies AccountRecord),
+      put(seenKey, { t: now } satisfies SeenRecord),
+    ],
+    contacts: [],
+    after: (c) => c.backupChanged?.(),
   };
 }
 

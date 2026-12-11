@@ -149,6 +149,8 @@ export interface OutboxRecord {
   id: string;
   at: number;
   to: string;
+  /** Absent for a text message. A `backup_key` entry has no message and only own-device sync legs. */
+  kind?: 'text' | 'backup_key';
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;

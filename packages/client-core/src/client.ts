@@ -11,7 +11,7 @@ import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
-import { backupState, enableBackup, recoverBegin, recoverFinish, restore } from './recovery';
+import { backupState, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -62,6 +62,12 @@ export interface OrbitClient {
     /** Signed in only: keeps the backup key of `recoveryCode` (`invalid_recovery_code` if it does not open the backup) and marks the backup pending. */
     enableBackup(a: { recoveryCode: string }): Promise<void>;
     /** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup. */
+    /**
+     * Signed in only: replaces the recovery code. Re-keys the backup under a new code and sends the new backup key to
+     * the account's other devices (never shown as a message). The old code stops working. Returns the new code once;
+     * it is not stored. A wrong password is `invalid_credentials`.
+     */
+    newRecoveryCode(a: { password: string }): Promise<{ recoveryCode: string }>;
     backupState(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
     logout(o?: { wipe?: boolean }): Promise<void>;
     status(): Promise<AccountStatus>;
@@ -350,6 +356,12 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       recoverFinish: (a) => accountCall(() => serial(() => recoverFinish(core, a))),
       enableBackup: (a) => serial(() => enableBackup(core, a)),
       backupState: () => serial(() => backupState(core)),
+      // A wrong password is a `401 invalid_credentials`, which must not be taken for a revoked token (`accountCall`).
+      newRecoveryCode: async (a) => {
+        const r = await accountCall(() => serial(() => newRecoveryCode(core, a)));
+        outbox.wake();
+        return r;
+      },
       logout: (opts) =>
         accountCall(async () => {
           linking.cancel();
