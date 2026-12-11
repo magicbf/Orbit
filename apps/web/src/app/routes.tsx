@@ -29,11 +29,13 @@ interface FrameContext {
   /** Shows the contact details button of the conversation (not on a desktop, where the column is always there). */
   onToggleDetails: (() => void) | undefined;
   detailsOpen: boolean;
+  /** The conversation owns the screen's h1 when the chat list is hidden (phone). */
+  titleLevel: 1 | 2;
 }
 
 function ConversationRoute(): JSX.Element {
-  const { onToggleDetails, detailsOpen } = useOutletContext<FrameContext>();
-  return <Conversation {...(onToggleDetails === undefined ? {} : { onToggleDetails })} detailsOpen={detailsOpen} />;
+  const { onToggleDetails, detailsOpen, titleLevel } = useOutletContext<FrameContext>();
+  return <Conversation {...(onToggleDetails === undefined ? {} : { onToggleDetails })} detailsOpen={detailsOpen} titleLevel={titleLevel} />;
 }
 
 /**
@@ -57,6 +59,7 @@ function SignedInFrame(): JSX.Element {
   const context: FrameContext = {
     onToggleDetails: contact === null || layout === 'desktop' ? undefined : () => setOpenFor(detailsOpen ? null : contact),
     detailsOpen,
+    titleLevel: phone ? 1 : 2,
   };
   const outlet = <Outlet context={context} />;
   const hasMain = onPage || chatMatch !== null;

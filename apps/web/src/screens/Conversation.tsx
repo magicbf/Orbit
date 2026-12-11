@@ -19,6 +19,8 @@ export interface ConversationProps {
   onToggleDetails?: () => void;
   /** Whether the details pane is open (`aria-expanded` of the button). */
   detailsOpen?: boolean;
+  /** 1 when the chat list (and its h1) is not on screen (phone), else 2. */
+  titleLevel?: 1 | 2;
 }
 
 /** Within this many px of the end counts as "at the bottom". */
@@ -40,7 +42,8 @@ export function Conversation(props: ConversationProps): JSX.Element {
   return <ConversationView key={name} username={name} {...props} />;
 }
 
-function ConversationView({ username, onToggleDetails, detailsOpen = false }: ConversationProps & { username: string }): JSX.Element {
+function ConversationView({ username, onToggleDetails, detailsOpen = false, titleLevel = 2 }: ConversationProps & { username: string }): JSX.Element {
+  const Title = titleLevel === 1 ? 'h1' : 'h2';
   const session = useSession();
   const { messages, hasMore, loaded, loadEarlier } = useMessages(username);
   const scroller = useRef<HTMLDivElement>(null);
@@ -152,9 +155,9 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false }: Co
       <header className="conv__head">
         <Avatar username={username} size={40} />
         <div className="conv__who">
-          <h2 id={titleId} className="conv__name" dir="auto">
+          <Title id={titleId} className="conv__name" dir="auto">
             {username}
-          </h2>
+          </Title>
           <ConnectionStatus className="conv__status" />
         </div>
         {onToggleDetails === undefined ? null : (

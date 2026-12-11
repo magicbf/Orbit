@@ -141,6 +141,8 @@ describe('the assembled app', () => {
     const main = await screen.findByRole('main');
     expect(within(main).getByRole('region', { name: 'bob' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: 'Chats' })).not.toBeInTheDocument();
+    // The list is hidden from assistive technology: the conversation title is the one exposed h1.
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['bob']);
     // Contact details open as a sheet and close again.
     await user.click(within(main).getByRole('button', { name: 'Contact details' }));
     const sheet = await screen.findByRole('dialog', { name: 'Contact details' });
@@ -149,6 +151,26 @@ describe('the assembled app', () => {
     await user.click(within(main).getByRole('link', { name: 'Back to chats' }));
     expect(await h1('Chats')).toBeInTheDocument();
     expect(where()).toBe('/');
+  });
+
+  it('phone: Devices and Settings expose exactly one h1', async () => {
+    mockViewport(390);
+    const user = userEvent.setup();
+    await open({ client: new FakeClient({ username: 'alice' }) });
+    const nav = await screen.findByRole('navigation', { name: 'Main' });
+    await user.click(within(nav).getByRole('link', { name: 'Devices' }));
+    await h1('Devices');
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Devices']);
+    await user.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Settings' }));
+    await h1('Settings');
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Settings']);
+  });
+
+  it('tablet with a conversation open: the list h1 stays the only h1', async () => {
+    mockViewport(900);
+    await open({ client: new FakeClient({ username: 'alice' }), route: '/chats/bob' });
+    await screen.findByRole('region', { name: 'bob' });
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Chats']);
   });
 
   it('desktop layout shows the contact details column beside the conversation', async () => {
