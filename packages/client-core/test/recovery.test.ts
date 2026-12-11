@@ -1,0 +1,205 @@
+import { decryptBackup, encryptBackup, generateRecoveryCode, fromBase64Url, generateIdentityKeyPair, toBase64Url, deriveRecoveryKeys } from '@orbit/crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { uploadBackup, encodeBackup } from '../src/backup';
+import { OrbitError } from '../src/errors';
+import { keys, loadAccount, put, readJson, type ContactRecord } from '../src/state';
+import { createWorld, type TestClient, type World } from './helpers/world';
+
+const WAIT = { timeout: 15_000, interval: 20 };
+
+let world: World;
+const started: TestClient[] = [];
+
+beforeAll(async () => {
+  world = await createWorld();
+});
+
+afterEach(async () => {
+  for (const c of started.splice(0)) await c.client.stop();
+});
+
+afterAll(async () => {
+  await world.close();
+});
+
+async function code(p: Promise<unknown>): Promise<string | undefined> {
+  const e = await p.then(
+    () => undefined,
+    (err: unknown) => err,
+  );
+  return e instanceof OrbitError ? e.code : e === undefined ? undefined : 'not_orbit_error';
+}
+
+const peerKey = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+
+function contact(username: string, identityKey: string): ContactRecord {
+  return {
+    v: 1,
+    username,
+    identityKey,
+    state: 'trusted',
+    changedKey: null,
+    listVersion: 0,
+    deviceIds: [],
+    heldCount: 0,
+    nextHeld: 0,
+    lastMessage: null,
+    updatedAt: 5,
+  };
+}
+
+/** A signed-up account that has pinned `carol_peer` and uploaded its backup. */
+async function oldDevice(name: string): Promise<{ old: TestClient; recoveryCode: string }> {
+  const old = world.newClient(name);
+  const { recoveryCode } = await world.signUp(old);
+  const a = (await loadAccount(old.store))!;
+  await old.store.batch([put(keys.contact('carol_peer'), contact('carol_peer', peerKey)), put(keys.account, { ...a, backupDirty: true })]);
+  expect(await old.core.queue.run(() => uploadBackup(old.core))).toBe('uploaded');
+  return { old, recoveryCode };
+}
+
+/** A fresh store that signs in with the password and stays without the identity. */
+async function awaiting(of: TestClient): Promise<TestClient> {
+  const c = world.newClient();
+  c.username = of.username;
+  c.password = of.password;
+  c.totpSecret = of.totpSecret;
+  await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(of.totpSecret!) });
+  expect((await c.client.account.status()).state).toBe('awaiting_identity');
+  return c;
+}
+
+describe('recovery R1', () => {
+  it('restores the identity and contacts; the old device stays signed in and both receive', async () => {
+    const { old, recoveryCode } = await oldDevice('rec');
+    const fresh = await awaiting(old);
+    await fresh.client.account.restore({ recoveryCode: recoveryCode.toLowerCase().replace(/-/g, ' ') });
+
+    const a = (await loadAccount(fresh.store))!;
+    expect(a).toMatchObject({ setup: 'complete', username: old.username });
+    expect(a.identityPrivateKey).toBe((await loadAccount(old.store))!.identityPrivateKey);
+    expect(a.backupKey).toBe(toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey));
+    expect(await readJson<ContactRecord>(fresh.store, keys.contact('carol_peer'))).toMatchObject({ identityKey: peerKey, state: 'trusted' });
+    expect(await fresh.store.get(keys.awaitingIdentity)).toBeUndefined();
+
+    const listing = await fresh.client.devices.list();
+    expect(listing.list?.deviceIds.length).toBe(2);
+    const oldId = (await old.client.account.status()).deviceId!;
+    const freshId = (await fresh.client.account.status()).deviceId!;
+    expect([...listing.list!.deviceIds].sort()).toEqual([oldId, freshId].sort());
+    expect((await old.client.account.status()).state).toBe('signed_in');
+
+    const peer = world.newClient('peer');
+    await world.signUp(peer);
+    for (const c of [old, fresh, peer]) {
+      started.push(c);
+      await c.client.start();
+    }
+    await peer.client.send(old.username, 'hello both');
+    await expect.poll(async () => (await old.client.messages(peer.username)).map((m) => m.body), WAIT).toEqual(['hello both']);
+    await expect.poll(async () => (await fresh.client.messages(peer.username)).map((m) => m.body), WAIT).toEqual(['hello both']);
+  });
+
+  it('is for the awaiting state only', async () => {
+    const { old, recoveryCode } = await oldDevice('rst');
+    expect(await code(old.client.account.restore({ recoveryCode }))).toBe('invalid_state');
+    const empty = world.newClient();
+    expect(await code(empty.client.account.restore({ recoveryCode }))).toBe('invalid_state');
+  });
+
+  it('a mistyped code is invalid_recovery_code, stores nothing and leaves the failure counters alone', async () => {
+    const { old, recoveryCode } = await oldDevice('typo');
+    const fresh = await awaiting(old);
+    const before = JSON.stringify(await fresh.store.snapshot());
+    expect(await code(fresh.client.account.restore({ recoveryCode: 'nonsense' }))).toBe('invalid_recovery_code');
+    const bad = recoveryCode.startsWith('2') ? '3' + recoveryCode.slice(1) : '2' + recoveryCode.slice(1);
+    // More attempts than the per-username failure limit (10 an hour): R1 needs no server-side code check.
+    for (let i = 0; i < 12; i++) expect(await code(fresh.client.account.restore({ recoveryCode: bad }))).toBe('invalid_recovery_code');
+    expect(JSON.stringify(await fresh.store.snapshot())).toBe(before);
+    const again = world.newClient();
+    again.username = old.username;
+    await again.client.account.login({ username: old.username, password: old.password, code: world.nextTotp(old.totpSecret!) });
+    expect((await again.client.account.status()).state).toBe('awaiting_identity');
+    await fresh.client.account.restore({ recoveryCode });
+    expect((await loadAccount(fresh.store))?.setup).toBe('complete');
+  });
+
+  it('a valid code of another account is invalid_recovery_code', async () => {
+    const { old } = await oldDevice('own');
+    const other = await oldDevice('oth');
+    const fresh = await awaiting(old);
+    expect(await code(fresh.client.account.restore({ recoveryCode: other.recoveryCode }))).toBe('invalid_recovery_code');
+    expect(Object.keys(await fresh.store.snapshot())).toEqual([keys.awaitingIdentity]);
+  });
+
+  it('a backup that opens but names another identity is bad_response and stores nothing', async () => {
+    const { old, recoveryCode } = await oldDevice('alien');
+    const stranger = await oldDevice('strg');
+    const strangerAccount = (await loadAccount(stranger.old.store))!;
+    const got = await old.core.api.getBackup();
+    const box = encryptBackup(
+      deriveRecoveryKeys(recoveryCode).backupKey,
+      encodeBackup({ v: 2, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1 }),
+    );
+    await old.core.api.putBackup(box, got.version);
+    const fresh = await awaiting(old);
+    expect(await code(fresh.client.account.restore({ recoveryCode }))).toBe('bad_response');
+    expect(Object.keys(await fresh.store.snapshot())).toEqual([keys.awaitingIdentity]);
+  });
+
+  it('a list below the backup\'s own-list mark is bad_response', async () => {
+    const { old, recoveryCode } = await oldDevice('mark');
+    const a = (await loadAccount(old.store))!;
+    const got = await old.core.api.getBackup();
+    const box = encryptBackup(
+      deriveRecoveryKeys(recoveryCode).backupKey,
+      encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99 }),
+    );
+    await old.core.api.putBackup(box, got.version);
+    const fresh = await awaiting(old);
+    expect(await code(fresh.client.account.restore({ recoveryCode }))).toBe('bad_response');
+    expect(Object.keys(await fresh.store.snapshot())).toEqual([keys.awaitingIdentity]);
+  });
+});
+
+describe('enableBackup and backupState', () => {
+  it('turns the backup on for an account without a key; the next upload carries contacts', async () => {
+    const { old, recoveryCode } = await oldDevice('en');
+    const a = (await loadAccount(old.store))!;
+    const { backupKey: _k, ...legacy } = a;
+    await old.store.batch([put(keys.account, legacy)]);
+    expect(await old.client.account.backupState()).toEqual({ state: 'off', reason: 'no_key' });
+
+    expect(await code(old.client.account.enableBackup({ recoveryCode: 'nonsense' }))).toBe('invalid_recovery_code');
+    const other = await oldDevice('en2');
+    expect(await code(old.client.account.enableBackup({ recoveryCode: other.recoveryCode }))).toBe('invalid_recovery_code');
+    expect(await old.client.account.backupState()).toEqual({ state: 'off', reason: 'no_key' });
+
+    await old.client.account.enableBackup({ recoveryCode });
+    expect(await old.client.account.backupState()).toEqual({ state: 'on' });
+    const b = (await loadAccount(old.store))!;
+    expect(b).toMatchObject({ backupKey: toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey), backupDirty: true });
+    await old.store.batch([put(keys.contact('dora_peer'), contact('dora_peer', peerKey))]);
+    expect(await old.core.queue.run(() => uploadBackup(old.core))).toBe('uploaded');
+    const got = await old.core.api.getBackup();
+    const text = new TextDecoder().decode(decryptBackup(fromBase64Url(b.backupKey!), got.backup));
+    expect(text).toContain('dora_peer');
+    expect(text).toContain('carol_peer');
+  });
+
+  it('reports key_outdated and enableBackup clears it', async () => {
+    const { old, recoveryCode } = await oldDevice('ko');
+    const a = (await loadAccount(old.store))!;
+    await old.store.batch([put(keys.account, { ...a, backupKeyOutdated: true })]);
+    expect(await old.client.account.backupState()).toEqual({ state: 'off', reason: 'key_outdated' });
+    await old.client.account.enableBackup({ recoveryCode });
+    expect(await old.client.account.backupState()).toEqual({ state: 'on' });
+    expect((await loadAccount(old.store))!.backupKeyOutdated).toBeUndefined();
+  });
+
+  it('needs a signed-in device', async () => {
+    const empty = world.newClient();
+    expect(await code(empty.client.account.enableBackup({ recoveryCode: generateRecoveryCode() }))).toBe('not_signed_in');
+    expect(await code(empty.client.account.backupState())).toBe('not_signed_in');
+  });
+});

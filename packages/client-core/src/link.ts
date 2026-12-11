@@ -10,12 +10,12 @@ import {
   x25519KeyPair,
   type KeyPair,
 } from '@orbit/crypto';
-import { verifiedList, completeSetup } from './account';
-import { parseBackupContacts, restoredContacts, type BackupContact } from './backup';
+import { completeSetup, verifiedList } from './account';
+import { parseBackupContacts, type BackupContact } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
-import { generateDeviceKeys } from './prekeys';
-import { del, keys, put, readJson, type AccountRecord, type AwaitingIdentityRecord } from './state';
+import { storeRestoredAccount } from './recovery';
+import { keys, readJson, type AwaitingIdentityRecord } from './state';
 
 // The new-device side of linking (spec: linking). The link code and the link private key live in memory only, in
 // one `LinkSession` per client: never in the store, never in an error.
@@ -124,31 +124,13 @@ export class LinkSession {
     // A cancel (or a newer request) during the `devices` call: nothing is written.
     if (this.pending !== pending) throw new OrbitError('invalid_state');
 
-    const now = core.clock.now();
-    const gen = generateDeviceKeys(identity, 1, 1, now);
-    const account: AccountRecord = {
-      v: 1,
-      username: awaiting.username,
+    await storeRestoredAccount(core, awaiting, {
       identityPrivateKey: payload.identityPrivateKey,
-      deviceId: awaiting.deviceId,
-      token: awaiting.token,
-      setup: 'keys',
-      nextSignedPreKeyId: gen.nextSignedPreKeyId,
-      nextOneTimePreKeyId: gen.nextOneTimePreKeyId,
-      leftoverDeviceId: null,
+      backupKey: payload.backupKey,
       backupVersion: 0,
       ownListVersion: list.version,
-      ...(payload.backupKey === null ? {} : { backupKey: payload.backupKey }),
-    };
-    await core.store.batch([
-      put(keys.account, account),
-      put(keys.signedPreKey(gen.signed.id), gen.signed),
-      ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
-      ...restoredContacts({ v: 2, identityPrivateKey: payload.identityPrivateKey, contacts: payload.contacts, ownListVersion: list.version }, now).map(
-        (c) => put(keys.contact(c.username), c),
-      ),
-      del(keys.awaitingIdentity),
-    ]);
+      contacts: payload.contacts,
+    });
     this.pending = null;
     // Publishes the list that adds this device; a failure here is resumed by `start()`.
     await completeSetup(core);

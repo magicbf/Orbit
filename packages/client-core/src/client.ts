@@ -11,6 +11,7 @@ import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
+import { backupState, enableBackup, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -36,6 +37,17 @@ export interface OrbitClient {
     signUpBegin(a: { username: string; password: string }): Promise<{ recoveryCode: string; totp: { secret: string; otpauthUri: string } }>;
     signUpConfirm(a: { password: string; code: string }): Promise<void>;
     login(a: { username: string; password: string; code: string }): Promise<void>;
+    /**
+     * Recovery R1, awaiting state only (`invalid_state` otherwise): restores the identity and trusted contacts from
+     * the encrypted backup with the recovery code and finishes sign-in. Other devices stay signed in. A malformed or
+     * wrong code is `invalid_recovery_code` (checked locally, so no server counter moves); a backup that does not match
+     * the account's signed list is `bad_response`.
+     */
+    restore(a: { recoveryCode: string }): Promise<void>;
+    /** Signed in only: keeps the backup key of `recoveryCode` (`invalid_recovery_code` if it does not open the backup) and marks the backup pending. */
+    enableBackup(a: { recoveryCode: string }): Promise<void>;
+    /** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup. */
+    backupState(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
     logout(o?: { wipe?: boolean }): Promise<void>;
     status(): Promise<AccountStatus>;
   };
@@ -318,6 +330,9 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       signUpBegin: (a) => serial(() => account.signUpBegin(core, a)),
       signUpConfirm: (a) => serial(() => account.signUpConfirm(core, a)),
       login: (a) => accountCall(() => serial(() => account.login(core, a))),
+      restore: (a) => accountCall(() => serial(() => restore(core, a))),
+      enableBackup: (a) => serial(() => enableBackup(core, a)),
+      backupState: () => serial(() => backupState(core)),
       logout: (opts) =>
         accountCall(async () => {
           linking.cancel();

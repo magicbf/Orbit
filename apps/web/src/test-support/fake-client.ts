@@ -30,6 +30,9 @@ export type FakeMethod =
   | 'account.login'
   | 'account.logout'
   | 'account.status'
+  | 'account.restore'
+  | 'account.enableBackup'
+  | 'account.backupState'
   | 'start'
   | 'stop'
   | 'send'
@@ -381,6 +384,20 @@ export class FakeClient implements OrbitClient {
       if (this.stored !== null) this.stored = { ...this.stored, deviceId: null };
       // Held envelopes go with the local session (account.ts `signOutLocally`); contacts and history stay.
       for (const c of this.contacts.values()) c.held = [];
+    },
+    // The recovery UI does not exist yet: the fake never holds an awaiting identity, and its backup is always on.
+    restore: async (a) => {
+      this.call('account.restore', [a]);
+      throw new OrbitError('invalid_state');
+    },
+    enableBackup: async (a) => {
+      this.call('account.enableBackup', [a]);
+      this.requireSignedIn();
+    },
+    backupState: async () => {
+      this.call('account.backupState', []);
+      this.requireSignedIn();
+      return { state: 'on' };
     },
     status: async () => {
       this.call('account.status', []);
