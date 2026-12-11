@@ -28,18 +28,23 @@ export function generateRecoveryCode(): string {
   return out;
 }
 
-export function normalizeRecoveryCode(input: string): string {
+/** Shared by recovery and link codes: uppercase, drop whitespace and `-`, O→0, I→1, L→1; exact length and alphabet. */
+export function normalizeCode(input: string, length: number, errorCode: 'invalid_recovery_code' | 'invalid_link_code'): string {
   const n = input
     .toUpperCase()
     .replace(/[\s-]/g, '')
     .replaceAll('O', '0')
     .replaceAll('I', '1')
     .replaceAll('L', '1');
-  if (n.length !== RECOVERY_LENGTH) throw new CryptoError('invalid_recovery_code');
+  if (n.length !== length) throw new CryptoError(errorCode);
   for (const ch of n) {
-    if (!RECOVERY_ALPHABET.includes(ch)) throw new CryptoError('invalid_recovery_code');
+    if (!RECOVERY_ALPHABET.includes(ch)) throw new CryptoError(errorCode);
   }
   return n;
+}
+
+export function normalizeRecoveryCode(input: string): string {
+  return normalizeCode(input, RECOVERY_LENGTH, 'invalid_recovery_code');
 }
 
 export function deriveRecoveryKeys(code: string): { recoveryAuthKey: Bytes; backupKey: Bytes } {

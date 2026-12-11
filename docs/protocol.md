@@ -43,6 +43,9 @@ All of these are used exactly as written.
 | Delivery token HKDF info | `Orbit_DeliveryToken_v1` | secrets.ts |
 | Backup AEAD associated data | `Orbit_Backup_v1` | secrets.ts |
 | Profile AEAD associated data | `Orbit_Profile_v1` | secrets.ts |
+| Link code HKDF info | `Orbit_LinkCode_v1` | link.ts |
+| Link request MAC prefix | `Orbit_LinkRequest_v1` | link.ts |
+| Link bundle HKDF info | `Orbit_LinkBundle_v1` | link.ts |
 | Attachment AEAD associated data | `Orbit_Attachment_v1` | attachment.ts |
 | Signed-prekey signature prefix | `Orbit_SignedPreKey_v1` | identity.ts |
 | Device-list signature prefix | `Orbit_DeviceList_v1` | devicelist.ts |
@@ -359,6 +362,29 @@ digest     = SHA-256(ciphertext)          (covers the version byte)
   throw `bad_length`.
 - `verifyPow` returns `false` for a nonce that isn't a safe integer ≥ 0.
 
+### 4.15 Link (link.ts)
+
+```
+code     = 12 characters, each RECOVERY_ALPHABET[randomByte & 31] (60 bits), shown as XXXX-XXXX-XXXX
+codeKey  = HKDF(ikm = utf8(normalised code), salt = empty, info = "Orbit_LinkCode_v1", L = 32)
+mac      = HMAC-SHA-256(codeKey, utf8("Orbit_LinkRequest_v1") ‖ u8 L ‖ username (L) ‖ u32be deviceId ‖ publicKey (32))
+bundle   = 0x01 ‖ E.pub (32) ‖ AEAD box(key, pt, AD = E.pub ‖ R)       (at least 73 bytes)
+  key    = HKDF(ikm = X25519(E, R) ‖ codeKey, salt = E.pub ‖ R, info = "Orbit_LinkBundle_v1", L = 32)
+```
+
+- **Normalisation:** the same rules as the recovery code (§4.11), but the result must be 12 characters, or it
+  throws `invalid_link_code`. The code is never stored.
+- **MAC:** `verifyLinkRequestMac` compares in constant time and returns `false`, never a throw, for a mac of the
+  wrong length. A username outside 1–255 bytes or a public key that isn't 32 bytes throws `bad_length`.
+- **Bundle:** `R` is the new device's one-off X25519 public key. `openLinkBundle` checks in the order of §4.8:
+  1. The recipient keys aren't 32 bytes → `bad_length`.
+  2. The input is under 73 bytes → `decrypt_failed`.
+  3. The version byte → `bad_version`.
+  4. A weak `E.pub` → `decrypt_failed`.
+  5. The AEAD (which also fails for a wrong code) → `decrypt_failed`.
+- **Test vector:** code `0123456789AB`, username `alice`, device id 7, public key `0x09` × 32 give
+  `mac = b6897e2d7ae054500ad849da7e3bac3814a7e6310e910b3d71d8cf8a8469c479`.
+
 ## 5. Public API
 
 `index.ts` re-exports every module (`export *`).
@@ -445,6 +471,7 @@ Exported types: `Bytes`, `CryptoErrorCode`, `KeyPair`, `IdentityKeyPair`, `Signe
 | `unknown_prekey` | `PreKeyLookup` returns `undefined` for the signed prekey, or for a non-zero one-time prekey id |
 | `wrong_sender_key` | A sender-key message's `keyId` differs from the state's, for example after a rotation |
 | `invalid_recovery_code` | The normalised code isn't 24 characters from the alphabet |
+| `invalid_link_code` | The normalised link code isn't 12 characters from the alphabet |
 | `digest_mismatch` | `decryptAttachment` digest check fails |
 | `too_large` | `encryptAttachment` plaintext is over 100 MiB |
 | `stale_device_list` | `verifyDeviceList` finds a version below `minVersion` |
