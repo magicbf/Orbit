@@ -219,7 +219,7 @@ describe('eraseBrowser', () => {
   it('a logout that never answers is given up after the cap; the client is stopped and the erase goes on', async () => {
     const store = await seededStore();
     const client = new FakeClient({ username: 'alice' });
-    vi.spyOn(client.account, 'logout').mockImplementation(() => new Promise<void>(() => {}));
+    vi.spyOn(client.account, 'logout').mockImplementation(() => new Promise<{ server: boolean }>(() => {}));
     const timers = manualTimers();
     const reload = vi.fn();
     let done = false;

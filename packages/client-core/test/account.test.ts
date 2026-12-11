@@ -344,7 +344,7 @@ describe('login and logout', () => {
     const c2 = await world.addDevice(owner);
     const token = (await account(c2)).token!;
     await c2.store.batch([put(keys.session('bob', 1), { fake: true }), put(keys.held('bob', 0), { envelope: 'e', at: 1 })]);
-    await c2.client.account.logout();
+    expect(await c2.client.account.logout()).toEqual({ server: true });
     expect(await serverDevices(owner)).toEqual({ rows: [1], version: 3, ids: [1] });
     const res = await world.makeTransport().request({ method: 'GET', path: '/v1/devices', token });
     expect(res.status).toBe(401);
@@ -406,7 +406,7 @@ describe('login and logout', () => {
     await world.signUp(owner);
     const c2 = await world.addDevice(owner);
     c2.transport.onRequest((r) => r.method === 'DELETE' || r.method === 'PUT', 'fail-before', 10);
-    await c2.client.account.logout();
+    expect(await c2.client.account.logout()).toEqual({ server: false });
     const a = await account(c2);
     expect(a).toMatchObject({ token: null, deviceId: null, leftoverDeviceId: 2 });
     expect(await c2.store.list('prekey/')).toEqual([]);
@@ -422,6 +422,31 @@ describe('login and logout', () => {
     expect((published[0]!.body as { deviceIds: number[] }).deviceIds).toEqual([1, 3]);
     expect(await serverDevices(owner)).toEqual({ rows: [1, 3], version: 3, ids: [1, 3] });
     expect((await account(c2)).leftoverDeviceId).toBeNull();
+  });
+
+  it('logout with every request failing reports server: false and still signs out locally', async () => {
+    const c = world.newClient();
+    await world.signUp(c);
+    c.transport.onRequest(() => true, 'fail-before', 50);
+    expect(await c.client.account.logout()).toEqual({ server: false });
+    expect(await account(c)).toMatchObject({ token: null, deviceId: null, leftoverDeviceId: 1 });
+    expect(await c.client.account.status()).toEqual({ state: 'signed_out', username: c.username });
+  });
+
+  it('logout({wipe: true}) with every request failing reports server: false and empties the store', async () => {
+    const c = world.newClient();
+    await world.signUp(c);
+    c.transport.onRequest(() => true, 'fail-before', 50);
+    expect(await c.client.account.logout({ wipe: true })).toEqual({ server: false });
+    expect(await c.store.snapshot()).toEqual({});
+  });
+
+  it('logout when the token is already revoked (401) reports server: true', async () => {
+    const owner = world.newClient();
+    await world.signUp(owner);
+    const c2 = await world.addDevice(owner);
+    await owner.client.devices.remove((await account(c2)).deviceId!);
+    expect(await c2.client.account.logout()).toEqual({ server: true });
   });
 
   it('logout({wipe: true}) removes everything', async () => {
@@ -535,7 +560,7 @@ describe('login without the identity', () => {
 
     const events: unknown[] = [];
     c.client.on('signedOut', (e) => events.push(e));
-    await c.client.account.logout();
+    expect(await c.client.account.logout()).toEqual({ server: true });
     expect(await c.client.account.status()).toEqual({ state: 'signed_out' });
     expect(await c.store.snapshot()).toEqual({});
     expect((await serverDevices(base)).rows).toEqual(before.rows);
@@ -548,6 +573,13 @@ describe('login without the identity', () => {
     await c.client.account.logout({ wipe: true });
     expect(await c.store.snapshot()).toEqual({});
     expect((await serverDevices(base)).rows).toEqual(before.rows);
+  });
+
+  it('logout in the awaiting state reports server: false when the DELETE failed', async () => {
+    const c = await awaitingDevice();
+    c.transport.onRequest((r) => r.method === 'DELETE', 'fail-before', 10);
+    expect(await c.client.account.logout()).toEqual({ server: false });
+    expect(await c.store.snapshot()).toEqual({});
   });
 
   it('invalid username on an empty store is invalid_request before any request', async () => {

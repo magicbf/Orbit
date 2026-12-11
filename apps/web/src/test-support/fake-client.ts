@@ -382,11 +382,12 @@ export class FakeClient implements OrbitClient {
         this.contacts = new Map();
         this.history = new Map();
         this.seen = new Set();
-        return;
+        return { server: true };
       }
       if (this.stored !== null) this.stored = { ...this.stored, deviceId: null };
       // Held envelopes go with the local session (account.ts `signOutLocally`); contacts and history stay.
       for (const c of this.contacts.values()) c.held = [];
+      return { server: true };
     },
     // The recovery UI does not exist yet: the fake never holds an awaiting identity, and its backup is always on.
     restore: async (a) => {

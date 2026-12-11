@@ -417,6 +417,19 @@ describe('hostile server: plan 06 api calls', () => {
     }
   });
 
+  it('bounds the replies: a backup over maxBackupBytes, more than maxOpenLinkRequests link requests', async () => {
+    const big = toBase64Url(new Uint8Array(4 * MIB + 1));
+    const ok = toBase64Url(new Uint8Array(4 * MIB));
+    await expect(api(() => ({ status: 200, body: { backup: ok, version: 1 } })).getBackup()).resolves.toBeDefined();
+    await rejectsWith(api(() => ({ status: 200, body: { backup: big, version: 1 } })).getBackup(), 'bad_response', 'getBackup over the limit');
+    const start = { totp, backup: big, backupVersion: 1, deviceListVersion: 1, nextDeviceId: 2 };
+    await rejectsWith(api(() => ({ status: 200, body: start })).recoveryStart({ username: 'x', recoveryAuthKey: b(1) }), 'bad_response', 'recoveryStart over the limit');
+    const req = (i: number) => ({ deviceId: i, publicKey: b(1), mac: b(2), createdAt: 5 });
+    const five = Array.from({ length: 5 }, (_, i) => req(i + 2));
+    await expect(api(() => ({ status: 200, body: { requests: five } })).linkRequests()).resolves.toBeDefined();
+    await rejectsWith(api(() => ({ status: 200, body: { requests: [...five, req(7)] } })).linkRequests(), 'bad_response', 'linkRequests over the limit');
+  });
+
   it('postLinkRequest and putLinkBundle reject a garbage error status', async () => {
     const garbage = (): TransportResponse => ({ status: 418, body: 'teapot' });
     await rejectsWith(api(garbage).postLinkRequest({ publicKey: b(1), mac: b(2) }), 'bad_response', 'postLinkRequest');

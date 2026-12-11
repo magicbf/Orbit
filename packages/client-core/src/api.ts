@@ -156,7 +156,9 @@ function b64Of(v: unknown, length?: number): Bytes {
 
 function parseBackup(v: unknown): { backup: Bytes; version: number } {
   if (!isRec(v) || !isUint(v['version'])) return bad();
-  return { backup: b64Of(v['backup']), version: v['version'] };
+  const backup = b64Of(v['backup']);
+  if (backup.length > LIMITS.maxBackupBytes) return bad();
+  return { backup, version: v['version'] };
 }
 
 function parseRecoveryStart(v: unknown): RecoveryStartResponse {
@@ -167,6 +169,7 @@ function parseRecoveryStart(v: unknown): RecoveryStartResponse {
     !isStr(t['secret']) ||
     !isStr(t['otpauthUri']) ||
     !isB64(v['backup']) ||
+    v['backup'].length > Math.ceil((LIMITS.maxBackupBytes * 4) / 3) ||
     !isUint(v['backupVersion']) ||
     !isUint(v['deviceListVersion']) ||
     !isU32(v['nextDeviceId'])
@@ -183,7 +186,7 @@ function parseRecoveryStart(v: unknown): RecoveryStartResponse {
 }
 
 function parseLinkRequests(v: unknown): LinkRequestsResponse {
-  if (!isRec(v) || !Array.isArray(v['requests'])) return bad();
+  if (!isRec(v) || !Array.isArray(v['requests']) || v['requests'].length > LIMITS.maxOpenLinkRequests) return bad();
   return {
     requests: v['requests'].map((r: unknown) => {
       if (!isRec(r) || !isU32(r['deviceId']) || !isUint(r['createdAt'])) return bad();

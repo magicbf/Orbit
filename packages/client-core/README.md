@@ -39,7 +39,9 @@ await client.stop();
 
 Later runs: `init()`, then `start()` (an already signed-in account needs no login). After `logout`, or on a device
 that still holds the identity, `client.account.login({ username, password, code })` signs in again. A brand-new device
-cannot log in yet (`identity_required`): linking and recovery come in a later plan.
+that logs in is `awaiting_identity`: it gets the identity from another device (`link.request()`, approved there with
+`devices.approveLink(code)`, then `link.poll()`) or from the recovery code (`account.restore`). A user who lost the
+password or authenticator uses `account.recoverBegin` then `account.recoverFinish` (protocol section 10.7).
 
 ### API
 
@@ -47,13 +49,18 @@ cannot log in yet (`identity_required`): linking and recovery come in a later pl
 |---|---|
 | `createClient({ store, transport, clock? })` | A client. `clock` is `{ now(), setTimeout(fn, ms) }`, default the system clock. |
 | `init()` | Loads libsodium and checks the stored state. No network. |
-| `account.signUpBegin / signUpConfirm / login / logout({ wipe? }) / status()` | Account lifecycle. `logout` removes the token, device id, sessions and prekeys and keeps identity, contacts and history; `wipe: true` removes everything and, if the server could not be reached, does not remember to revoke the device (it stays live on the server). `status()` gives `signed_out`, `pending_signup` or `signed_in`. |
+| `account.signUpBegin / signUpConfirm / login / logout({ wipe? }) / status()` | Account lifecycle. `logout` removes the token, device id, sessions and prekeys and keeps identity, contacts and history; `wipe: true` removes everything and, if the server could not be reached, does not remember to revoke the device (it stays live on the server). `logout` resolves `{ server }`: `true` when the device is gone on the server, `false` when the server was not reached (the local sign-out or wipe happened anyway). `login` on a device without the identity signs in as `awaiting_identity`. `status()` gives `signed_out`, `pending_signup`, `awaiting_identity` or `signed_in`. |
+| `account.restore({ recoveryCode })` | Awaiting state: restores the identity, contacts and backup key from the backup with the recovery code (`invalid_recovery_code` if it does not open). |
+| `account.recoverBegin({ username, recoveryCode })` / `account.recoverFinish({ password, code })` | Recovery when the password or authenticator is lost: begin returns a new authenticator secret, finish sets the new password and signs every other device out. |
+| `account.newRecoveryCode({ password })` / `account.enableBackup({ recoveryCode })` / `account.backupState()` | Replace the recovery code (returned once; the new backup key goes to the other devices), keep the backup key of a code on this device, and tell whether the backup is `on` or `off` (`no_key`, `key_outdated`). |
+| `link.request() / poll() / cancel()` | New device: request a link code (shown `XXXX-XXXX-XXXX`, memory only), poll for the approver's bundle, forget the code. |
 | `start()` / `stop()` | Run and stop the connection, the outbox and the prekey upkeep. `stop()` is idempotent and waits for work in progress. `start()` rejects with `not_signed_in` without an account. |
 | `send(username, text)` | Queues a text (1 to 8 000 UTF-16 units) and returns `{ id }`. Delivery is in the background. |
 | `retry(id)` / `discard(id)` | Put a `failed` message back to `queued`; delete a `queued` or `failed` message. |
 | `conversations()` / `messages(username, { before?, limit? })` | Local history. `before` is a message `cursor`; `limit` is 1 to 500 (default 50). |
 | `identity.status(username)` / `identity.accept(username, { expectedKey? })` / `identity.reject(username)` | Identity pinning: see "Identity changes". |
-| `devices.list() / publishList(ids) / remove(id)` | Low-level device-list operations for the linking plan. |
+| `devices.list() / publishList(ids) / remove(id)` | Device-list operations. |
+| `devices.approveLink(code)` | Approver side of linking: sends the identity, backup key and pinned contacts to the new device that shows `code`. |
 | `on(event, fn)` | Subscribes; returns an unsubscribe function. |
 
 Usernames are normalised to lowercase. A `message` is `{ id, conversation, direction: 'in' | 'out', body, at, cursor,
@@ -136,7 +143,8 @@ tokens, passwords, usernames or message text. `retryAfterSeconds` is set when th
 | `network` | No response was received. |
 | `bad_response` | The server's answer was malformed, did not verify, or was inconsistent (including a device list or bundle that fails verification). |
 | `not_signed_in` | The call needs a signed-in account. |
-| `identity_required` | `login` on a store that does not hold this account's identity key. |
+| `identity_required` | `recoverBegin` on a store that holds another account. |
+| `invalid_recovery_code`, `link_not_found` | The recovery code is malformed or does not open the backup; no open link request matches the code (or several do). |
 | `unknown_recipient` | The recipient does not exist. In this plan it is a `reason` on a failed message and a failure of the bundle fetch, not something `send()` throws. |
 | `invalid_state` | The call does not fit the current state: `retry` on a message that is not `failed`, `discard` of a `sent` message, `accept` for an unknown contact, a `trusted` one with nothing held (an interrupted accept is resumed instead) or an `expectedKey` that is not the key on offer, `reject` for a contact that is not `changed`, `signUpBegin` over an existing account, or a stored record that does not parse. |
 | `identity_changed`, `cancelled` | Reserved in the code list. In this plan `identity_changed` appears only as a message `reason`, and `cancelled` is not raised. |

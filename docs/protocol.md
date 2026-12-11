@@ -1363,7 +1363,7 @@ item 9).
 
 **Login on a device that holds the identity.** The identity private key is not on the server, so `login` works only
 if the store already holds this account's identity (a signed-out account of that username, or a pending sign-up);
-otherwise it rejects with `identity_required` (a brand-new device needs plan 06). Steps: `POST /v1/auth/salt`,
+otherwise (a brand-new device) it signs in without the identity, see "Login without the identity" below. Steps: `POST /v1/auth/salt`,
 `POST /v1/login`; a fresh signed prekey and 100 one-time prekeys for the new device id are stored with the account
 (`setup: 'keys'`); then `completeSetup` (1) uploads them (`PUT /v1/keys`, at most 100 one-time prekeys per request;
 `duplicate_prekey` for a chunk already uploaded is ignored), then (2) reads `GET /v1/devices`, verifies the list with the
@@ -1372,9 +1372,9 @@ identity key, and publishes a list at the next version that names this device an
 marks the setup complete. An open step is finished at the next `start()`. Logging in with a pending sign-up whose
 confirm reply was lost works the same way, after the server's list is verified under the pending identity (otherwise
 the new device is deleted again); it removes device 1, which was created but whose token was lost. A device holding
-the identity key may add itself to the list; that is the trust that linking transfers in plan 06.
+the identity key may add itself to the list; that is the trust that linking transfers (below).
 
-**Logout** `logout({ wipe? })`: stops the client, then publishes the list without this device (skipped when it is the
+**Logout** `logout({ wipe? }): Promise<{ server: boolean }>`: stops the client, then publishes the list without this device (skipped when it is the
 only device: the list stays as it is, §8.9), then `DELETE /v1/devices/<own id>`, then cleans locally. A failure of
 either call does not stop the local logout; without `wipe` the old device id is remembered as `leftoverDeviceId` and
 removed at the next login. There is a single slot: a second failed logout before a login replaces it. A `401` during logout counts as
@@ -1383,9 +1383,72 @@ already revoked. Local cleanup (also what 4001, 4002 and `401` do) removes the t
 are encrypted again after the next login), and keeps the identity, contacts, messages, `seen` markers and the outbox.
 `wipe: true` deletes every key of the store instead, after the server calls and without recording a leftover: if the
 list publish or the `DELETE` failed (for example offline), the device row and its token stay live on the server, nothing
-remembers them, and the device keeps counting toward the 64-device limit.
+remembers them, and the device keeps counting toward the 64-device limit. The result tells the caller whether that
+happened: `server` is `true` when the device is gone on the server (the `DELETE` succeeded or met `401`) and any list
+publish it needed succeeded or met `401`, and `false` when either call failed for another reason (offline, `5xx`, a
+refused list); the local sign-out or wipe happens in both cases, and a caller that ignores the result is unaffected.
+A device with nothing to remove (already signed out) reports `true`. A signed-out device whose `DELETE` failed is
+removed by the next login (`leftoverDeviceId`) or, if unlisted, by the server's sweep (60 minutes, §9.4).
 
-**Device list operations** (the primitives plan 06 builds on). Every list read is verified with the account's identity
+**Login without the identity** (a new browser, plan 06). With an empty store (or none of this username), `login` runs
+the salt and login calls as usual, stores only an `awaiting-identity` record (username, device id, token) and signs
+the client in as `awaiting_identity`: no keys are generated, no list is published and no device is claimed in the
+list (the server's sweep removes the unlisted device 60 minutes after creation, §9.4). In this state `start()` and a
+second `login` are `invalid_state`; only `link.*`, `account.restore`, `logout` and `status` work. `logout` removes the
+device (a failed `DELETE` is not retried and reports `server: false`) and empties the store. `restore` and `link`
+turn the record into a full account (below); a `401` on any request there ends the awaiting state.
+
+**Linking** (spec §5.2). *New device:* `link.request()` makes an X25519 pair and a link code of 12 characters of the
+recovery alphabet (shown `XXXX-XXXX-XXXX`), posts the public key with a MAC under the code (`/v1/link/requests`,
+`Orbit_LinkRequest_v1`) and returns the code. The code and the private key stay in memory only (one `LinkSession` per
+client); a second `request` replaces them, `cancel`, `logout` and a restart forget them. `link.poll()` reads
+`/v1/link/bundle` (`waiting` while there is none), opens the bundle (`Orbit_LinkBundle_v1`, at most 1 MiB), checks the
+payload (`{v:1, username, identityPrivateKey, backupKey|null, ownListVersion, contacts}`; the username must be this
+account's, the identity key must verify the server's list) and, only then, stores the account and contacts in one
+batch and finishes setup (prekeys, own list). Anything that fails is `bad_response` and leaves the awaiting record as it
+was. *Approver:* `devices.approveLink(code)` lists `GET /v1/link/requests` (at most 5 open requests, 10 minutes each),
+keeps the single request whose MAC matches the code for this account, device id and public key (none or several are
+`link_not_found`), and posts the sealed identity, backup key and trusted pins to it. It publishes no list: the new
+device adds itself, as any device holding the identity key may.
+
+**Restore with the recovery code (R1).** `account.restore({ recoveryCode })` in the awaiting state fetches the backup,
+opens it with the key the code derives (`invalid_recovery_code` if it does not open), checks the plaintext, verifies the
+server's device list under the restored identity key against the own-list mark in the backup, stores the account (with
+`backupKey`), the pinned contacts and the marks in one batch and finishes setup as a login does. Nothing is stored
+before the backup and the list have verified.
+
+**Recovery with the recovery code (R2): password or authenticator lost.** `account.recoverBegin({ username, recoveryCode })`
+(an empty store or a signed-out account of that username) posts `/v1/recovery/start`, opens the returned backup with the
+code's key (`invalid_credentials` from the server and a box that does not open are both `invalid_recovery_code`), checks
+that its identity matches a stored one and keeps the result in memory only; it returns a fresh authenticator secret.
+`account.recoverFinish({ password, code })` makes the new salt and password key, new device keys and a signed list
+`[nextDeviceId]` at the server's version plus one (never below the backup's own-list mark), and posts
+`/v1/recovery/finish`; the server resets the password and authenticator, signs every other device out and returns a
+token for the new device. The store is written only after that reply verifies. From the post on the server may have
+consumed the authenticator code, so any failure other than `invalid_credentials` (a mistyped code) ends the begun
+recovery and the next attempt starts at `recoverBegin`. Neither call needs the old password; the recovery code is never
+stored.
+
+**Backup upkeep (v2).** The backup plaintext is `{v:2, identityPrivateKey, contacts:[{username, identityKey, updatedAt}],
+ownListVersion}` inside the unchanged box (§7); `{v:1}` still decodes. A device that holds the `backupKey` marks the
+backup dirty (`backupDirty`) when a pin or the own-list mark changes, in the same batch as the change, and uploads it
+2000 ms later (`backupDebounceMs`) while the client runs; `start()` flushes what is pending. An upload reads the server's
+backup, opens it with the stored key, merges, and `PUT`s with the version read as base (`version_conflict` re-reads, 3
+attempts). **Merge:** this device's pinned contact wins; a pin only the backup has is added; a contact without a pin
+counts as absent; the own-list mark is the maximum; a pin is never chosen by timestamp. A box the stored key does not open
+sets `backupKeyOutdated` and uploads nothing (`backupState()` reports `off`/`key_outdated`); `enableBackup({ recoveryCode })`
+checks a code against the current backup, stores its key and marks the backup dirty. A backup older than `backupVersion`
+(the high-water mark) is `bad_response`.
+
+**New recovery code.** `account.newRecoveryCode({ password })` (signed in) reads the backup, merges it with this
+device's contacts, re-keys it under a new recovery code and `PUT`s `/v1/recovery` with the current password key and the new
+recovery verifier (a wrong password is `invalid_credentials`; `version_conflict` re-reads, 3 attempts). The new code is
+returned once and not stored; the new backup key is stored in the same batch as an outbox entry of kind `backup_key` that
+sends it to the account's other devices as a sealed own-device message. A receiver accepts it only from a device holding
+the account identity key (`drop`: `unsupported` from a contact, `unreadable` from another key), never shows it as a
+message, and replaces its `backupKey`.
+
+**Device list operations** (the primitives linking builds on). Every list read is verified with the account's identity
 key (`bad_response` otherwise).
 
 - `devices.list()` returns the server's device rows (`self` marks this one) and the verified list.
@@ -1424,14 +1487,15 @@ tests and examples only.
 
 | Key | Holds |
 |---|---|
-| `account` | Username, device id, token, identity private key, setup step, next prekey ids, signed-prekey upload state, backup version, `leftoverDeviceId`. |
-| `pending-signup` | Username, salt, identity private key and encrypted backup of an unconfirmed sign-up. |
+| `account` | Username, device id, token, identity private key, setup step, next prekey ids, signed-prekey upload state, `leftoverDeviceId`, and: `backupVersion` (the backup high-water mark: the highest version read or written), `backupKey` (optional: 32 bytes under which the backup is sealed), `ownListVersion` (optional: the own-list high-water mark), `backupDirty` (optional: a pin or the mark changed since the last upload), `backupKeyOutdated` (optional: the stored key no longer opens the server's backup). |
+| `awaiting-identity` | Username, device id and token of a device signed in without the identity; exists only while no `account` record does. Never holds the link code or the link private key (memory only). |
+| `pending-signup` | Username, salt, identity private key, encrypted backup and the `backupKey` of an unconfirmed sign-up. |
 | `prekey/signed/<id>`, `prekey/otp/<id>` | Signed prekeys (current and retired, with `retiredAt`) and unspent one-time prekeys, with their private keys. |
-| `contact/<username>` | The pin, state, cached list version and device ids, held counters, last message (§10.3, §10.4). |
+| `contact/<username>` | The pin, state, cached list version and device ids, held counters, last message, `updatedAt` (when the pin or state last changed; absent reads as 0) (§10.3, §10.4). |
 | `session/<username>/<device id>` | A `SessionRecord` (§10.2). |
 | `message/<conversation>/<at>-<id>` | The message: text, direction, status, reason. |
 | `seen/<sender>/<id>` | Receive-side dedup marker with its time. |
-| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason. |
+| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason, and `kind` (`text`, the default, or `backup_key`: the delivery of the backup key to the own other devices, which has no message and does not hold the key: it is read from the account record when sent). |
 | `held/<username>/<n>` | A held sealed envelope (§10.4). |
 
 A record that does not parse, or a session that does not deserialize, is `invalid_state`; error values never carry
@@ -1443,8 +1507,8 @@ stored content.
    closes this with message requests.
 2. **Identity change is exercised only by tests and a hostile server** until plan 06, because the honest server never
    changes an identity key (§10.4).
-3. **A brand-new device cannot join.** `login` needs the identity key already in the store (`identity_required`);
-   linking and recovery are plan 06.
+3. **A brand-new device joins by linking or by the recovery code** (§10.7). Closed. Linking needs an approving device
+   online within 10 minutes.
 4. **The key on offer is last-wins.** While a contact is `changed`, an envelope under yet another key replaces
    `changedKey` (reported by another `identityChanged`). `identity.accept` without `expectedKey` pins whatever key is on
    offer when it runs, so a forger who injects a newer key between `status()` and `accept()` changes what is pinned;
@@ -1465,12 +1529,13 @@ stored content.
     `discard` cannot recall a POST already in flight, and only a `204` counts as delivered (any other `2xx` keeps the
     message queued and sends it again).
 12. **Accounts with no other known device pay one extra `GET /v1/devices` per send** to discover new own devices.
-13. **`devices.remove` is idempotent**, so a mistyped id resolves silently. **There is no own-list high-water mark**:
-    the client accepts any own list that verifies under its identity key, including an older one or none, so a hostile
-    server can have a fresh list signed from it (a plan 06 note).
-14. **`logout({ wipe: true })` while the server is unreachable leaves a live device.** The store is emptied before any
-    leftover is recorded, so a failed list publish or `DELETE` leaves the device row and its token valid on the
-    server and forgotten locally; it counts toward the 64-device limit until the owner removes it from another device.
+13. **`devices.remove` is idempotent**, so a mistyped id resolves silently. **The own-list high-water mark**
+    (`ownListVersion`) rejects an own list older than any version this device or its backup has seen. It is narrowed,
+    not closed: see 21.
+14. **`logout({ wipe: true })` while the server is unreachable leaves a live device**, and now says so: the result is
+    `{ server: false }`. The store is still emptied before any leftover is recorded, so the device row and its token
+    stay valid on the server and are forgotten locally; the caller can tell the user, and the device counts toward the
+    64-device limit until the owner removes it from another device.
 15. **A lost `login` or `confirm` reply can leave an orphan device or a pending identity.** A pending identity is
     recovered by `login` (§10.7); an orphan device from a lost `login` reply is not tracked. Only one `leftoverDeviceId`
     is remembered.
@@ -1485,4 +1550,19 @@ stored content.
 20. **A hostile server is handled defensively.** Every reply is validated (`bad_response` otherwise), only a `204`
     counts as a delivered send, and garbage never reaches the store; `test/hostile-server.test.ts` drives each endpoint
     the client calls (challenge, account creation and confirmation, salt, login, devices, device list, key count,
-    bundles and sends).
+    bundles and sends, and the backup, recovery and link calls of §10.7). Two bounds are enforced on replies: a backup
+    (`getBackup`, `recoveryStart`) above `maxBackupBytes` (4 MiB) and a `linkRequests` list above 5 entries are
+    `bad_response`.
+21. **The own-list mark is trusted once when it is missing.** An account record without `ownListVersion` (made before
+    plan 06, or a link payload or backup that carries none) accepts the first own list that verifies and records its
+    version; a hostile server can pick that first list. After it the mark only rises.
+22. **`accountCall` suppresses unrelated `401` handling while a password or recovery call is in flight.** `login`,
+    `logout`, `recoverBegin`, `recoverFinish` and `newRecoveryCode` own the outcome of any `401` they meet (a wrong
+    password is `401 invalid_credentials`), so a real token revocation that arrives in the same moment is not acted on
+    until the next request meets it.
+23. **A lost `newRecoveryCode` reply leaves a code the user never saw.** The `PUT /v1/recovery` may have succeeded
+    while its reply was lost: the old code no longer works and the new one was never shown. Running `newRecoveryCode`
+    again makes a new code, so a retry always works.
+24. **A failed `restore` or `recoverFinish` store write after a successful server step is not resumable.** `recoverFinish`
+    holds its state in memory, so a crash after the server accepted the reset leaves the account recoverable only by
+    running R2 again with the recovery code.

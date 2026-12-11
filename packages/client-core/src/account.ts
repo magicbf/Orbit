@@ -414,15 +414,19 @@ export async function completeSetup(core: Core): Promise<void> {
 
 // ---- logout ------------------------------------------------------------------------------
 
-export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<void> {
+/** `server` is true when the device is gone on the server (the DELETE succeeded or met 401) and any list publish needed succeeded or met 401. */
+export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<{ server: boolean }> {
   const account = await loadAccount(core.store);
   let leftover: number | null = null;
+  let server = true;
   if (account === undefined) {
     const awaiting = await readJson<AwaitingIdentityRecord>(core.store, keys.awaitingIdentity);
     if (awaiting !== undefined) {
       // No list is published: this device was never named in it. A failed DELETE is not retried: the server's sweep
       // removes an unlisted device within the hour, and the token is useless without the identity.
-      await core.api.deleteDevice(awaiting.deviceId).catch(() => {});
+      await core.api.deleteDevice(awaiting.deviceId).catch((e: unknown) => {
+        if (code(e) !== 'invalid_credentials') server = false;
+      });
     }
   }
   if (account !== undefined && account.token !== null && account.deviceId !== null) {
@@ -438,22 +442,29 @@ export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<vo
       });
     } catch (e) {
       if (code(e) === 'invalid_credentials') gone = true;
-      else leftover = own;
+      else {
+        leftover = own;
+        server = false;
+      }
     }
     if (!gone) {
       try {
         await core.api.deleteDevice(own);
       } catch (e) {
-        if (code(e) !== 'invalid_credentials') leftover = own;
+        if (code(e) !== 'invalid_credentials') {
+          leftover = own;
+          server = false;
+        }
       }
     }
   }
   if (o.wipe === true) {
     const all = await core.store.list('');
     await core.store.batch(all.map((e) => del(e.key)));
-    return;
+    return { server };
   }
   await signOutLocally(core, leftover);
+  return { server };
 }
 
 /** Removes token, device id, sessions, prekeys, held envelopes and stored envelopes; keeps identity, contacts, messages. */

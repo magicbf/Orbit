@@ -69,7 +69,13 @@ export interface OrbitClient {
      */
     newRecoveryCode(a: { password: string }): Promise<{ recoveryCode: string }>;
     backupState(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
-    logout(o?: { wipe?: boolean }): Promise<void>;
+    /**
+     * Stops, removes this device from the account and signs out locally (`wipe` also empties the store). Always signs
+     * out locally. `server` is true when the device is gone on the server (the DELETE succeeded or met 401) and any
+     * list publish it needed succeeded or met 401; false when the server was not reached (a failed device is removed
+     * by the next login, or by the server's sweep).
+     */
+    logout(o?: { wipe?: boolean }): Promise<{ server: boolean }>;
     status(): Promise<AccountStatus>;
   };
   /**
@@ -366,7 +372,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         accountCall(async () => {
           linking.cancel();
           await halt();
-          await serial(() => account.logout(core, opts));
+          return serial(() => account.logout(core, opts));
         }),
       status: () => account.accountStatus(core),
     },
