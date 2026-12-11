@@ -48,7 +48,7 @@ export default defineConfig({
       gracefulShutdown,
     },
     {
-      command: 'vite build && vite preview --host 127.0.0.1 --port 4173 --strictPort',
+      command: 'vite build && node scripts/build-sw.ts && vite preview --host 127.0.0.1 --port 4173 --strictPort',
       url: 'http://127.0.0.1:4173',
       env: { VITE_ORBIT_API: API },
       reuseExistingServer: false,

@@ -18,6 +18,8 @@ export interface World {
   advance(ms: number): void;
   /** Advances the server clock by 30 s, then returns the code for that instant. */
   nextTotp(secretBase32: string): string;
+  /** Number of WebSocket connections the server holds open right now. */
+  openSockets(): number;
   /** One line (as written by the server's logger) per entry. */
   serverLog: string[];
   /** Closes the app and drops the database. Idempotent. */
@@ -74,6 +76,7 @@ export async function startWorld(opts: { corsOrigin: string | string[]; port: nu
       clock.advance(30_000);
       return totpCode(secretBase32, clock.now());
     },
+    openSockets: () => running.websocketServer.clients.size,
     serverLog,
     close() {
       closing ??= (async () => {
