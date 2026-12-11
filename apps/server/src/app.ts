@@ -9,7 +9,7 @@ import Fastify, {
 } from 'fastify';
 import { sha256 } from '@orbit/crypto';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
-import { sweepExpiredPending } from './accounts';
+import { sweepExpiredLinkRequests, sweepExpiredPending } from './accounts';
 import { createContext, type AppContext, type AppDeps } from './context';
 import type { Pool } from './db';
 import { ApiError } from './errors';
@@ -19,6 +19,7 @@ import { registerAccountRoutes } from './routes/account';
 import { registerAuthRoutes } from './routes/auth';
 import { registerBackupRoutes } from './routes/backup';
 import { registerBundleRoutes } from './routes/bundles';
+import { registerLinkRoutes } from './routes/link';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerKeyRoutes } from './routes/keys';
 import { registerMessageRoutes } from './routes/messages';
@@ -231,9 +232,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
   }, SWEEP_INTERVAL_MS);
   envelopeSweeper.unref();
+  const linkSweeper = setInterval(() => {
+    sweepExpiredLinkRequests(ctx.pool, ctx.now()).catch((err: unknown) => {
+      app.log.error({ code: safeCode(err) }, 'link sweep failed');
+    });
+  }, SWEEP_INTERVAL_MS);
+  linkSweeper.unref();
   app.addHook('onClose', async () => {
     clearInterval(sweeper);
     clearInterval(envelopeSweeper);
+    clearInterval(linkSweeper);
   });
 
   await registerSignupRoutes(app);
@@ -246,6 +254,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await registerBackupRoutes(app);
   await registerAccountRoutes(app);
   await registerRecoveryRoutes(app);
+  await registerLinkRoutes(app);
 
   return app;
 }

@@ -44,6 +44,7 @@ beforeAll(async () => {
       bundlesPerIpPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      linkPerAccountPerHour: unlimited,
     },
     ws: base.ws,
   });

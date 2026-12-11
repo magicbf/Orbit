@@ -31,6 +31,7 @@ export interface Config {
     bundlesPerIpPerHour: number;
     sendsPerAccountPerMinute: number;
     sendRecipientsPerAccountPerHour: number;
+    linkPerAccountPerHour: number;
   };
   /** Most envelopes queued for one device; a send that would exceed it is `queue_full`. */
   queueMaxPerDevice: number;
@@ -139,6 +140,7 @@ export function loadConfig(env: Env): Config {
         1,
         INT_MAX,
       ),
+      linkPerAccountPerHour: intVar(env, 'ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR', 30, 1, INT_MAX),
     },
     queueMaxPerDevice: intVar(env, 'ORBIT_QUEUE_MAX_PER_DEVICE', 5000, 1, INT_MAX),
     ws: {

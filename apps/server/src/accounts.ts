@@ -138,6 +138,12 @@ export async function sweepExpiredPending(pool: Pool, nowMs: number): Promise<nu
   return res.rowCount ?? 0;
 }
 
+/** Deletes link requests (and any bundle) whose lifetime has ended; returns how many. */
+export async function sweepExpiredLinkRequests(pool: Pool, nowMs: number): Promise<number> {
+  const res = await pool.query('DELETE FROM link_requests WHERE expires_at <= $1', [nowMs]);
+  return res.rowCount ?? 0;
+}
+
 /** Whether a (lowercase) username was retired by an account deletion. */
 export async function isUsernameRetired(q: Queryable, keys: ServerKeys, username: string): Promise<boolean> {
   const res = await q.query('SELECT 1 FROM retired_usernames WHERE name_hmac = $1', [

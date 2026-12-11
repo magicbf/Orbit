@@ -27,6 +27,7 @@ beforeAll(async () => {
       signupPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      linkPerAccountPerHour: unlimited,
       bundlesPerAccountPerHour: unlimited,
       bundleTargetsPerAccountPerHour: unlimited,
       bundlesPerIpPerHour: unlimited,

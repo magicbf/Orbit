@@ -570,9 +570,13 @@ one). A route marked hashing can also answer `busy` (§8.7), and a route marked 
 | `GET /v1/backup` | Bearer | none | `200 {backup, version}` | `invalid_credentials` |
 | `PUT /v1/password` | Bearer | `{currentAuthKey, newSalt, newAuthKey}` | `204` | `invalid_credentials` (wrong `currentAuthKey`), `rate_limited`, `busy` |
 | `PUT /v1/recovery` | Bearer | `{currentAuthKey, newRecoveryAuthKey, backup, baseVersion}` | `200 {version}` | `invalid_credentials`, `version_conflict` 409, `rate_limited`, `busy`; 6 MiB limit |
-| `POST /v1/recovery/start` | none | `{username, recoveryAuthKey}` | `200 {totp: {secret, otpauthUri}, backup, backupVersion, deviceListVersion}` | `invalid_credentials` (every failure alike), `rate_limited` |
+| `POST /v1/recovery/start` | none | `{username, recoveryAuthKey}` | `200 {totp: {secret, otpauthUri}, backup, backupVersion, deviceListVersion, nextDeviceId}` | `invalid_credentials` (every failure alike), `rate_limited` |
 | `POST /v1/recovery/finish` | none | `RecoveryFinishRequest` (`username`, `recoveryAuthKey`, `newSalt`, `newAuthKey`, `code`, `signedPreKey`, `oneTimePreKeys`, `signedDeviceList`, `backup`, `backupBaseVersion`) | `200 {token, deviceId}` | `invalid_credentials`, `bad_signature` 422, `stale_device_list` 409, `version_conflict` 409, `rate_limited`, `busy`; 6 MiB limit |
 | `DELETE /v1/account` | Bearer | `{authKey, code}` | `204` | `invalid_credentials`, `rate_limited`, `busy` |
+| `POST /v1/link/requests` | Bearer, unlisted device | `LinkRequestWire` (`publicKey`, `mac`) | `204` | `invalid_credentials`, `forbidden` 403 (caller is in the device list), `rate_limited` |
+| `GET /v1/link/requests` | Bearer, listed device | none | `200 LinkRequestsResponse` (`requests: [{deviceId, publicKey, mac, createdAt}]`) | `invalid_credentials`, `forbidden` 403 (caller is not in the device list) |
+| `PUT /v1/link/requests/:deviceId/bundle` | Bearer, listed device | `PutLinkBundleRequest` (`bundle`, at most 1 MiB) | `204` | `invalid_credentials`, `forbidden` 403, `not_found` 404 (no unexpired request for that device), `too_large` 413 |
+| `GET /v1/link/bundle` | Bearer, the requesting device | none | `200 LinkBundleResponse` (`bundle`) | `invalid_credentials`, `not_found` 404 (no unexpired request, or no bundle yet) |
 
 Notes on single routes:
 
@@ -602,6 +606,16 @@ Notes on single routes:
   name, a signed prekey signed by the identity key, and a backup.
 - `DELETE /v1/account` retires the name: its `HMAC-SHA-256` under the retired-name subkey goes into
   `retired_usernames`, and `POST /v1/accounts` answers `409 username_unavailable` for it from then on.
+
+- Link mailbox (`/v1/link/...`): "listed" means the caller's device id is in the account's current signed device
+  list; a device logged in but not yet named by a published list is unlisted. A request holds the new device's
+  `publicKey` and `mac` (32 bytes each, opaque to the server) and lives 600 000 ms from the time it is posted;
+  an expired request is gone from every route at once and its row is deleted by the sweep. `POST` replaces the
+  device's own open request and drops any bundle for it. `PUT .../bundle` stores the bundle (at most 1 048 576
+  bytes; the body limit is that bundle in base64url plus the JSON around it) for the named device, replacing an
+  earlier one; `GET /v1/link/bundle` returns it as often as asked until the request expires. Writes lock the
+  account row like the other Bearer writes. Rows go with their device (`ON DELETE CASCADE`). `recovery/start`
+  also answers `nextDeviceId`, the id the account's counter hands out next.
 
 ### 8.3 Error codes
 
@@ -732,6 +746,7 @@ Other stored values:
 | Limiter memory | Each limiter holds at most 10 000 keys (§8.9 on eviction) |
 | Password hashing | Pool of `worker_threads` (default the available parallelism capped at 4, at least 1), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
 | Pending account lifetime | 3 600 000 ms |
+| Link requests | 600 000 ms lifetime; at most 5 open per account (replacing a device's own request does not count) and 30 posted per rolling hour per account (`ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR`), both `429 rate_limited` with `Retry-After`. Bundle at most 1 048 576 bytes. |
 | Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
 
 ### 8.8 Device list semantics

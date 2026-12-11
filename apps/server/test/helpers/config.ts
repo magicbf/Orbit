@@ -26,6 +26,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
       bundlesPerIpPerHour: 300,
       sendsPerAccountPerMinute: 120,
       sendRecipientsPerAccountPerHour: 50,
+      linkPerAccountPerHour: 30,
     },
     queueMaxPerDevice: 5000,
     ws: { ackWindow: 100, authTimeoutMs: 300, pingIntervalMs: 200 },
