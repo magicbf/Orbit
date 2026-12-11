@@ -1,4 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import type { Browser, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { LOOKS, sendThroughUi, setLook, signUpThroughUi, typeCode, uniqueName } from './helpers';
@@ -11,8 +10,6 @@ const SIZES = [
   { name: '820', width: 820, height: 1180, columns: 3 },
   { name: '1280', width: 1280, height: 800, columns: 4 },
 ] as const;
-
-const SCREENSHOTS = '/home/user/Orbit/.superpowers/sdd/2026-12-10-orbit-05-web-client/screenshots';
 
 /** True when the page scrolls sideways (the document, or the body, is wider than the window). */
 async function sideways(page: Page): Promise<string | null> {
@@ -66,10 +63,9 @@ async function columns(page: Page): Promise<string[]> {
 }
 
 async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  const png = await page.screenshot();
-  mkdirSync(SCREENSHOTS, { recursive: true });
-  writeFileSync(`${SCREENSHOTS}/${name}.png`, png);
-  await testInfo.attach(name, { body: png, contentType: 'image/png' });
+  const path = testInfo.outputPath(`${name}.png`);
+  await page.screenshot({ path });
+  await testInfo.attach(name, { path, contentType: 'image/png' });
 }
 
 /** A signed-out context at this size. */

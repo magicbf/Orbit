@@ -127,6 +127,29 @@ describe('useKeyboardInset and pinch zoom', () => {
 });
 
 describe('<AppFrame />', () => {
+  it('on a phone the frame carries data-keyboard and --keyboard-inset while the keyboard covers the page, and drops them after', () => {
+    mockViewport(PHONE);
+    const vv = Object.assign(new EventTarget(), { height: 800, offsetTop: 0, scale: 1 });
+    vi.stubGlobal('visualViewport', vv);
+    vi.stubGlobal('innerHeight', 800);
+    const { container } = render(frame('/chats/maya', <AppFrame list={<List />} main={<Conversation />} />));
+    const el = container.querySelector<HTMLElement>('.frame');
+    expect(el).not.toBeNull();
+    expect(el).not.toHaveAttribute('data-keyboard');
+    act(() => {
+      vv.height = 460;
+      vv.dispatchEvent(new Event('resize'));
+    });
+    expect(el).toHaveAttribute('data-keyboard');
+    expect(el?.style.getPropertyValue('--keyboard-inset')).toBe('340px');
+    act(() => {
+      vv.height = 800;
+      vv.dispatchEvent(new Event('resize'));
+    });
+    expect(el).not.toHaveAttribute('data-keyboard');
+    expect(el?.style.getPropertyValue('--keyboard-inset')).toBe('');
+  });
+
   it('phone shows only the list until a conversation is open, then only the conversation with a back control', () => {
     mockViewport(PHONE);
     const { rerender } = render(frame('/', <AppFrame list={<List />} main={null} details={<Details />} />));
