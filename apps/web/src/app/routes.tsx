@@ -8,6 +8,7 @@ import { CreateAccount } from '../screens/CreateAccount';
 import { Devices } from '../screens/Devices';
 import { LinkThisBrowser } from '../screens/LinkThisBrowser';
 import { NotFound } from '../screens/NotFound';
+import { Recover } from '../screens/Recover';
 import { Settings } from '../screens/Settings';
 import { SignIn } from '../screens/SignIn';
 import { AppFrame } from '../ui/layout/AppFrame';
@@ -96,7 +97,7 @@ function FrameGate(): JSX.Element {
 }
 
 /**
- * The URL table (spec §4.1): `/` (sign-in when signed out, the chat list when signed in), `/create`,
+ * The URL table (spec §4.1): `/` (sign-in when signed out, the chat list when signed in), `/create`, `/recover`,
  * `/chats/:username`, `/devices`, `/settings`, anything else NotFound. Rendered for the phases `signed_out`,
  * `pending_signup`, `awaiting_identity` (every URL shows "Link this browser") and `signed_in`; the shell shows the other phases' screens itself.
  */
@@ -113,6 +114,7 @@ export function AppRoutes(): JSX.Element {
         <Route path="/settings" element={<Settings />} />
       </Route>
       <Route path="/create" element={phase === 'signed_in' ? <Navigate to="/" replace /> : <CreateAccount />} />
+      <Route path="/recover" element={phase === 'signed_in' ? <Navigate to="/" replace /> : phase === 'pending_signup' ? <Navigate to="/create" replace /> : <Recover />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

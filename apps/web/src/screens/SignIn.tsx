@@ -65,6 +65,7 @@ export function SignIn(): JSX.Element {
           <SignInForm fixed={fixed} onErase={() => setErasing(true)} />
 
           <div className="sign-in__links">
+            <Link to="/recover">Forgot your password or lost your authenticator?</Link>
             <Link to="/create">Create account</Link>
           </div>
         </section>

@@ -10,9 +10,9 @@ export const PASSWORD_MIN = 10;
 
 const USERNAME_HINT = '3 to 32 letters, digits or underscores.';
 const USERNAME_ERROR = 'Usernames are 3 to 32 letters, digits or underscores.';
-const PASSWORD_HINT = `At least ${PASSWORD_MIN} characters. A few unrelated words make a strong one.`;
-const PASSWORD_ERROR = `Use at least ${PASSWORD_MIN} characters.`;
-const REPEAT_ERROR = 'The passwords do not match.';
+export const PASSWORD_HINT = `At least ${PASSWORD_MIN} characters. A few unrelated words make a strong one.`;
+export const PASSWORD_ERROR = `Use at least ${PASSWORD_MIN} characters.`;
+export const REPEAT_ERROR = 'The passwords do not match.';
 
 export interface Begun {
   username: string;
