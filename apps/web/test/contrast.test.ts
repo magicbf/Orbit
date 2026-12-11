@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contrast, parseTokens, PALETTES, type Palette } from '../scripts/contrast';
+import componentsCss from '../src/styles/components.css?raw';
 import tokensCss from '../src/styles/tokens.css?raw';
 
 /** WCAG 2.x AA: 4.5:1 for body text, 3:1 for large text and UI parts. */
@@ -126,5 +127,14 @@ describe('design tokens meet WCAG AA', () => {
     expect(palettes.dark['--bg']?.toUpperCase()).toBe('#000000');
     expect(palettes.dark['--text']?.toUpperCase()).toBe('#EEEAFB');
     expect(palettes['dark-dim']['--bg']?.toUpperCase()).toBe('#0B0813');
+  });
+});
+
+describe('bubble meta text (time, delivery mark)', () => {
+  it('is not faded: it keeps the bubble text colour, which the pairs above check at full opacity', () => {
+    const rule = /^\.bubble__meta\s*\{([^}]*)\}/m.exec(componentsCss)?.[1] ?? '';
+    expect(rule).not.toBe('');
+    expect(rule).not.toMatch(/opacity/);
+    expect(rule).not.toMatch(/(^|[;\s])color:/);
   });
 });

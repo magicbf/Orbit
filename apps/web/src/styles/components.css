@@ -901,7 +901,6 @@
   justify-content: flex-end;
   gap: var(--space-1);
   font-size: 0.6875rem;
-  opacity: 0.8;
 }
 
 .bubble__why {
