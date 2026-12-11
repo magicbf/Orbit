@@ -242,4 +242,46 @@ describe('Link this browser', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Chats' })).toBeInTheDocument();
   });
+
+  it('hiding and showing the tab while a poll is in flight keeps a single poll chain', async () => {
+    vi.useFakeTimers();
+    const client = new FakeClient({ username: 'maya', state: 'awaiting_identity' });
+    const calls: (() => void)[] = [];
+    vi.spyOn(client.link, 'poll').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push(() => resolve('waiting'));
+        }),
+    );
+    await open({ client });
+    await tick(POLL_MS);
+    expect(calls).toHaveLength(1);
+    let state: DocumentVisibilityState = 'hidden';
+    const spy = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+    try {
+      const change = async (): Promise<void> => {
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+      };
+      await change();
+      state = 'visible';
+      await change();
+      await act(async () => {
+        calls[0]!();
+      });
+      // One poll per interval from here on, each held until the test lets it end.
+      for (let i = 2; i <= 5; i += 1) {
+        await tick(POLL_MS);
+        expect(calls).toHaveLength(i);
+        await act(async () => {
+          calls[i - 1]!();
+        });
+      }
+      await tick(POLL_MS - 1);
+      expect(calls).toHaveLength(5);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

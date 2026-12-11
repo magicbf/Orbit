@@ -111,12 +111,15 @@ export function LinkThisBrowser(): JSX.Element {
     if (stage !== 'ready') return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // A poll (and what follows it) is running: it schedules the next one itself, so a page showing again must not.
+    let inFlight = false;
     // A hidden tab does not poll at all: the chain is paused and picks up when the page shows again.
     const onShown = (): void => {
-      if (session.isVisible() && timer === undefined) schedule();
+      if (session.isVisible() && timer === undefined && !inFlight) schedule();
     };
     const schedule = (): void => {
       if (stopped) return;
+      clearTimeout(timer);
       if (!session.isVisible()) {
         timer = undefined;
         return;
@@ -129,6 +132,14 @@ export function LinkThisBrowser(): JSX.Element {
     };
     document.addEventListener('visibilitychange', onShown);
     const tick = async (): Promise<void> => {
+      inFlight = true;
+      try {
+        await run();
+      } finally {
+        inFlight = false;
+      }
+    };
+    const run = async (): Promise<void> => {
       if (stopped) return;
       if (working.current) {
         schedule();
