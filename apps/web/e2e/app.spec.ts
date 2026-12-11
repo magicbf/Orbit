@@ -191,13 +191,26 @@ test('create account: Back on the authenticator and recovery steps does not lose
   const page = await context.newPage();
   page.on('dialog', (d) => void d.accept());
   const name = uniqueName('gus');
+  // DIAGNOSTIC (CI-only failure): API responses, printed if step 2 does not appear.
+  const responses: string[] = [];
+  page.on('response', (res) => {
+    if (res.url().includes('/v1/')) responses.push(`${res.status()} ${res.request().method()} ${res.url()}`);
+  });
+  page.on('requestfailed', (req) => responses.push(`FAILED ${req.method()} ${req.url()} ${req.failure()?.errorText ?? ''}`));
+  page.on('console', (msg) => responses.push(`console ${msg.type()}: ${msg.text()}`));
   await page.goto('/');
   await page.getByRole('link', { name: 'Create account' }).click();
   await page.getByLabel('Username').fill(name);
   await page.getByLabel('Password', { exact: true }).fill('a long enough password');
   await page.getByLabel('Repeat password').fill('a long enough password');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible();
+  try {
+    await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible();
+  } catch (err) {
+    const alerts = await page.getByRole('alert').allInnerTexts().catch(() => []);
+    const text = await page.locator('main, body').first().innerText().catch(() => '');
+    throw new Error(`${String(err)}\nURL: ${page.url()}\nalerts: ${JSON.stringify(alerts)}\npage text: ${text.slice(0, 600)}\n${responses.join('\n')}`);
+  }
   const key = (await page.locator('.create__key-value').innerText()).replace(/\s+/g, '');
 
   // Back stays on the step, keeps the key on screen and explains.
