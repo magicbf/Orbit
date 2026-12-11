@@ -46,6 +46,22 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+/** A list of pinned contacts as a backup or a link payload carries it; anything malformed is `bad_response`. */
+export function parseBackupContacts(list: unknown): BackupContact[] {
+  if (!Array.isArray(list)) throw new OrbitError('bad_response');
+  const seen = new Set<string>();
+  const contacts: BackupContact[] = [];
+  for (const c of list as unknown[]) {
+    if (!isRecord(c)) throw new OrbitError('bad_response');
+    const { username, identityKey, updatedAt } = c;
+    if (typeof username !== 'string' || normalizeUsername(username) !== username || seen.has(username)) throw new OrbitError('bad_response');
+    if (!keyOfLength(identityKey, 32) || !isUint(updatedAt)) throw new OrbitError('bad_response');
+    seen.add(username);
+    contacts.push({ username, identityKey, updatedAt });
+  }
+  return contacts;
+}
+
 /** v1 and v2 plaintexts; anything else is `bad_response`. Never echoes the content. */
 export function decodeBackup(plain: Bytes): BackupContent {
   let json: unknown;
@@ -57,17 +73,8 @@ export function decodeBackup(plain: Bytes): BackupContent {
   if (!isRecord(json) || !keyOfLength(json['identityPrivateKey'], 64)) throw new OrbitError('bad_response');
   const identityPrivateKey = json['identityPrivateKey'];
   if (json['v'] === 1) return { v: 2, identityPrivateKey, contacts: [], ownListVersion: 0 };
-  if (json['v'] !== 2 || !Array.isArray(json['contacts']) || !isUint(json['ownListVersion'])) throw new OrbitError('bad_response');
-  const seen = new Set<string>();
-  const contacts: BackupContact[] = [];
-  for (const c of json['contacts'] as unknown[]) {
-    if (!isRecord(c)) throw new OrbitError('bad_response');
-    const { username, identityKey, updatedAt } = c;
-    if (typeof username !== 'string' || normalizeUsername(username) !== username || seen.has(username)) throw new OrbitError('bad_response');
-    if (!keyOfLength(identityKey, 32) || !isUint(updatedAt)) throw new OrbitError('bad_response');
-    seen.add(username);
-    contacts.push({ username, identityKey, updatedAt });
-  }
+  if (json['v'] !== 2 || !isUint(json['ownListVersion'])) throw new OrbitError('bad_response');
+  const contacts = parseBackupContacts(json['contacts']);
   return { v: 2, identityPrivateKey, contacts, ownListVersion: json['ownListVersion'] };
 }
 

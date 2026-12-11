@@ -10,6 +10,7 @@ import { Emitter } from './emitter';
 import { listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
+import { LinkSession } from './link';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -108,6 +109,20 @@ export interface OrbitClient {
     publishList(deviceIds: number[]): Promise<void>;
     remove(deviceId: number): Promise<void>;
   };
+  /**
+   * Linking, new-device side: a browser that signed in without the identity (`awaiting_identity`) gets it from an
+   * approving device. The code and key live in memory only.
+   * - `request`: posts a link request and returns the code to show (`XXXX-XXXX-XXXX`); a second call replaces the
+   *   first. `invalid_state` outside the awaiting state.
+   * - `poll`: `waiting` until the approver's bundle exists; then opens and checks it (`bad_response` for anything
+   *   that fails, with nothing stored) and finishes sign-in (`linked`). `invalid_state` without a request.
+   * - `cancel`: forgets the code and key.
+   */
+  link: {
+    request(): Promise<{ code: string }>;
+    poll(): Promise<'waiting' | 'linked'>;
+    cancel(): void;
+  };
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void;
 }
 
@@ -153,6 +168,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     queue: new SerialQueue(),
   };
   const outbox = new Outbox(core);
+  const linking = new LinkSession();
 
   // ---- backup upload -----------------------------------------------------------------------
 
@@ -299,6 +315,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       login: (a) => accountCall(() => serial(() => account.login(core, a))),
       logout: (opts) =>
         accountCall(async () => {
+          linking.cancel();
           await halt();
           await serial(() => account.logout(core, opts));
         }),
@@ -350,6 +367,11 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
           outbox.wake();
         }
       },
+    },
+    link: {
+      request: () => serial(() => linking.request(core)),
+      poll: () => serial(() => linking.poll(core)),
+      cancel: () => linking.cancel(),
     },
     on: (name, fn) => core.events.on(name, fn),
   };

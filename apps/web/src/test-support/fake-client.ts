@@ -584,6 +584,13 @@ export class FakeClient implements OrbitClient {
     },
   };
 
+  /** The linking UI does not exist yet: the new-device side answers as a device whose approver has not acted. */
+  readonly link: OrbitClient['link'] = {
+    request: async () => ({ code: 'ABCD-EFGH-JKMN' }),
+    poll: async () => 'waiting',
+    cancel: () => {},
+  };
+
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void {
     const handler = fn as (e: never) => void;
     this.listeners.set(name, [...(this.listeners.get(name) ?? []), handler]);
