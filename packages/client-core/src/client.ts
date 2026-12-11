@@ -4,6 +4,7 @@ import { Api } from './api';
 import { systemClock } from './clock';
 import { Connection, upkeep } from './connection';
 import type { Core } from './core';
+import { OrbitError } from './errors';
 import { Emitter } from './emitter';
 import { listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
@@ -126,7 +127,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
           return;
         }
         const a = await loadAccount(store);
-        if (a === undefined || a.token === null) return;
+        if (a === undefined ? (await store.get(keys.awaitingIdentity)) === undefined : a.token === null) return;
         await signedOut();
       })
       .catch(() => {})
@@ -204,6 +205,9 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     r.started = (async () => {
       await previous;
       await serial(async () => {
+        if ((await loadAccount(store)) === undefined && (await store.get(keys.awaitingIdentity)) !== undefined) {
+          throw new OrbitError('invalid_state');
+        }
         await requireSignedIn(store);
         await upkeep(core, true);
         await resumeAccepted(core);

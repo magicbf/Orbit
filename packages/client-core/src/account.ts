@@ -270,6 +270,7 @@ export async function signUpConfirm(core: Core, a: { password: string; code: str
 export async function login(core: Core, a: { username: string; password: string; code: string }): Promise<void> {
   const stored = await loadAccount(core.store);
   if (stored !== undefined && stored.token !== null) throw new OrbitError('invalid_state');
+  if (stored === undefined && (await core.store.get(keys.awaitingIdentity)) !== undefined) throw new OrbitError('invalid_state');
   const username = normalizeUsername(a.username);
   // Without an account record, a pending sign-up for this name may hold the identity: its confirm reply was lost.
   const pending = stored === undefined ? await readJson<PendingSignupRecord>(core.store, keys.pendingSignup) : undefined;
@@ -290,7 +291,8 @@ export async function login(core: Core, a: { username: string; password: string;
           leftoverDeviceId: 1,
           backupVersion: 1,
         });
-  if (account === undefined || username === null || username !== account.username) throw new OrbitError('identity_required');
+  if (account === undefined) return loginWithoutIdentity(core, username, a);
+  if (username === null || username !== account.username) throw new OrbitError('identity_required');
   checkPassword(a.password);
   checkCode(a.code);
   const identity = storedIdentity(account.identityPrivateKey);
@@ -315,6 +317,24 @@ export async function login(core: Core, a: { username: string; password: string;
     ...(pending !== undefined ? [del(keys.pendingSignup)] : []),
   ]);
   await completeSetup(core);
+}
+
+/**
+ * A store with no identity at all: the device signs in and keeps only its token, waiting for the identity key to
+ * arrive (linking or recovery). Nothing else is stored: no prekeys, no list entry.
+ */
+async function loginWithoutIdentity(
+  core: Core,
+  username: string | null,
+  a: { password: string; code: string },
+): Promise<void> {
+  if (username === null) throw new OrbitError('invalid_request');
+  checkPassword(a.password);
+  checkCode(a.code);
+  const salt = await core.api.salt(username);
+  const session = await core.api.login({ username, authKey: authKeyFor(a.password, salt), code: a.code });
+  const record: AwaitingIdentityRecord = { v: 1, username, deviceId: session.deviceId, token: session.token };
+  await core.store.batch([put(keys.awaitingIdentity, record)]);
 }
 
 /**
@@ -390,6 +410,14 @@ export async function completeSetup(core: Core): Promise<void> {
 export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<void> {
   const account = await loadAccount(core.store);
   let leftover: number | null = null;
+  if (account === undefined) {
+    const awaiting = await readJson<AwaitingIdentityRecord>(core.store, keys.awaitingIdentity);
+    if (awaiting !== undefined) {
+      // No list is published: this device was never named in it. A failed DELETE is not retried: the server's sweep
+      // removes an unlisted device within the hour, and the token is useless without the identity.
+      await core.api.deleteDevice(awaiting.deviceId).catch(() => {});
+    }
+  }
   if (account !== undefined && account.token !== null && account.deviceId !== null) {
     const own = account.deviceId;
     let gone = false;
@@ -430,6 +458,7 @@ async function signOutLocally(core: Core, leftover: number | null): Promise<void
   const { store } = core;
   const ops: StoreOp[] = [];
   const account = await loadAccount(store);
+  if ((await store.get(keys.awaitingIdentity)) !== undefined) ops.push(del(keys.awaitingIdentity));
   if (account !== undefined) {
     ops.push(
       put(keys.account, {

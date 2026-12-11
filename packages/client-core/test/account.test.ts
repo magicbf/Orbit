@@ -10,7 +10,7 @@ import {
   utf8,
   verifyDeviceList,
 } from '@orbit/crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { completeSetup } from '../src/account';
 import { createClientInternals } from '../src/client';
 import { OrbitError } from '../src/errors';
@@ -239,14 +239,7 @@ describe('login and logout', () => {
     expect(await c2.store.list(keys.oneTimePreKeyPrefix)).toHaveLength(100);
   });
 
-  it('login without identity', async () => {
-    const empty = world.newClient();
-    await rejectsWith(
-      empty.client.account.login({ username: base.username, password: base.password, code: '123456' }),
-      'identity_required',
-    );
-    expect(empty.transport.log).toHaveLength(0);
-
+  it('login with another account\'s identity in the store is identity_required', async () => {
     const other = world.newClient();
     const a = await account(base);
     await other.store.batch([put(keys.account, { ...a, username: 'someone_else', token: null, deviceId: null })]);
@@ -509,5 +502,76 @@ describe('awaiting identity', () => {
     };
     await c.core.api.keyCount().catch(() => undefined);
     expect(tokens).toEqual(['tok-awaiting']);
+  });
+});
+
+describe('login without the identity', () => {
+  let base: TestClient;
+
+  beforeAll(async () => {
+    base = world.newClient('lw');
+    await world.signUp(base);
+  });
+
+  async function awaitingDevice(): Promise<TestClient> {
+    const c = world.newClient();
+    c.username = base.username;
+    c.password = base.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(base.totpSecret!) });
+    return c;
+  }
+
+  it('login on an empty store awaits the identity, stores only the awaiting record, and logout removes the device', async () => {
+    const before = await serverDevices(base);
+    const c = await awaitingDevice();
+    expect(await c.client.account.status()).toEqual({ state: 'awaiting_identity', username: base.username, deviceId: 2 });
+    expect(Object.keys(await c.store.snapshot())).toEqual([keys.awaitingIdentity]);
+    const after = await serverDevices(base);
+    expect(after.rows).toHaveLength(before.rows.length + 1);
+    expect(after.ids).toEqual(before.ids);
+    expect(after.version).toBe(before.version);
+
+    await rejectsWith(c.client.account.login({ username: c.username, password: c.password, code: '123456' }), 'invalid_state');
+    await rejectsWith(c.client.start(), 'invalid_state');
+
+    const events: unknown[] = [];
+    c.client.on('signedOut', (e) => events.push(e));
+    await c.client.account.logout();
+    expect(await c.client.account.status()).toEqual({ state: 'signed_out' });
+    expect(await c.store.snapshot()).toEqual({});
+    expect((await serverDevices(base)).rows).toEqual(before.rows);
+    expect(events).toEqual([]);
+  });
+
+  it('logout({wipe: true}) in the awaiting state empties the store and deletes the device', async () => {
+    const before = await serverDevices(base);
+    const c = await awaitingDevice();
+    await c.client.account.logout({ wipe: true });
+    expect(await c.store.snapshot()).toEqual({});
+    expect((await serverDevices(base)).rows).toEqual(before.rows);
+  });
+
+  it('invalid username on an empty store is invalid_request before any request', async () => {
+    const c = world.newClient();
+    await rejectsWith(c.client.account.login({ username: 'x', password: 'pw', code: '123456' }), 'invalid_request');
+    expect(c.transport.log).toHaveLength(0);
+  });
+
+  it('the sweep revokes the awaiting token: status stays awaiting until the next request, whose 401 signs out', async () => {
+    const c = await awaitingDevice();
+    const events: unknown[] = [];
+    c.client.on('signedOut', (e) => events.push(e));
+    // The server's sweep is not exported to this package: its effect (the unlisted device row is gone) is applied
+    // through the world's pool.
+    const removed = await world.db.pool.query(
+      'DELETE FROM devices d USING accounts a WHERE a.id = d.account_id AND a.username = $1 AND d.id = $2',
+      [base.username, (await c.client.account.status()).deviceId],
+    );
+    expect(removed.rowCount).toBe(1);
+    expect((await c.client.account.status()).state).toBe('awaiting_identity');
+    await c.core.api.devices().catch(() => undefined);
+    await vi.waitFor(async () => expect(await c.client.account.status()).toEqual({ state: 'signed_out' }));
+    expect(events).toHaveLength(1);
+    expect(await c.store.snapshot()).toEqual({});
   });
 });
