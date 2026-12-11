@@ -11,7 +11,7 @@ import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
-import { backupState, enableBackup, restore } from './recovery';
+import { backupState, enableBackup, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -44,6 +44,18 @@ export interface OrbitClient {
      * the account's signed list is `bad_response`.
      */
     restore(a: { recoveryCode: string }): Promise<void>;
+    /**
+     * Recovery R2 (password or authenticator lost), step 1: on an empty store or a signed-out account of the same
+     * username (`identity_required` for another account, `invalid_state` when signed in or awaiting). Returns the new
+     * authenticator enrolment. A wrong or malformed code is `invalid_recovery_code`. Everything it learns stays in
+     * memory; a second call replaces it.
+     */
+    recoverBegin(a: { username: string; recoveryCode: string }): Promise<{ totp: { secret: string; otpauthUri: string } }>;
+    /**
+     * Recovery R2, step 2 (`invalid_state` without a begun recovery): sets the new password with a code from the new
+     * authenticator, publishes a list holding only this device (the others are signed out) and signs in.
+     */
+    recoverFinish(a: { password: string; code: string }): Promise<void>;
     /** Signed in only: keeps the backup key of `recoveryCode` (`invalid_recovery_code` if it does not open the backup) and marks the backup pending. */
     enableBackup(a: { recoveryCode: string }): Promise<void>;
     /** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup. */
@@ -331,6 +343,8 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       signUpConfirm: (a) => serial(() => account.signUpConfirm(core, a)),
       login: (a) => accountCall(() => serial(() => account.login(core, a))),
       restore: (a) => accountCall(() => serial(() => restore(core, a))),
+      recoverBegin: (a) => accountCall(() => serial(() => recoverBegin(core, a))),
+      recoverFinish: (a) => accountCall(() => serial(() => recoverFinish(core, a))),
       enableBackup: (a) => serial(() => enableBackup(core, a)),
       backupState: () => serial(() => backupState(core)),
       logout: (opts) =>

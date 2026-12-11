@@ -203,3 +203,114 @@ describe('enableBackup and backupState', () => {
     expect(await code(empty.client.account.backupState())).toBe('not_signed_in');
   });
 });
+
+describe('recovery R2', () => {
+  async function fresh(of: TestClient): Promise<TestClient> {
+    const c = world.newClient();
+    c.username = of.username;
+    return c;
+  }
+
+  it('resets password and authenticator on a fresh store: old device signed out, contacts back, new password signs in', async () => {
+    const { old, recoveryCode } = await oldDevice('r2');
+    const events: string[] = [];
+    old.client.on('signedOut', () => events.push('signedOut'));
+    started.push(old);
+    await old.client.start();
+
+    const c = await fresh(old);
+    const { totp } = await c.client.account.recoverBegin({ username: old.username, recoveryCode: recoveryCode.toLowerCase().replace(/-/g, ' ') });
+    const newPassword = 'new-' + old.password;
+    await c.client.account.recoverFinish({ password: newPassword, code: world.nextTotp(totp.secret) });
+
+    expect((await c.client.account.status()).state).toBe('signed_in');
+    const a = (await loadAccount(c.store))!;
+    expect(a).toMatchObject({ setup: 'complete', username: old.username, backupKey: toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey) });
+    expect(a.identityPrivateKey).toBe((await loadAccount(old.store))!.identityPrivateKey);
+    expect(await readJson<ContactRecord>(c.store, keys.contact('carol_peer'))).toMatchObject({ identityKey: peerKey, state: 'trusted' });
+    expect((await c.client.devices.list()).list?.deviceIds).toEqual([a.deviceId]);
+
+    // The old device's next request is a 401 and its client reports signedOut.
+    await old.client.devices.list().catch(() => undefined);
+    await expect.poll(() => events, WAIT).toEqual(['signedOut']);
+    expect((await old.client.account.status()).state).toBe('signed_out');
+
+    const oldLogin = world.newClient();
+    expect(await code(oldLogin.client.account.login({ username: old.username, password: old.password, code: world.nextTotp(old.totpSecret!) }))).toBe('invalid_credentials');
+    const next = world.newClient();
+    await next.client.account.login({ username: old.username, password: newPassword, code: world.nextTotp(totp.secret) });
+    expect((await next.client.account.status()).state).toBe('awaiting_identity');
+
+    // The backup in the server carries the contacts under the new version.
+    const got = await c.core.api.getBackup();
+    expect(new TextDecoder().decode(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup))).toContain('carol_peer');
+  });
+
+  it('a signed-out account of the same username recovers; local pins win; another username is identity_required', async () => {
+    const { old, recoveryCode } = await oldDevice('r2s');
+    const a = (await loadAccount(old.store))!;
+    const other = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+    await old.store.batch([put(keys.contact('carol_peer'), contact('carol_peer', other))]);
+    await old.client.account.logout();
+    expect((await old.client.account.status()).state).toBe('signed_out');
+
+    expect(await code(old.client.account.recoverBegin({ username: 'someone_else', recoveryCode }))).toBe('identity_required');
+    const { totp } = await old.client.account.recoverBegin({ username: old.username, recoveryCode });
+    await old.client.account.recoverFinish({ password: 'x-' + old.password, code: world.nextTotp(totp.secret) });
+    expect((await old.client.account.status()).state).toBe('signed_in');
+    expect((await loadAccount(old.store))!.identityPrivateKey).toBe(a.identityPrivateKey);
+    expect(await readJson<ContactRecord>(old.store, keys.contact('carol_peer'))).toMatchObject({ identityKey: other });
+  });
+
+  it('a signed-in or awaiting store is invalid_state', async () => {
+    const { old, recoveryCode } = await oldDevice('r2i');
+    expect(await code(old.client.account.recoverBegin({ username: old.username, recoveryCode }))).toBe('invalid_state');
+    const aw = await awaiting(old);
+    expect(await code(aw.client.account.recoverBegin({ username: old.username, recoveryCode }))).toBe('invalid_state');
+  });
+
+  it('a wrong code is invalid_recovery_code; finish without begin is invalid_state', async () => {
+    const { old, recoveryCode } = await oldDevice('r2w');
+    const c = await fresh(old);
+    const bad = recoveryCode.startsWith('2') ? '3' + recoveryCode.slice(1) : '2' + recoveryCode.slice(1);
+    expect(await code(c.client.account.recoverBegin({ username: old.username, recoveryCode: bad }))).toBe('invalid_recovery_code');
+    expect(await code(c.client.account.recoverBegin({ username: old.username, recoveryCode: 'nonsense' }))).toBe('invalid_recovery_code');
+    expect(await code(c.client.account.recoverFinish({ password: 'pw', code: '000000' }))).toBe('invalid_state');
+    expect(Object.keys(await c.store.snapshot())).toEqual([]);
+  });
+
+  it('a hostile start below the backup mark is bad_response at finish and posts nothing', async () => {
+    const { old, recoveryCode } = await oldDevice('r2h');
+    const a = (await loadAccount(old.store))!;
+    const got = await old.core.api.getBackup();
+    await old.core.api.putBackup(
+      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99 })),
+      got.version,
+    );
+    const c = await fresh(old);
+    const { totp } = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
+    let posted = 0;
+    const real = c.core.api.recoveryFinish.bind(c.core.api);
+    c.core.api.recoveryFinish = (r) => {
+      posted++;
+      return real(r);
+    };
+    expect(await code(c.client.account.recoverFinish({ password: 'pw-xx', code: world.nextTotp(totp.secret) }))).toBe('bad_response');
+    expect(posted).toBe(0);
+    expect(Object.keys(await c.store.snapshot())).toEqual([]);
+  });
+
+  it('keeps no recovery secret in the store after begin, and a second begin replaces the first', async () => {
+    const { old, recoveryCode } = await oldDevice('r2m');
+    const c = await fresh(old);
+    const first = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
+    const second = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
+    const dump = JSON.stringify(await c.store.snapshot());
+    expect(Object.keys(await c.store.snapshot())).toEqual([]);
+    for (const s of [recoveryCode, recoveryCode.replace(/-/g, ''), first.totp.secret, second.totp.secret]) expect(dump).not.toContain(s);
+    // The first secret no longer matches the server's pending one.
+    expect(await code(c.client.account.recoverFinish({ password: 'pw-yy', code: world.nextTotp(first.totp.secret) }))).toBe('invalid_credentials');
+    await c.client.account.recoverFinish({ password: 'pw-yy', code: world.nextTotp(second.totp.secret) });
+    expect((await c.client.account.status()).state).toBe('signed_in');
+  });
+});

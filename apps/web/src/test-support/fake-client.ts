@@ -31,6 +31,8 @@ export type FakeMethod =
   | 'account.logout'
   | 'account.status'
   | 'account.restore'
+  | 'account.recoverBegin'
+  | 'account.recoverFinish'
   | 'account.enableBackup'
   | 'account.backupState'
   | 'start'
@@ -388,6 +390,14 @@ export class FakeClient implements OrbitClient {
     // The recovery UI does not exist yet: the fake never holds an awaiting identity, and its backup is always on.
     restore: async (a) => {
       this.call('account.restore', [a]);
+      throw new OrbitError('invalid_state');
+    },
+    recoverBegin: async (a) => {
+      this.call('account.recoverBegin', [a]);
+      throw new OrbitError('invalid_state');
+    },
+    recoverFinish: async (a) => {
+      this.call('account.recoverFinish', [a]);
       throw new OrbitError('invalid_state');
     },
     enableBackup: async (a) => {
