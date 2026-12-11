@@ -124,13 +124,16 @@ describe('effects.css', () => {
     }
   });
 
-  it('switches the motion off for reduced motion and for Stars off, and pauses while the tab is hidden', () => {
+  it('stops the motion for reduced motion, hides the stars for Stars off, and pauses while the tab is hidden', () => {
     const reduce = css.indexOf('@media (prefers-reduced-motion: reduce)');
     expect(reduce).toBeGreaterThanOrEqual(0);
     expect(blockAt(css, reduce)).toMatch(/animation:\s*none/);
 
-    const off = /\[data-stars='off'\][^{]*\{([^}]*)\}/.exec(css);
-    expect(off?.[1]).toMatch(/animation:\s*none/);
+    const still = /\[data-stars='still'\][^{]*\{([^}]*)\}/.exec(css);
+    expect(still?.[1]).toMatch(/animation:\s*none/);
+
+    const off = /\[data-stars='off'\]\s*\.orbit-stars\s*\{([^}]*)\}/.exec(css);
+    expect(off?.[1]).toMatch(/display:\s*none/);
 
     const hidden = /\[data-hidden\][^{]*\{([^}]*)\}/.exec(css);
     expect(hidden?.[1]).toMatch(/animation-play-state:\s*paused/);

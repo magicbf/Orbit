@@ -42,9 +42,10 @@ export function saveAppearance(storage: Pick<Storage, 'setItem'>, a: Appearance)
 }
 
 /**
- * Sets `data-theme` (`light` | `dark`), `data-amoled` (`1` | `0`) and `data-stars` (`on` | `off`) on `root` (the
- * `<html>` element). The star effects are off when the setting is off or the device asks for reduced motion
- * (effects.css also stops them under `prefers-reduced-motion` on its own).
+ * Sets `data-theme` (`light` | `dark`), `data-amoled` (`1` | `0`) and `data-stars` (`on` | `still` | `off`) on `root`
+ * (the `<html>` element). `off` (the setting is off) hides the stars; `still` (the setting is on but the device asks
+ * for reduced motion) keeps them drawn without animation (effects.css also stops the animation under
+ * `prefers-reduced-motion` on its own).
  */
 export function applyAppearance(
   root: HTMLElement,
@@ -55,7 +56,7 @@ export function applyAppearance(
   const dark = a.theme === 'dark' || (a.theme === 'system' && prefersDark);
   root.setAttribute('data-theme', dark ? 'dark' : 'light');
   root.setAttribute('data-amoled', a.amoled ? '1' : '0');
-  root.setAttribute('data-stars', a.stars && !prefersReducedMotion ? 'on' : 'off');
+  root.setAttribute('data-stars', !a.stars ? 'off' : prefersReducedMotion ? 'still' : 'on');
 }
 
 export const DARK_QUERY = '(prefers-color-scheme: dark)';

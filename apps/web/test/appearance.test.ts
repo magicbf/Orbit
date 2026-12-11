@@ -105,13 +105,15 @@ describe('applyAppearance', () => {
     expect(el.dataset['amoled']).toBe('0');
   });
 
-  it('turns stars off when the setting is off or the device asks for reduced motion', () => {
+  it('hides the stars when the setting is off and keeps them still for reduced motion', () => {
     const el = document.createElement('html');
     applyAppearance(el, DEFAULT_APPEARANCE, true);
     expect(el.dataset['stars']).toBe('on');
     applyAppearance(el, { ...DEFAULT_APPEARANCE, stars: false }, true);
     expect(el.dataset['stars']).toBe('off');
     applyAppearance(el, DEFAULT_APPEARANCE, true, true);
+    expect(el.dataset['stars']).toBe('still');
+    applyAppearance(el, { ...DEFAULT_APPEARANCE, stars: false }, true, true);
     expect(el.dataset['stars']).toBe('off');
   });
 });

@@ -17,8 +17,8 @@ function read(): Appearance {
 
 /**
  * Theme (Light, Dark, System), Pure black and Star effects (spec §4.7). A change is saved and applied at once through
- * `app/appearance.ts` (the same keys `public/theme-init.js` reads). "Star effects" off stops the twinkle and shooting
- * stars only; the static stars stay. While mounted the page also follows the system theme live.
+ * `app/appearance.ts` (the same keys `public/theme-init.js` reads). "Star effects" off hides the stars; reduced
+ * motion keeps them drawn but still. While mounted the page also follows the system theme live.
  */
 export function AppearanceControls(): JSX.Element {
   const id = useId();
@@ -58,7 +58,7 @@ export function AppearanceControls(): JSX.Element {
         </div>
       </div>
       <Switch label="Pure black" hint="Uses true black in dark mode. Saves battery on OLED screens." checked={value.amoled} onChange={(amoled) => change({ ...value, amoled })} />
-      <Switch label="Star effects" hint="Twinkling and shooting stars. Off keeps the stars still." checked={value.stars} onChange={(stars) => change({ ...value, stars })} />
+      <Switch label="Star effects" hint="The starry background. Off hides it." checked={value.stars} onChange={(stars) => change({ ...value, stars })} />
     </div>
   );
 }

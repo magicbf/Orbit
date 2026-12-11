@@ -89,7 +89,11 @@ html[data-hidden] .orbit-stars * {
   animation-play-state: paused;
 }
 
-[data-stars='off'] .orbit-stars * {
+[data-stars='off'] .orbit-stars {
+  display: none;
+}
+
+[data-stars='still'] .orbit-stars * {
   animation: none;
 }
 

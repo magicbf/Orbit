@@ -114,8 +114,8 @@ by unit tests only, not on a real device.
 - No account recovery and no way to move an account to a second browser or device. One account per browser profile.
 - No notifications. Unread counts show in the chat list and in the page title while the tab is open.
 - The message list is not virtualised; very long conversations render all loaded messages.
-- The "Star effects" setting turns off the twinkling and shooting stars only; the static stars stay. Animation also
-  stops for reduced motion and while the tab is hidden.
+- The "Star effects" setting hides the starry background. With the setting on, the animation stops (the stars stay,
+  drawn still) when the device asks for reduced motion, and pauses while the tab is hidden.
 - Message text is shown as plain text; links are not detected.
 
 ## Tests
