@@ -6,7 +6,9 @@ Orbit is an end-to-end encrypted messenger. The cryptographic core is a pure Typ
 
 - `packages/crypto` - `@orbit/crypto`, the crypto library (primitives, X3DH, Double Ratchet, ...)
 - `packages/protocol` - `@orbit/protocol`, the shared HTTP contract (wire types, limits, error codes, JSON schemas)
+- `packages/client-core` - `@orbit/client-core`, the headless client (accounts, keys, 1:1 messaging, outbox, identity pinning); see its [README](packages/client-core/README.md)
 - `apps/server` - `@orbit/server`, the Orbit server (accounts, two-step login, devices, keys, backup, recovery)
+- `apps/web` - `@orbit/web`, the browser client (React, Vite, installable PWA) on top of `@orbit/client-core`; its Playwright end-to-end tests (`pnpm --filter @orbit/web e2e`) need Postgres with `TEST_DATABASE_URL` set (see Dev database) and a Chromium installed for Playwright
 
 ## Getting started
 
@@ -35,6 +37,24 @@ export TEST_DATABASE_URL=postgres://orbit_test:orbit_test@127.0.0.1:5432/postgre
 ```
 
 Database tests never skip: with `TEST_DATABASE_URL` unset they fail with a clear message. Each test creates and drops its own `orbit_test_*` database.
+
+## Web end-to-end tests
+
+The Playwright tests of `apps/web` run in Chromium against a real server. They need the Postgres of "Dev database"
+with `TEST_DATABASE_URL` exported, and the Chromium of Playwright 1.63.0 (set `PLAYWRIGHT_CHROMIUM_PATH` to use another
+Chromium binary). The storage contract (`e2e/idb-store.spec.ts`) is also listed for the `firefox` and `webkit`
+projects, which skip it when their Playwright browser is not installed. Engines tested so far: Chromium only; Firefox
+and WebKit are not installed in the development container and have not been run.
+
+```
+export TEST_DATABASE_URL=postgres://orbit_test:orbit_test@127.0.0.1:5432/postgres
+pnpm --filter @orbit/web e2e
+```
+
+The run starts everything itself: the Vite dev server on port 5173 (dev-only spike pages under `apps/web/spike`), a
+production build served by `vite preview` on port 4173 (built with `VITE_ORBIT_API=http://127.0.0.1:8787`), and, inside
+the single Playwright worker, the Orbit server on `127.0.0.1:8787` with its own `orbit_test_*` database and a fake
+clock. Those three ports must be free.
 
 ## Running the server
 

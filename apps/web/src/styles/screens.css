@@ -1,0 +1,1101 @@
+/*
+ * Full-page state screens (splash, other tab, storage unreadable, start failures, 404). Buttons, fields and dialogs
+ * are in components.css. Tokens only (tokens.css); text sizes in rem; touch targets of at least --tap.
+ */
+
+/* ---- splash ---------------------------------------------------------------------------------- */
+
+.splash {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
+}
+
+.splash__mark {
+  animation: orbit-splash-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes orbit-splash-breathe {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+html[data-hidden] .splash__mark {
+  animation-play-state: paused;
+}
+
+/* ---- state screens --------------------------------------------------------------------------- */
+
+.state-screen {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: var(--space-6) var(--space-4);
+  background: var(--bg);
+}
+
+.state-screen__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 28rem;
+  padding: var(--space-7) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+.state-screen__card h1 {
+  font-size: 1.5rem;
+  text-wrap: balance;
+}
+
+.state-screen__card p {
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.state-screen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.state-screen__note {
+  font-size: 0.8125rem;
+}
+
+/* A screen not built yet (later tasks replace these). */
+.pending-screen {
+  padding: var(--space-6) var(--space-4);
+}
+
+/* ---- sign-in --------------------------------------------------------------------------------- */
+
+/*
+ * Phones: one opaque surface holds the brand and the form (full width under 360 px, a card with 8 px of sky around it
+ * from 360 px), so no text sits on the stars. 360 px less 2 x 8 px and 2 x 16 px of padding leaves the code boxes
+ * their 312 px. From 700 px the brand and the form are two opaque panels side by side over the sky.
+ */
+.sign-in {
+  --sign-in-gap: 0px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: calc(var(--sign-in-gap) + env(safe-area-inset-top, 0px)) calc(var(--sign-in-gap) + env(safe-area-inset-right, 0px))
+    calc(var(--sign-in-gap) + env(safe-area-inset-bottom, 0px)) calc(var(--sign-in-gap) + env(safe-area-inset-left, 0px));
+  background: var(--bg);
+}
+
+.sign-in__layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: 100%;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4);
+  background: var(--surface);
+}
+
+.sign-in__brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.sign-in__brand .orbit-logo {
+  width: 4.5rem;
+  height: 4.5rem;
+}
+
+.sign-in__name {
+  font-size: 1.875rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.sign-in__tagline {
+  max-width: 24rem;
+  color: var(--text-2);
+  text-wrap: balance;
+}
+
+.sign-in__features {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sign-in__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.sign-in__card h1 {
+  font-size: 1.625rem;
+}
+
+.sign-in__lead {
+  margin-top: calc(-1 * var(--space-2));
+  color: var(--text-2);
+}
+
+.sign-in__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.sign-in__remembered {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--space-3);
+}
+
+.sign-in__remembered strong {
+  color: var(--text);
+}
+
+.sign-in__code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sign-in__code-hint {
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+
+.sign-in__notice {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.875rem;
+}
+
+.sign-in__error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1.5px solid var(--danger);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.sign-in__links {
+  display: flex;
+  justify-content: center;
+}
+
+.sign-in__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+}
+
+@media (min-width: 360px) {
+  .sign-in {
+    --sign-in-gap: 8px;
+  }
+
+  .sign-in__layout {
+    align-self: center;
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow);
+  }
+}
+
+@media (min-width: 700px) {
+  .sign-in {
+    --sign-in-gap: var(--space-6);
+    place-items: center;
+  }
+
+  .sign-in__layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 26rem);
+    gap: var(--space-5);
+    max-width: 64rem;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+  }
+
+  .sign-in__brand,
+  .sign-in__card {
+    padding: var(--space-8) var(--space-6);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow);
+  }
+
+  .sign-in__brand {
+    justify-content: center;
+    background: var(--surface-2);
+  }
+
+  .sign-in__brand .orbit-logo {
+    width: 6rem;
+    height: 6rem;
+  }
+
+  .sign-in__card {
+    align-self: center;
+    padding: var(--space-7);
+    background: var(--surface);
+  }
+}
+
+@media (min-width: 900px) {
+  .sign-in__features {
+    display: flex;
+  }
+
+  .sign-in__features .pill {
+    font-size: 0.8125rem;
+  }
+}
+
+/* ---- create account -------------------------------------------------------------------------- */
+
+/*
+ * One opaque card over the sky holds the header (logo, steps) and the current step, so no text sits on the stars.
+ * Under 360 px it is full bleed; from 360 px it has 8 px of sky around it, so the card's 16 px padding leaves the code
+ * boxes their 312 px (spec §4.6, Task 7/8 notes); from 700 px it is a centred card with more room.
+ */
+.create {
+  --create-gap: 0px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: calc(var(--create-gap) + env(safe-area-inset-top, 0px)) calc(var(--create-gap) + env(safe-area-inset-right, 0px))
+    calc(var(--create-gap) + env(safe-area-inset-bottom, 0px)) calc(var(--create-gap) + env(safe-area-inset-left, 0px));
+  background: var(--bg);
+}
+
+.create__layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: 100%;
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-4) var(--space-6);
+  background: var(--surface);
+}
+
+.create__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+}
+
+.create__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.create__brand .orbit-logo {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.create__name {
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.create__steps {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.create__step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.create__step + .create__step::before {
+  content: '';
+  width: 1.25rem;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border);
+}
+
+.create__step--done + .create__step::before {
+  background: var(--accent);
+}
+
+.create__step-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.create__step--current {
+  color: var(--text);
+}
+
+.create__step--current .create__step-dot {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.create__step--done .create__step-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* Narrow screens: only the current step is named on screen; the others keep their names for screen readers. */
+@media (max-width: 479.98px) {
+  .create__step:not(.create__step--current) .create__step-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.create__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.create__card h1 {
+  font-size: 1.5rem;
+  text-wrap: balance;
+}
+
+.create__card h1:focus {
+  outline: none;
+}
+
+.create__card p {
+  text-wrap: pretty;
+}
+
+.create__lead {
+  margin-top: calc(-1 * var(--space-2));
+  color: var(--text-2);
+}
+
+.create__lead strong {
+  color: var(--text);
+}
+
+.create__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* A plain block in the form's column: the code boxes (a size container) stretch to the card's width. */
+.create__code {
+  min-width: 0;
+}
+
+.create__beta,
+.create__notice {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.875rem;
+}
+
+.create__beta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border-left: 3px solid var(--accent);
+}
+
+.create__start-over {
+  align-self: flex-start;
+}
+
+.create__error {
+  padding: var(--space-3) var(--space-4);
+  border: 1.5px solid var(--danger);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.create__copied {
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* The QR code keeps its own white square in every theme (see QrCode.tsx). */
+.create__qr {
+  display: flex;
+  justify-content: center;
+}
+
+.create__key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--text-2);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.create__key-value {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.create__recovery {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1.5px dashed var(--border);
+  border-radius: var(--radius-m);
+}
+
+.create__recovery-group {
+  padding: var(--space-3) var(--space-1);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+.create__recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.create__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--tap);
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.create__check input {
+  width: 1.375rem;
+  height: 1.375rem;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.create__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.create__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: var(--space-1);
+  color: var(--text-2);
+}
+
+.create__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 var(--space-2);
+}
+
+@media (min-width: 360px) {
+  .create {
+    --create-gap: 8px;
+  }
+
+  .create__layout {
+    align-self: center;
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow);
+  }
+}
+
+@media (min-width: 700px) {
+  .create {
+    --create-gap: var(--space-6);
+    place-items: center;
+  }
+
+  .create__layout {
+    gap: var(--space-6);
+    padding: var(--space-6) var(--space-7) var(--space-7);
+    border: 1px solid var(--border);
+  }
+
+  .create__card h1 {
+    font-size: 1.625rem;
+  }
+}
+
+/* ---- chat list (screens/ChatList.tsx, ui/ConversationRow.tsx) ---------------------------------- */
+
+.chat-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+/* Header, status and search stay put while the rows scroll under them; opaque, like the list pane itself. */
+.chat-list__top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: var(--space-4) var(--space-4) var(--space-2);
+  background: var(--surface);
+}
+
+[data-theme='dark'] .chat-list__top {
+  background: var(--bg);
+}
+
+.chat-list__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.chat-list__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 1.5rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The connection pill and the reason of a refused start; the region exists always so changes are announced. */
+.conn-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.conn-status:not(:empty) {
+  margin-top: var(--space-3);
+}
+
+.conn-status__note {
+  max-width: 100%;
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-list__tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.chat-search__box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.chat-search__box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.chat-search__input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.chat-search__input:focus-visible {
+  outline: none;
+}
+
+.chat-search__input::placeholder {
+  color: var(--text-2);
+  opacity: 1;
+}
+
+.chat-filters {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.chat-filters__chip {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-filters__chip:hover {
+  color: var(--text);
+}
+
+.chat-filters__chip[aria-pressed='true'] {
+  border-color: transparent;
+  background: var(--text);
+  color: var(--bg);
+}
+
+.chat-list__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-2) var(--space-4);
+  list-style: none;
+}
+
+.chat-list__rows > li {
+  min-width: 0;
+}
+
+.chat-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-3);
+  min-height: 4.25rem;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.chat-row:hover {
+  text-decoration: none;
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+.chat-row--open,
+.chat-row--open:hover {
+  background: var(--surface-2);
+}
+
+/* The text column may shrink below its content: that is what lets the preview end in an ellipsis. */
+.chat-row__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1875rem;
+  min-width: 0;
+}
+
+.chat-row__top,
+.chat-row__bottom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.chat-row__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 1rem;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-row__dot {
+  flex: none;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.chat-row__time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-row__preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 0.875rem;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-row__preview--failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.chat-list__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-7) var(--space-5);
+  color: var(--text-2);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.chat-list__empty h2 {
+  color: var(--text);
+  font-size: 1.125rem;
+}
+
+.new-chat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* ---- conversation ---------------------------------------------------------------------------- */
+
+/*
+ * The sky may show behind the conversation; every text sits on an opaque surface: the header and the composer dock on
+ * --surface, bubbles and separators on their own chips, the notices on chips too.
+ */
+.conv {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.conv--notice {
+  align-items: center;
+  justify-content: center;
+}
+
+.conv__notice {
+  padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.conv__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4) var(--space-3) calc(var(--space-4) + var(--frame-back-space, 0px));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.conv__who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.conv__name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 1.0625rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv__status:not(:empty) {
+  margin-top: var(--space-1);
+}
+
+.conv__body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.conv__scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.conv__e2e,
+.conv__empty {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.conv__earlier {
+  display: flex;
+  justify-content: center;
+}
+
+.conv__jump {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-3);
+}
+
+.conv__dock {
+  /* The bottom padding is .frame__dock's (home indicator, keyboard). */
+  padding-top: var(--space-3);
+  padding-right: var(--space-4);
+  padding-left: var(--space-4);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.conv__alert {
+  margin: 0 0 var(--space-2);
+  color: var(--danger);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* ---- key changed banner, key sheet, contact details ---- */
+
+.key-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.key-banner > svg {
+  flex: none;
+  color: var(--danger);
+}
+
+.key-banner__text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 43.74rem) {
+  .key-banner {
+    flex-wrap: wrap;
+  }
+}
+
+.fp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fp__label {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.fp__value {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.key-sheet__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.key-sheet__confirm p,
+.key-sheet__notice {
+  margin: 0 0 var(--space-3);
+}
+
+.key-sheet__notice {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.contact {
+  padding: var(--space-4);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.contact__title {
+  margin: 0 0 var(--space-4);
+  font-size: 1rem;
+}
+
+.contact__body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.contact__name {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.contact__state,
+.contact__beta {
+  margin: 0;
+}
+
+.contact__beta {
+  color: var(--text-2);
+  font-size: 0.875rem;
+}

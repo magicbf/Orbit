@@ -4,6 +4,11 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
+  "exports": {
+    "./app": "./src/app.ts",
+    "./hasher": "./src/hasher.ts",
+    "./testing/*": "./test/helpers/*.ts"
+  },
   "scripts": {
     "start": "tsx src/main.ts",
     "test": "vitest run",

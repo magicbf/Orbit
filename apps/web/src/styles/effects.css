@@ -1,0 +1,100 @@
+/*
+ * Galaxy effects of the dark theme (spec §4.7), used by <Stars />. CSS only. Rules, checked by test/stars.test.tsx:
+ * keyframes animate only opacity, filter and transform; the twinkle cycles over 6 to 9 s; one shooting star every
+ * 12 s, visible for about 0.7 s; the motion stops for reduced motion and for Stars off (static stars stay), and pauses
+ * while the tab is hidden (`html[data-hidden]`, set by the app on `visibilitychange`).
+ */
+
+/*
+ * A region with a sky behind its content. The sky is its own stacking context (`isolation`), and the stars sit at
+ * z-index -1 inside it: painted over the region's background and under all of its content, positioned or not, without
+ * a rule on the children (which would override a child's own `position: sticky` or `absolute`).
+ */
+.orbit-sky {
+  position: relative;
+  isolation: isolate;
+}
+
+.orbit-stars {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(40% 35% at 88% 8%, rgba(124, 92, 255, 0.16), transparent 70%),
+    radial-gradient(35% 30% at 6% 96%, rgba(194, 95, 214, 0.12), transparent 70%);
+}
+
+[data-theme='light'] .orbit-stars {
+  display: none;
+}
+
+.orbit-stars__layer {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+.orbit-stars__layer--near {
+  animation: orbit-twinkle 6s ease-in-out infinite alternate;
+}
+
+.orbit-stars__layer--far {
+  opacity: 0.6;
+  animation: orbit-twinkle 9s ease-in-out -3s infinite alternate-reverse;
+}
+
+.orbit-stars__shoot {
+  position: absolute;
+  top: 14%;
+  left: 62%;
+  width: 130px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(233, 220, 255, 0.9), rgba(255, 255, 255, 0));
+  opacity: 0;
+  transform: rotate(-24deg);
+  animation: orbit-shoot 12s linear 2s infinite;
+}
+
+@keyframes orbit-twinkle {
+  0% {
+    filter: brightness(0.75);
+  }
+  100% {
+    filter: brightness(1.25);
+  }
+}
+
+@keyframes orbit-shoot {
+  0%,
+  88% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(-24deg);
+  }
+  89.5% {
+    opacity: 0.85;
+  }
+  94% {
+    opacity: 0;
+    transform: translate(-170px, 76px) rotate(-24deg);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+html[data-hidden] .orbit-stars * {
+  animation-play-state: paused;
+}
+
+[data-stars='off'] .orbit-stars * {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-stars * {
+    animation: none;
+  }
+}

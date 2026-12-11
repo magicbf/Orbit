@@ -1,0 +1,761 @@
+import {
+  createInitiatorSession,
+  fromBase64Url,
+  initCrypto,
+  randomBytes,
+  sealSender,
+  sessionEncrypt,
+  toBase64Url,
+  type Bytes,
+  type PreKeyBundle,
+} from '@orbit/crypto';
+import { encodeContent, normalizeUsername, type DevicesResponse, type SendMessagesRequest } from '@orbit/protocol';
+import { verifiedList } from './account';
+import type { SendOutcome } from './api';
+import { TIMING } from './constants';
+import type { Core } from './core';
+import { OrbitError } from './errors';
+import { nextMessageAt } from './history';
+import { verifyPinnedBundle } from './identity';
+import { storedIdentity } from './prekeys';
+import {
+  del,
+  keys,
+  listJson,
+  loadSessions,
+  newContact,
+  put,
+  putSessions,
+  readJson,
+  requireSignedIn,
+  type AccountRecord,
+  type ContactRecord,
+  type DeviceSessions,
+  type MessageRecord,
+  type OutboxLeg,
+  type OutboxRecord,
+} from './state';
+import type { Store, StoreOp } from './types';
+
+/** A message id: 16 random bytes, `CONTENT.idLength` characters of unpadded base64url. */
+const CONTENT_ID_BYTES = 16;
+
+// ---- send(): validation and the queued record --------------------------------------------
+
+/** Every high surrogate followed by a low one, and no lone low surrogate. */
+function isWellFormed(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The normalised recipient and the text, or `invalid_request`; needs neither the store nor the network. */
+export function validateSend(username: unknown, text: unknown): { to: string; text: string } {
+  const to = normalizeUsername(username);
+  if (to === null) throw new OrbitError('invalid_request');
+  if (typeof text !== 'string' || text.length < 1 || text.length > TIMING.maxTextUnits || !isWellFormed(text)) {
+    throw new OrbitError('invalid_request');
+  }
+  return { to, text };
+}
+
+/**
+ * Writes a new outgoing message (`queued`), its outbox entry and the contact in one batch. Runs inside `core.queue`.
+ * The caller wakes the outbox afterwards.
+ */
+export async function enqueueMessage(core: Core, to: string, text: string): Promise<{ id: string }> {
+  const { store } = core;
+  const account = await requireSignedIn(store);
+  if (to === account.username) throw new OrbitError('invalid_request');
+  const contact = (await readJson<ContactRecord>(store, keys.contact(to))) ?? newContact(to);
+  const id = toBase64Url(randomBytes(CONTENT_ID_BYTES));
+  const at = nextMessageAt(contact, core.clock.now());
+  const message: MessageRecord = { v: 1, id, conversation: to, direction: 'out', body: text, at, status: 'queued', reason: null };
+  const entry: OutboxRecord = {
+    v: 1,
+    id,
+    at,
+    to,
+    legs: [{ target: to, version: 0, envelopes: [], done: false }],
+    attempts: 0,
+    nextAttemptAt: at,
+    reason: null,
+    staleStreak: 0,
+  };
+  await store.batch([
+    put(keys.message(to, at, id), message),
+    put(keys.outbox(at, id), entry),
+    put(keys.contact(to), { ...contact, lastMessage: { at, id } } satisfies ContactRecord),
+  ]);
+  return { id };
+}
+
+// ---- the loop ----------------------------------------------------------------------------
+
+/** Main legs (to the recipient) go in a first round over the outbox, own-device copies in a second. */
+type Phase = 'main' | 'sync';
+const PHASES: readonly Phase[] = ['main', 'sync'];
+
+/** What the next step for one entry is, decided inside the queue. */
+type Step =
+  /** The entry is finished, gone, failed or has nothing for this phase; it holds nothing back. */
+  | { kind: 'gone' }
+  /** A leg finished without a request (dropped): look at the entry again. */
+  | { kind: 'next' }
+  /** Nothing more for this entry now; later entries for `target` must wait too. */
+  | { kind: 'wait'; target: string }
+  | { kind: 'fetch'; target: string }
+  /** The own device list is needed to know whether a sync copy goes anywhere. */
+  | { kind: 'devices'; target: string }
+  | { kind: 'post'; target: string; leg: number; sync: boolean; request: SendMessagesRequest };
+
+interface Input {
+  /** A `GET /v1/bundles/:target` body to verify and use. */
+  bundle?: unknown;
+  /** A `GET /v1/devices` answer (sync legs only). */
+  devices?: DevicesResponse;
+  /** The cached set is known to be stale (a 409): fetch first. */
+  refetch?: boolean;
+}
+
+/** Guards against a step sequence that never ends (it cannot with the rules below; a bug must not spin). */
+const MAX_STEPS = 32;
+
+/** The retry delay after `attempts` failed attempts in a row: 5 s, doubling, at most 5 minutes (spec §4.7). */
+export function retryDelay(attempts: number): number {
+  const n = Math.max(1, attempts);
+  // 2^7 · 5 s is past the cap already; a larger exponent only risks overflow.
+  return Math.min(TIMING.outboxRetryBaseMs * 2 ** Math.min(n - 1, 16), TIMING.outboxRetryMaxMs);
+}
+
+/** A failed `GET` (bundle or own device list) in the terms of a POST answer, for the same transitions. */
+function fetchOutcome(e: unknown): SendOutcome {
+  const code = e instanceof OrbitError ? e.code : 'network';
+  switch (code) {
+    case 'network':
+      return { kind: 'network' };
+    case 'unknown_recipient':
+      return { kind: 'not_found' };
+    case 'rate_limited':
+      return { kind: 'rate_limited', retryAfterSeconds: (e as OrbitError).retryAfterSeconds ?? 1 };
+    case 'busy':
+      return { kind: 'busy' };
+    case 'invalid_credentials':
+      // A 401: the api has already reported it (`onUnauthorized`).
+      return { kind: 'unauthorized' };
+    default:
+      // A 5xx, an unreadable or unverifiable answer, a local token read failure: all transient.
+      return { kind: 'server' };
+  }
+}
+
+/** The reason a `queued` message shows after a transient failure. */
+const TRANSIENT_REASON: Partial<Record<SendOutcome['kind'], string>> = {
+  network: 'network',
+  server: 'server',
+  busy: 'busy',
+  rate_limited: 'rate_limited',
+  queue_full: 'queue_full',
+  stale: 'stale_device_list',
+};
+
+/**
+ * Delivers the outbox (spec §4.5, §4.7). Entries go in `at` order, and an entry never overtakes an earlier one to the
+ * same target. Each pass first takes every entry's main leg as far as it goes, then the own-device copies, so a burst
+ * of messages does not wait behind extra own-device round trips. Encryption and network are separate: envelopes are
+ * encrypted on in-memory session copies and stored together with the advanced sessions in one batch, and only then
+ * POSTed; a retry re-sends the stored bytes. Store work runs in `core.queue`; network requests run outside it.
+ *
+ * A transient failure (network, `5xx`, `busy`, `429`, `queue_full`, three `409`s, no devices) keeps the message
+ * `queued` and delays its entry (`attempts`, `nextAttemptAt`); one clock timer wakes the loop for the earliest delayed
+ * entry. A plain `wake()` skips delayed entries; `online()` (the connection is up) ends the delays of network
+ * failures. A `429` also pauses the whole loop for its `Retry-After`. A refusal (`404`, other `4xx`) makes the message
+ * `failed` until `retryMessage`; a failed entry holds nothing back.
+ */
+export class Outbox {
+  private running = false;
+  private loop: Promise<void> | null = null;
+  private rerun = false;
+  /** Cancels the retry timer; null when none is set. */
+  private cancelTimer: (() => void) | null = null;
+  /** The earliest time something delayed in the current pass becomes due. */
+  private earliest: number | null = null;
+  /** The current pass ends early (a `429` or a `401`). */
+  private halted = false;
+  /** No request before this time (the server's `Retry-After`). In memory: each entry's own delay is stored. */
+  private pausedUntil = 0;
+
+  constructor(private readonly core: Core) {}
+
+  /** Allows the loop to run; the caller wakes it, which re-arms the timer from the stored delays. */
+  start(): void {
+    this.running = true;
+  }
+
+  /** No further request is started and the timer is cancelled; resolves when the loop in progress has finished. */
+  stop(): Promise<void> {
+    this.running = false;
+    this.rerun = false;
+    this.disarm();
+    return this.loop ?? Promise.resolve();
+  }
+
+  /**
+   * Runs the loop now (entries still delayed stay delayed); a call while it runs makes it go round once more. No-op
+   * while stopped.
+   */
+  wake(): void {
+    if (!this.running) return;
+    if (this.loop !== null) {
+      this.rerun = true;
+      return;
+    }
+    this.loop = this.drain().finally(() => {
+      this.loop = null;
+      if (this.rerun && this.running) this.wake();
+    });
+  }
+
+  /**
+   * The connection is up: entries delayed by a network failure become due now (their `attempts` stay, so the backoff
+   * keeps growing if they fail again), then the loop runs. Other delays and a `429` pause stand. No-op while stopped;
+   * never rejects.
+   */
+  online(): void {
+    if (!this.running) return;
+    const { clock, queue, store } = this.core;
+    void queue
+      .run(async () => {
+        const now = clock.now();
+        const ops: StoreOp[] = [];
+        for (const { key, value } of await listJson<OutboxRecord>(store, keys.outboxPrefix)) {
+          if (value.reason === 'network' && value.attempts > 0 && value.nextAttemptAt > now) {
+            ops.push(put(key, { ...value, nextAttemptAt: now } satisfies OutboxRecord));
+          }
+        }
+        if (ops.length > 0) await store.batch(ops);
+      })
+      .catch(() => {
+        // A store failure: the stored delays stand and the timer still fires.
+      })
+      .finally(() => this.wake());
+  }
+
+  private async drain(): Promise<void> {
+    let unauthorized = false;
+    do {
+      this.rerun = false;
+      this.earliest = null;
+      this.halted = false;
+      try {
+        unauthorized = await this.pass();
+      } catch {
+        // A store failure: everything stays as it was and the timer tries again.
+        this.retrySoon();
+      }
+    } while (this.rerun && this.running && !unauthorized);
+    if (unauthorized) {
+      // The session is over (the client's sign-out handling stops the loop); nothing is scheduled.
+      this.rerun = false;
+      this.disarm();
+      return;
+    }
+    if (this.running) this.arm();
+  }
+
+  /** One round over the outbox; true when the server answered 401. */
+  private async pass(): Promise<boolean> {
+    const { clock, queue, store } = this.core;
+    if (clock.now() < this.pausedUntil) {
+      this.note(this.pausedUntil);
+      return false;
+    }
+    for (const phase of PHASES) {
+      const entries = await queue.run(() => store.list(keys.outboxPrefix));
+      const blocked = new Set<string>();
+      for (const { key } of entries) {
+        if (!this.running) return false;
+        const r = await this.deliver(key, blocked, phase);
+        if (r === 'unauthorized') return true;
+        if (this.halted) return false;
+      }
+    }
+    return false;
+  }
+
+  /** The timer must fire no later than `at`. */
+  private note(at: number): void {
+    if (this.earliest === null || at < this.earliest) this.earliest = at;
+  }
+
+  /** Something could not even be recorded: look again after the base delay. */
+  private retrySoon(): void {
+    this.note(this.core.clock.now() + TIMING.outboxRetryBaseMs);
+  }
+
+  private arm(): void {
+    this.disarm();
+    const at = this.earliest;
+    if (at === null) return;
+    const cancel = this.core.clock.setTimeout(
+      () => {
+        if (this.cancelTimer !== cancel) return;
+        this.cancelTimer = null;
+        this.wake();
+      },
+      Math.max(0, at - this.core.clock.now()),
+    );
+    this.cancelTimer = cancel;
+  }
+
+  private disarm(): void {
+    const cancel = this.cancelTimer;
+    this.cancelTimer = null;
+    cancel?.();
+  }
+
+  private due(entry: OutboxRecord): boolean {
+    return entry.attempts === 0 || entry.nextAttemptAt <= this.core.clock.now();
+  }
+
+  /**
+   * Takes one entry's leg for `phase` as far as it goes now. Throws when the entry could not even be read or the
+   * account is no longer signed in (the pass then stops, so no later entry overtakes it).
+   */
+  private async deliver(key: string, blocked: Set<string>, phase: Phase): Promise<'unauthorized' | undefined> {
+    const { api, queue } = this.core;
+    let input: Input = {};
+    let stale = 0;
+    let target: string | undefined;
+    for (let n = 0; n < MAX_STEPS; n++) {
+      if (!this.running) return undefined;
+      const current = input;
+      input = {};
+      const step = await queue.run(() => this.prepare(key, blocked, current, phase));
+      if (step.kind !== 'gone' && step.kind !== 'next') target = step.target;
+      // Stopped meanwhile: no request starts (stored envelopes are sent by the next run).
+      if (!this.running && (step.kind === 'fetch' || step.kind === 'devices' || step.kind === 'post')) return undefined;
+      switch (step.kind) {
+        case 'gone':
+          return undefined;
+        case 'next':
+          continue;
+        case 'wait':
+          blocked.add(step.target);
+          return undefined;
+        case 'fetch':
+          try {
+            input = { bundle: await api.bundle(step.target) };
+          } catch (e) {
+            return this.failed(key, step.target, blocked, fetchOutcome(e));
+          }
+          continue;
+        case 'devices':
+          try {
+            input = { devices: await api.devices() };
+          } catch (e) {
+            return this.failed(key, step.target, blocked, fetchOutcome(e));
+          }
+          continue;
+        case 'post': {
+          const outcome = await api.send(step.target, step.request);
+          if (outcome.kind === 'stale' && stale + 1 < TIMING.staleRetries) {
+            stale += 1;
+            input = { refetch: true };
+            continue;
+          }
+          const dropped = step.sync && (outcome.kind === 'not_found' || outcome.kind === 'rejected');
+          if (outcome.kind === 'ok' || dropped) {
+            try {
+              await queue.run(() => (outcome.kind === 'ok' ? this.finish(key, step) : this.setback(key, step.target, outcome)));
+            } catch {
+              // The outcome is not recorded; the retry sends the same stored envelopes again.
+              blocked.add(step.target);
+              this.retrySoon();
+              return undefined;
+            }
+            // Delivered, or a refused sync leg was dropped: go on with the entry.
+            continue;
+          }
+          return this.failed(key, step.target, blocked, outcome);
+        }
+      }
+    }
+    if (target !== undefined) blocked.add(target);
+    this.retrySoon();
+    return undefined;
+  }
+
+  /**
+   * Records a failed request for the entry's current leg (to `target`). A transient failure blocks `target` for the
+   * rest of the pass; a refusal (the message becomes `failed`) holds nothing back. A `429` pauses the loop and raises
+   * `rateLimited`; a `401` ends the loop.
+   */
+  private async failed(key: string, target: string, blocked: Set<string>, outcome: SendOutcome): Promise<'unauthorized' | undefined> {
+    if (outcome.kind !== 'not_found' && outcome.kind !== 'rejected') blocked.add(target);
+    if (outcome.kind === 'unauthorized') {
+      // The entry stays as it is; the client signs out (`onUnauthorized`).
+      this.halted = true;
+      return 'unauthorized';
+    }
+    try {
+      await this.core.queue.run(() => this.setback(key, target, outcome));
+    } catch {
+      this.retrySoon();
+    }
+    if (outcome.kind === 'rate_limited') {
+      const until = this.core.clock.now() + outcome.retryAfterSeconds * 1000;
+      this.pausedUntil = Math.max(this.pausedUntil, until);
+      this.note(this.pausedUntil);
+      this.halted = true;
+      this.core.events.emit('rateLimited', { retryAfterSeconds: outcome.retryAfterSeconds });
+    }
+    return undefined;
+  }
+
+  /** Inside the queue: decides the next step and, before a POST, stores the envelopes it needs. */
+  private async prepare(key: string, blocked: Set<string>, input: Input, phase: Phase): Promise<Step> {
+    const { store } = this.core;
+    await initCrypto();
+    const account = await requireSignedIn(store);
+    const entry = await readJson<OutboxRecord>(store, key);
+    if (entry === undefined) return { kind: 'gone' };
+    const index = entry.legs.findIndex((l) => !l.done);
+    const leg = entry.legs[index];
+    if (leg === undefined) {
+      await store.batch([del(key)]);
+      return { kind: 'gone' };
+    }
+    const target = leg.target;
+    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined) {
+      // The message is gone (`discardMessage` deletes both together); its entry has nothing left to send.
+      await store.batch([del(key)]);
+      return { kind: 'gone' };
+    }
+    const sync = leg.syncTo !== undefined;
+    // The other round takes this leg.
+    if (sync !== (phase === 'sync')) return { kind: 'gone' };
+    // A failed message waits for the user and holds no later message back (a ruling of plan 04, task 12).
+    if (message.status === 'failed') return { kind: 'gone' };
+    // Nothing goes to a contact whose identity changed until the user decides (spec §4.8); every message to it says so.
+    if (!sync && (await readJson<ContactRecord>(store, keys.contact(target)))?.state === 'changed') {
+      return this.waitWith(key, entry, message, 'identity_changed', target);
+    }
+    if (blocked.has(target)) return { kind: 'wait', target };
+    if (!this.due(entry)) {
+      this.note(entry.nextAttemptAt);
+      return { kind: 'wait', target };
+    }
+    try {
+      return await this.prepareLeg(account, key, entry, index, leg, message, input);
+    } catch {
+      // A bad bundle, a damaged session or a failed write: this entry waits like after a server error.
+      try {
+        return await this.reschedule(key, entry, sync ? undefined : message, 'server', target);
+      } catch {
+        this.retrySoon();
+        return { kind: 'wait', target };
+      }
+    }
+  }
+
+  private async prepareLeg(
+    account: AccountRecord & { deviceId: number },
+    key: string,
+    entry: OutboxRecord,
+    index: number,
+    leg: OutboxLeg,
+    message: MessageRecord,
+    input: Input,
+  ): Promise<Step> {
+    const { store } = this.core;
+    const target = leg.target;
+    const sync = leg.syncTo !== undefined;
+    const self = account.deviceId;
+    const ours = storedIdentity(account.identityPrivateKey);
+    const stored = await readJson<ContactRecord>(store, keys.contact(target));
+    let contact = stored ?? newContact(target);
+
+    // The own account's key is known; a contact's is the pin (absent before the first bundle).
+    const pinned: Bytes | undefined = sync
+      ? ours.signing.publicKey
+      : contact.identityKey === null
+        ? undefined
+        : fromBase64Url(contact.identityKey);
+
+    const bundles = new Map<number, PreKeyBundle>();
+    if (input.bundle !== undefined) {
+      // For the own name another key is `bad_response` (the entry waits like after a server error).
+      const verdict = verifyPinnedBundle(target, pinned, contact.listVersion, input.bundle, sync);
+      if (verdict.kind === 'changed') {
+        // Reported whenever the key on offer changes, as on the receive path.
+        const changedKey = toBase64Url(verdict.identityKey);
+        const report = contact.state !== 'changed' || contact.changedKey !== changedKey;
+        contact = { ...contact, state: 'changed', changedKey };
+        return this.waitWith(key, entry, message, 'identity_changed', target, [put(keys.contact(target), contact)], () => {
+          if (report) this.core.events.emit('identityChanged', { username: target });
+        });
+      }
+      contact = {
+        ...contact,
+        identityKey: contact.identityKey ?? toBase64Url(verdict.identityKey),
+        listVersion: verdict.list.version,
+        deviceIds: verdict.devices.map((d) => d.deviceId),
+      };
+      for (const d of verdict.devices) bundles.set(d.deviceId, d.bundle);
+    } else if (sync && leg.envelopes.length === 0 && others(contact, self).length === 0) {
+      // Whether the account has another device is learnt from the own list, which costs no bundle fetch.
+      if (input.devices === undefined) return { kind: 'devices', target };
+      const list = verifiedList(account.username, ours, input.devices);
+      if (list.ids.every((id) => id === self)) return this.dropLeg(key, entry, index);
+      return { kind: 'fetch', target };
+    }
+
+    const set = sync ? others(contact, self) : contact.deviceIds;
+    const kept = leg.envelopes.filter((e) => set.includes(e.deviceId));
+    const need = set.filter((id) => !kept.some((e) => e.deviceId === id));
+    const sessions = new Map<number, DeviceSessions>();
+    for (const id of need) {
+      const existing = await loadSessions(store, target, id);
+      if (existing !== undefined) sessions.set(id, existing);
+    }
+
+    if (input.bundle === undefined) {
+      const recipientKnown = sync || contact.identityKey !== null;
+      if (input.refetch === true || set.length === 0 || !recipientKnown || need.some((id) => !sessions.has(id))) {
+        return { kind: 'fetch', target };
+      }
+    } else {
+      for (const id of need) {
+        if (sessions.has(id)) continue;
+        const bundle = bundles.get(id);
+        if (bundle === undefined) throw new OrbitError('invalid_state');
+        sessions.set(id, { current: createInitiatorSession(ours, bundle), previous: [] });
+      }
+    }
+
+    if (set.length === 0) {
+      if (sync) return this.dropLeg(key, entry, index, contact);
+      // The recipient may add a device at any time: look again after the backoff.
+      return this.reschedule(key, entry, message, 'no_devices', target, 0, contactOps(stored, contact));
+    }
+
+    const recipientKey = sync ? ours.signing.publicKey : fromBase64Url(contact.identityKey as string);
+    const envelopes = [...kept];
+    const ops: StoreOp[] = [];
+    if (need.length > 0) {
+      const plaintext = encodeContent({
+        id: entry.id,
+        t: entry.at,
+        kind: 'text',
+        body: message.body,
+        ...(sync ? { syncTo: leg.syncTo } : {}),
+      });
+      for (const id of need) {
+        const s = sessions.get(id) as DeviceSessions;
+        const r = sessionEncrypt(s.current, plaintext);
+        ops.push(putSessions(target, id, { current: r.session, previous: s.previous }));
+        const sealed = sealSender(recipientKey, {
+          senderUsername: account.username,
+          senderDeviceId: self,
+          type: r.type,
+          body: r.body,
+        });
+        envelopes.push({ deviceId: id, envelope: toBase64Url(sealed) });
+      }
+    }
+    envelopes.sort((x, y) => x.deviceId - y.deviceId);
+    const nextLeg: OutboxLeg = { ...leg, version: contact.listVersion, envelopes };
+    const nextEntry: OutboxRecord = { ...entry, legs: entry.legs.map((l, i) => (i === index ? nextLeg : l)) };
+    ops.push(...contactOps(stored, contact));
+    if (JSON.stringify(nextEntry) !== JSON.stringify(entry)) ops.push(put(key, nextEntry));
+    // Sessions, contact and envelopes together: a ratchet step is never taken without its envelope being kept.
+    if (ops.length > 0) await store.batch(ops);
+    return {
+      kind: 'post',
+      target,
+      leg: index,
+      sync,
+      request: { deviceListVersion: nextLeg.version, messages: envelopes.map((e) => ({ ...e })) },
+    };
+  }
+
+  /**
+   * The message stays `queued` with `reason` and no timer (it waits for the user); written and reported only when it
+   * changes.
+   */
+  private async waitWith(
+    key: string,
+    entry: OutboxRecord,
+    message: MessageRecord,
+    reason: string,
+    target: string,
+    extra: StoreOp[] = [],
+    after: () => void = () => {},
+  ): Promise<Step> {
+    const ops = [...extra];
+    const changed = message.reason !== reason;
+    if (changed) ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, reason } satisfies MessageRecord));
+    if (entry.reason !== reason) ops.push(put(key, { ...entry, reason } satisfies OutboxRecord));
+    if (ops.length > 0) await this.core.store.batch(ops);
+    after();
+    if (changed) this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'queued', reason });
+    return { kind: 'wait', target };
+  }
+
+  /**
+   * A transient failure: one more attempt counted and the entry delayed by `retryDelay` (at least `minDelayMs`). The
+   * message (absent for a sync leg, whose message is already `sent`) stays or becomes `queued` with `reason`.
+   */
+  private async reschedule(
+    key: string,
+    entry: OutboxRecord,
+    message: MessageRecord | undefined,
+    reason: string,
+    target: string,
+    minDelayMs = 0,
+    extra: StoreOp[] = [],
+  ): Promise<Step> {
+    const attempts = entry.attempts + 1;
+    const nextAttemptAt = this.core.clock.now() + Math.max(retryDelay(attempts), minDelayMs);
+    const ops: StoreOp[] = [...extra, put(key, { ...entry, attempts, nextAttemptAt, reason } satisfies OutboxRecord)];
+    const changed = message !== undefined && (message.status !== 'queued' || message.reason !== reason);
+    if (changed) ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'queued', reason } satisfies MessageRecord));
+    await this.core.store.batch(ops);
+    this.note(nextAttemptAt);
+    if (changed) this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'queued', reason });
+    return { kind: 'wait', target };
+  }
+
+  /** A sync leg with nowhere to go (or refused) is dropped; the entry goes when no leg is left. */
+  private async dropLeg(key: string, entry: OutboxRecord, index: number, contact?: ContactRecord): Promise<Step> {
+    const legs = entry.legs.map((l, i) => (i === index ? { ...l, envelopes: [], done: true } : l));
+    const ops: StoreOp[] = [legs.every((l) => l.done) ? del(key) : put(key, { ...entry, legs } satisfies OutboxRecord)];
+    if (contact !== undefined) ops.push(put(keys.contact(contact.username), contact));
+    await this.core.store.batch(ops);
+    return { kind: 'next' };
+  }
+
+  /** Inside the queue: records a delivered leg. A main leg makes the message `sent` and adds the sync leg. */
+  private async finish(key: string, step: Extract<Step, { kind: 'post' }>): Promise<void> {
+    const { store } = this.core;
+    const entry = await readJson<OutboxRecord>(store, key);
+    const leg = entry?.legs[step.leg];
+    if (entry === undefined || leg === undefined || leg.done || leg.target !== step.target) return;
+    const sync = leg.syncTo !== undefined;
+    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    const account = await requireSignedIn(store);
+    const legs: OutboxLeg[] = entry.legs.map((l, i) => (i === step.leg ? { ...l, envelopes: [], done: true } : l));
+    const ops: StoreOp[] = [];
+    let sent = false;
+    if (!sync) {
+      // Whether the account has another device is settled by the sync leg itself (spec §4.7, own devices).
+      legs.push({ target: account.username, syncTo: entry.to, version: 0, envelopes: [], done: false });
+      if (message !== undefined && message.status !== 'sent') {
+        ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'sent', reason: null } satisfies MessageRecord));
+        sent = true;
+      }
+    }
+    // A success resets the backoff.
+    const next: OutboxRecord = { ...entry, legs, attempts: 0, nextAttemptAt: this.core.clock.now(), reason: null };
+    ops.push(legs.every((l) => l.done) ? del(key) : put(key, next));
+    await store.batch(ops);
+    if (sent) this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'sent' });
+  }
+
+  /** Inside the queue: the state transition for a failed request on the entry's current leg (spec §4.7). */
+  private async setback(key: string, target: string, outcome: SendOutcome): Promise<void> {
+    const { store } = this.core;
+    const entry = await readJson<OutboxRecord>(store, key);
+    if (entry === undefined) return;
+    const index = entry.legs.findIndex((l) => !l.done);
+    const leg = entry.legs[index];
+    if (leg === undefined || leg.target !== target) return;
+    const sync = leg.syncTo !== undefined;
+    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined) return;
+    if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
+      if (sync) {
+        await this.dropLeg(key, entry, index);
+        return;
+      }
+      const reason = outcome.kind === 'not_found' ? 'unknown_recipient' : 'rejected';
+      // Kept with its stored envelopes, so that `retryMessage` can send them again.
+      await store.batch([
+        put(key, { ...entry, reason } satisfies OutboxRecord),
+        put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'failed', reason } satisfies MessageRecord),
+      ]);
+      this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'failed', reason });
+      return;
+    }
+    const reason = TRANSIENT_REASON[outcome.kind];
+    if (reason === undefined) return;
+    const minDelay =
+      outcome.kind === 'rate_limited'
+        ? outcome.retryAfterSeconds * 1000
+        : outcome.kind === 'queue_full'
+          ? TIMING.queueFullMinWaitMs
+          : 0;
+    await this.reschedule(key, entry, sync ? undefined : message, reason, target, minDelay);
+  }
+}
+
+// ---- retry and discard (inside `core.queue`) ---------------------------------------------
+
+/** The outbox entry and message of an outgoing message that is not yet delivered, or `invalid_state`. */
+async function pending(store: Store, id: unknown): Promise<{ key: string; entry: OutboxRecord; message: MessageRecord }> {
+  if (typeof id !== 'string') throw new OrbitError('invalid_request');
+  const found = (await listJson<OutboxRecord>(store, keys.outboxPrefix)).find((e) => e.value.id === id);
+  if (found === undefined) throw new OrbitError('invalid_state');
+  const entry = found.value;
+  const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+  if (message === undefined || message.direction !== 'out' || message.status === 'sent') throw new OrbitError('invalid_state');
+  return { key: found.key, entry, message };
+}
+
+/** A `failed` message back to `queued` with no delay; anything else is `invalid_state`. The caller wakes the outbox. */
+export async function retryMessage(core: Core, id: string): Promise<void> {
+  const { key, entry, message } = await pending(core.store, id);
+  if (message.status !== 'failed') throw new OrbitError('invalid_state');
+  await core.store.batch([
+    put(key, { ...entry, attempts: 0, nextAttemptAt: core.clock.now(), reason: null } satisfies OutboxRecord),
+    put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'queued', reason: null } satisfies MessageRecord),
+  ]);
+  core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'queued' });
+}
+
+/**
+ * Deletes a `queued` or `failed` message with its outbox entry (and so its stored envelopes) in one batch; the
+ * conversation's last message falls back to the one before. A `sent` or unknown id is `invalid_state`. Emits nothing.
+ */
+export async function discardMessage(core: Core, id: string): Promise<void> {
+  const { store } = core;
+  const { key, entry } = await pending(store, id);
+  const messageKey = keys.message(entry.to, entry.at, entry.id);
+  const ops: StoreOp[] = [del(messageKey), del(key)];
+  const contact = await readJson<ContactRecord>(store, keys.contact(entry.to));
+  if (contact !== undefined && contact.lastMessage?.id === entry.id) {
+    const rest = (await listJson<MessageRecord>(store, keys.messagePrefix(entry.to))).filter((e) => e.key !== messageKey);
+    const last = rest.at(-1)?.value;
+    ops.push(put(keys.contact(entry.to), { ...contact, lastMessage: last === undefined ? null : { at: last.at, id: last.id } } satisfies ContactRecord));
+  }
+  await store.batch(ops);
+}
+
+/** The account's other deliverable devices, from the own-username contact cache. */
+function others(contact: ContactRecord, self: number): number[] {
+  return contact.deviceIds.filter((id) => id !== self);
+}
+
+function contactOps(stored: ContactRecord | undefined, contact: ContactRecord): StoreOp[] {
+  return stored !== undefined && JSON.stringify(stored) === JSON.stringify(contact) ? [] : [put(keys.contact(contact.username), contact)];
+}

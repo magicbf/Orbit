@@ -1,0 +1,319 @@
+import { initCrypto } from '@orbit/crypto';
+import * as account from './account';
+import { Api } from './api';
+import { systemClock } from './clock';
+import { Connection, upkeep } from './connection';
+import type { Core } from './core';
+import { Emitter } from './emitter';
+import { listDevices, publishList, removeDevice } from './devices';
+import { conversationsOf, messagesOf, type Conversation } from './history';
+import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
+import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
+import { SerialQueue } from './serial-queue';
+import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
+import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, Store, Transport } from './types';
+
+export interface ClientOptions {
+  store: Store;
+  transport: Transport;
+  clock?: Clock;
+}
+
+export interface AccountStatus {
+  state: 'signed_out' | 'pending_signup' | 'signed_in';
+  username?: string;
+  deviceId?: number;
+}
+
+export interface OrbitClient {
+  /** Loads libsodium and checks the stored state; no network. */
+  init(): Promise<void>;
+  account: {
+    signUpBegin(a: { username: string; password: string }): Promise<{ recoveryCode: string; totp: { secret: string; otpauthUri: string } }>;
+    signUpConfirm(a: { password: string; code: string }): Promise<void>;
+    login(a: { username: string; password: string; code: string }): Promise<void>;
+    logout(o?: { wipe?: boolean }): Promise<void>;
+    status(): Promise<AccountStatus>;
+  };
+  /**
+   * Finishes open login steps, tops the prekeys up, then connects and keeps the connection (reconnecting with
+   * backoff) until `stop()`, a sign-out or a takeover by another instance of this device (`replaced`). Rejects with
+   * `not_signed_in` without an account, and with the server's code when a setup step is refused (a network failure
+   * is not a refusal: the step is retried once connected). Idempotent while running.
+   */
+  start(): Promise<void>;
+  /**
+   * Closes the socket, cancels every timer and waits for the work in progress. Once it resolves this client sends
+   * no request and emits no event until the next `start()`. Idempotent. `logout` stops first.
+   */
+  stop(): Promise<void>;
+  /**
+   * Queues a text message to `username` (normalised; not the account's own) and returns its id at once; delivery
+   * follows in the background (`sent` events). Text is 1 to 8 000 UTF-16 units, well formed. Rejects with
+   * `invalid_request` (before any request) or `not_signed_in`.
+   */
+  send(username: string, text: string): Promise<{ id: string }>;
+  /**
+   * Puts a `failed` outgoing message back to `queued` (a `sent` event reports it) and delivers it again at once,
+   * re-sending its stored envelopes (unless a `429` pause of the outbox is still running, which delays it). Rejects with `invalid_state` for a message in any other state or an unknown id.
+   */
+  retry(id: string): Promise<void>;
+  /**
+   * Deletes a `queued` or `failed` outgoing message, its outbox entry and its stored envelopes; emits nothing. A
+   * request already in flight may still deliver it. Rejects with `invalid_state` for a `sent` message or an unknown id.
+   */
+  discard(id: string): Promise<void>;
+  /** Local history: conversations with at least one message, newest first. */
+  conversations(): Promise<Conversation[]>;
+  /** Local history of one conversation, ascending; `before` is a `Message.cursor`, `limit` 1 to 500 (default 50). */
+  messages(username: string, o?: { before?: string; limit?: number }): Promise<Message[]>;
+  /**
+   * Identity pinning (spec §4.8). Usernames are normalised (`invalid_request` otherwise).
+   * - `status`: `unpinned` before a key is known; `trusted` with the pinned key; `changed` with the pinned key and the
+   *   new one (`newIdentityKey`, the last key seen that differs from the pin); `held` counts the envelopes kept while
+   *   `changed` (from any key but the pinned one). A local read.
+   * - `identityChanged` is emitted each time `newIdentityKey` takes a new value: on the change from `trusted` and
+   *   again whenever yet another key replaces the one on offer (anyone can claim a username).
+   * - `accept`: pins `newIdentityKey`, deletes the sessions with the old one, stores the held envelopes through the
+   *   normal receive path (an envelope from yet another key is held again) and lets queued messages go. Messages
+   *   already `failed` stay so until `retry`. Pass `expectedKey` (the `newIdentityKey` the user confirmed) so that a
+   *   key that replaced it meanwhile is not pinned: a mismatch is `invalid_state` and changes nothing. A `trusted`
+   *   contact that still has held envelopes (an accept interrupted before its replay finished) only resumes the
+   *   replay (`expectedKey`, if given, must then be the pinned key).
+   * - `reject`: deletes the held envelopes and fails every queued message to that user (reason `identity_changed`);
+   *   the contact stays `changed`, so new messages wait and new envelopes from the new key are held again.
+   * `accept` rejects with `invalid_state` for an unknown contact or a `trusted` one with nothing held, `reject`
+   * unless the contact is `changed`; both with `invalid_request` for a bad username or option and `not_signed_in`.
+   */
+  identity: {
+    status(username: string): Promise<IdentityStatus>;
+    accept(username: string, o?: { expectedKey?: string }): Promise<void>;
+    reject(username: string): Promise<void>;
+  };
+  /**
+   * The account's own device list (the low-level operations plan 06 builds on). Every list read is verified with the
+   * account's identity key (`bad_response` otherwise); all reject with `not_signed_in` without a session.
+   * - `list`: the server's device rows (`self` marks this device) and its list.
+   * - `publishList`: publishes `deviceIds` (1 to 64 distinct ids, `invalid_request` otherwise) at the server's version
+   *   plus one, up to 3 attempts on `stale_device_list`; an id that is no device of the account is `unknown_device`.
+   * - `remove`: another device only (this one, or a malformed id, is `invalid_request`): publishes the list without
+   *   it, deletes it on the server (which signs it out), then forgets the local sessions with it. Idempotent: an id
+   *   neither listed nor a device counts as already removed and resolves. A failure leaves the local state untouched.
+   */
+  devices: {
+    list(): Promise<DeviceListing>;
+    publishList(deviceIds: number[]): Promise<void>;
+    remove(deviceId: number): Promise<void>;
+  };
+  on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void;
+}
+
+export function createClientInternals(o: ClientOptions): { client: OrbitClient; core: Core; outbox: Outbox } {
+  const { store, transport } = o;
+  /** login or logout calls not yet settled: a 401 they meet is theirs to handle, not a revocation. */
+  let accountCalls = 0;
+  let signOutScheduled = false;
+
+  /** A token-bearing request answered 401: the token was revoked. Called synchronously, maybe inside a queue job. */
+  const onUnauthorized = (): void => {
+    if (accountCalls > 0 || signOutScheduled) return;
+    signOutScheduled = true;
+    void core.queue
+      .run(async () => {
+        // A login or logout started meanwhile owns the outcome; the run still ends (the token is gone).
+        if (accountCalls > 0) {
+          void halt();
+          return;
+        }
+        const a = await loadAccount(store);
+        if (a === undefined || a.token === null) return;
+        await signedOut();
+      })
+      .catch(() => {})
+      .finally(() => {
+        signOutScheduled = false;
+      });
+  };
+
+  const api = new Api(transport, async () => (await loadAccount(store))?.token ?? null, onUnauthorized);
+  const core: Core = {
+    store,
+    transport,
+    api,
+    clock: o.clock ?? systemClock,
+    events: new Emitter<ClientEvents>(),
+    queue: new SerialQueue(),
+  };
+  const outbox = new Outbox(core);
+
+  /** Every state-changing call runs after libsodium is ready, one at a time. */
+  const serial = <T>(fn: () => Promise<T>): Promise<T> =>
+    core.queue.run(async () => {
+      await initCrypto();
+      return fn();
+    });
+
+  const accountCall = async <T>(fn: () => Promise<T>): Promise<T> => {
+    accountCalls += 1;
+    try {
+      return await fn();
+    } finally {
+      accountCalls -= 1;
+    }
+  };
+
+  // ---- start / stop ------------------------------------------------------------------------
+
+  interface Run {
+    started: Promise<void>;
+    connection: Connection | null;
+    cancelled: boolean;
+  }
+  let run: Run | null = null;
+  let stopping: Promise<void> = Promise.resolve();
+
+  const hooks = {
+    onSignedOut: () => {
+      // 4001 or 4002: the server ended this device's session. The connection has stopped itself; the run ends with
+      // it even when a login or logout call owns the outcome, so that a later `start()` begins again.
+      if (accountCalls > 0) {
+        void halt();
+        return;
+      }
+      onUnauthorized();
+    },
+    onReplaced: () => {
+      // Stopped first, so a `start()` from the handler connects again.
+      void halt();
+      core.events.emit('replaced', {});
+    },
+    // A live socket refutes a stored network failure: those entries go now (spec §4.9).
+    onOnline: () => outbox.online(),
+  };
+
+  const start = (): Promise<void> => {
+    if (run !== null) return run.started;
+    const r: Run = { started: Promise.resolve(), connection: null, cancelled: false };
+    run = r;
+    const previous = stopping;
+    r.started = (async () => {
+      await previous;
+      await serial(async () => {
+        await requireSignedIn(store);
+        await upkeep(core, true);
+        await resumeAccepted(core);
+      });
+      if (r.cancelled) return;
+      // Entries left from before (a restart, a re-login) go out now.
+      outbox.start();
+      outbox.wake();
+      r.connection = new Connection(core, hooks);
+      r.connection.start();
+    })();
+    r.started.catch(() => {
+      if (run === r) run = null;
+    });
+    return r.started;
+  };
+
+  /**
+   * Stops the current run. Everything that stops the connection happens synchronously, so this may be called inside
+   * a queue job (which must not await the result).
+   */
+  const halt = (): Promise<void> => {
+    const r = run;
+    run = null;
+    if (r !== null) {
+      r.cancelled = true;
+      void r.connection?.stop();
+    }
+    void outbox.stop();
+    const previous = stopping;
+    stopping = (async () => {
+      await previous;
+      if (r !== null) await r.started.catch(() => {});
+      await outbox.stop();
+      await core.queue.idle();
+    })();
+    return stopping;
+  };
+
+  /** Inside the queue: forget the session locally, stop, report. Exactly once per revoked token. */
+  const signedOut = async (): Promise<void> => {
+    await account.localSignOut(core);
+    void halt();
+    core.events.emit('signedOut', {});
+  };
+
+  const client: OrbitClient = {
+    async init() {
+      await initCrypto();
+      await loadAccount(store);
+      await readJson<PendingSignupRecord>(store, keys.pendingSignup);
+    },
+    account: {
+      signUpBegin: (a) => serial(() => account.signUpBegin(core, a)),
+      signUpConfirm: (a) => serial(() => account.signUpConfirm(core, a)),
+      login: (a) => accountCall(() => serial(() => account.login(core, a))),
+      logout: (opts) =>
+        accountCall(async () => {
+          await halt();
+          await serial(() => account.logout(core, opts));
+        }),
+      status: () => account.accountStatus(core),
+    },
+    start,
+    stop: halt,
+    send: async (username, text) => {
+      const v = validateSend(username, text);
+      const sent = await serial(() => enqueueMessage(core, v.to, v.text));
+      outbox.wake();
+      return sent;
+    },
+    retry: async (id) => {
+      await serial(() => retryMessage(core, id));
+      outbox.wake();
+    },
+    discard: (id) => serial(() => discardMessage(core, id)),
+    conversations: () => conversationsOf(store),
+    messages: async (username, o) => messagesOf(store, identityName(username), o),
+    identity: {
+      status: async (username) => identityStatus(store, identityName(username)),
+      accept: async (username, o) => {
+        const u = identityName(username);
+        const { expectedKey } = acceptOptions(o);
+        try {
+          await serial(() => acceptIdentity(core, u, expectedKey));
+        } finally {
+          // Whatever part of the accept was written, the outbox looks again.
+          outbox.wake();
+        }
+      },
+      reject: async (username) => {
+        const u = identityName(username);
+        await serial(() => rejectIdentity(core, u));
+      },
+    },
+    devices: {
+      list: async () => {
+        await initCrypto();
+        return listDevices(core);
+      },
+      publishList: (deviceIds) => serial(() => publishList(core, deviceIds)),
+      remove: async (deviceId) => {
+        try {
+          await serial(() => removeDevice(core, deviceId));
+        } finally {
+          // The cached own device set may have changed: a sync copy waiting on it goes again.
+          outbox.wake();
+        }
+      },
+    },
+    on: (name, fn) => core.events.on(name, fn),
+  };
+  return { client, core, outbox };
+}
+
+export function createClient(o: ClientOptions): OrbitClient {
+  return createClientInternals(o).client;
+}

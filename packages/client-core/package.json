@@ -1,0 +1,23 @@
+{
+  "name": "@orbit/client-core",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json"
+  },
+  "dependencies": {
+    "@orbit/crypto": "workspace:*",
+    "@orbit/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@orbit/server": "workspace:*",
+    "@types/node": "22",
+    "vitest": "5.1.2"
+  }
+}

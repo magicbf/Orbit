@@ -1,0 +1,83 @@
+export interface Clock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): () => void;
+}
+
+export type StoreOp =
+  | { type: 'put'; key: string; value: string }
+  | { type: 'del'; key: string };
+
+export interface Store {
+  get(key: string): Promise<string | undefined>;
+  /** Ascending key order. */
+  list(prefix: string): Promise<{ key: string; value: string }[]>;
+  /** Atomic and durable when it resolves. */
+  batch(ops: StoreOp[]): Promise<void>;
+}
+
+export interface TransportRequest {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  path: string;
+  token?: string;
+  body?: unknown;
+}
+
+export interface TransportResponse {
+  status: number;
+  body: unknown;
+  retryAfterSeconds?: number;
+}
+
+export interface SocketHandlers {
+  open(): void;
+  frame(text: string): void;
+  close(code: number, reason: string): void;
+  error(): void;
+}
+
+export interface SocketHandle {
+  send(text: string): void;
+  close(code?: number): void;
+}
+
+export interface Transport {
+  /** Rejects only on network failure. */
+  request(req: TransportRequest): Promise<TransportResponse>;
+  connect(handlers: SocketHandlers): SocketHandle;
+}
+
+export interface Message {
+  id: string;
+  conversation: string;
+  direction: 'in' | 'out';
+  body: string;
+  at: number;
+  cursor: string;
+  status: 'received' | 'queued' | 'sent' | 'failed';
+  reason?: string;
+}
+
+/** `client.identity.status`: the pinned key of a username, the new key while it is `changed`, the held envelopes. */
+export interface IdentityStatus {
+  state: 'unpinned' | 'trusted' | 'changed';
+  identityKey?: string;
+  newIdentityKey?: string;
+  held: number;
+}
+
+export interface ClientEvents {
+  message: { message: Message };
+  sent: { id: string; conversation: string; status: 'queued' | 'sent' | 'failed'; reason?: string };
+  connection: { state: 'connecting' | 'online' | 'offline' };
+  identityChanged: { username: string };
+  undecryptable: { reason: 'unreadable' | 'unsupported' };
+  signedOut: Record<string, never>;
+  replaced: Record<string, never>;
+  rateLimited: { retryAfterSeconds: number };
+}
+
+/** `client.devices.list`: the account's devices (`self` marks this one) and its verified list (null before any). */
+export interface DeviceListing {
+  devices: { id: number; createdAt: number; self: boolean }[];
+  list: { version: number; deviceIds: number[] } | null;
+}
