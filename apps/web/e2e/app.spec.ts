@@ -279,7 +279,21 @@ test('secrets: the recovery code, the TOTP secret and the password appear in no 
   await page.getByRole('button', { name: 'Finish and open Orbit' }).click();
   await expect(page.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible();
 
-  const secrets = { password, recoveryCode, totpSecret: key, groupedKey: grouped };
+  /** Each secret in the forms a leak could take: as shown (grouped), ungrouped, and lower or upper case of both. */
+  const variants = (value: string, separators: RegExp): Record<string, string> => {
+    const forms = [value, value.replace(separators, '')];
+    return Object.fromEntries(forms.flatMap((f, i) => [[`${i === 0 ? 'grouped' : 'ungrouped'}`, f], [`${i === 0 ? 'grouped' : 'ungrouped'}-lower`, f.toLowerCase()], [`${i === 0 ? 'grouped' : 'ungrouped'}-upper`, f.toUpperCase()]]));
+  };
+  const secrets: Record<string, string> = {};
+  for (const [name, forms] of Object.entries({
+    password: variants(password, /(?!)/g),
+    recoveryCode: variants(recoveryCode, /-/g),
+    totpSecret: variants(key, /\s+/g),
+    totpSecretGrouped: variants(grouped, /\s+/g),
+  })) {
+    for (const [form, v] of Object.entries(forms)) secrets[`${name}/${form}`] = v;
+  }
+  expect(new Set(Object.values(secrets)).size).toBeGreaterThanOrEqual(8);
   const hits = (haystack: string): string[] => Object.entries(secrets).filter(([, v]) => haystack.includes(v)).map(([k]) => k);
   const every = async (): Promise<void> => {
     const local = await page.evaluate(() => JSON.stringify(Object.entries(localStorage)));

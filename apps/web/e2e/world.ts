@@ -20,6 +20,13 @@ export interface World {
   nextTotp(secretBase32: string): string;
   /** Number of WebSocket connections the server holds open right now. */
   openSockets(): number;
+  /**
+   * The most WebSocket connections open at once since the last `resetPeakSockets()`, counted exactly from the server's
+   * connection and close events (not sampled). Connections of all accounts are counted: use it with one account.
+   */
+  peakOpenSockets(): number;
+  /** Starts a new peak from the connections open now. */
+  resetPeakSockets(): void;
   /** One line (as written by the server's logger) per entry. */
   serverLog: string[];
   /** Closes the app and drops the database. Idempotent. */
@@ -66,6 +73,13 @@ export async function startWorld(opts: { corsOrigin: string | string[]; port: nu
     throw err;
   }
   const running = app;
+  let peakSockets = 0;
+  const wss = running.websocketServer;
+  /** Connections that are open (a socket being closed by the server no longer counts). */
+  const open = (): number => [...wss.clients].filter((c) => c.readyState === c.OPEN).length;
+  wss.on('connection', () => {
+    peakSockets = Math.max(peakSockets, open());
+  });
 
   let closing: Promise<void> | undefined;
   return {
@@ -76,7 +90,11 @@ export async function startWorld(opts: { corsOrigin: string | string[]; port: nu
       clock.advance(30_000);
       return totpCode(secretBase32, clock.now());
     },
-    openSockets: () => running.websocketServer.clients.size,
+    openSockets: open,
+    peakOpenSockets: () => peakSockets,
+    resetPeakSockets: () => {
+      peakSockets = open();
+    },
     serverLog,
     close() {
       closing ??= (async () => {

@@ -35,6 +35,18 @@ export const ERROR_TEXTS: Record<ErrorCode | OrbitErrorCode, string> = {
 
 export const GENERIC_ERROR_TEXT = 'Something went wrong. Please try again.';
 
+/** The browser refused a write because its storage for Orbit is full. */
+export const STORAGE_FULL_TEXT = "Orbit's storage in this browser is full. Free up space and try again.";
+
+/** A `QuotaExceededError` (a DOMException, or an Error of that name), itself or as the `cause` of what was thrown. */
+function isStorageFull(e: unknown): boolean {
+  for (let depth = 0, cur: unknown = e; depth < 4 && typeof cur === 'object' && cur !== null; depth += 1) {
+    if ((cur as { name?: unknown }).name === 'QuotaExceededError') return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 /** A code is shown only when it looks like one: never free text that could carry a secret. */
 const CODE_SHAPE = /^[a-z][a-z_]{0,39}$/;
 
@@ -58,6 +70,7 @@ function waitText(seconds: number): string {
  * adds the code in brackets.
  */
 export function describeError(e: unknown): string {
+  if (isStorageFull(e)) return STORAGE_FULL_TEXT;
   if (!isOrbitErrorLike(e)) return GENERIC_ERROR_TEXT;
   const { code } = e;
   if (typeof code !== 'string') return GENERIC_ERROR_TEXT;

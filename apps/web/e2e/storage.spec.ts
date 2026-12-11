@@ -90,7 +90,7 @@ test('erasing from that screen restores a working sign-up', async ({ browser, wo
   await context.close();
 });
 
-test('a quota error on write (stubbed) shows an error and the message stays queued after reload', async ({ browser, world }) => {
+test('a quota error on write (stubbed) shows an error', async ({ browser, world }) => {
   const context = await browser.newContext();
   // The stub fails every write while `window.name` is `orbit-quota` (it survives the reload, a global would not).
   await context.addInitScript(() => {
@@ -115,21 +115,43 @@ test('a quota error on write (stubbed) shows an error and the message stays queu
   const box = page.getByRole('textbox', { name: `Message ${bob.username}` });
   await box.fill('does not fit');
   await page.getByRole('button', { name: 'Send' }).click();
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText("Orbit's storage in this browser is full. Free up space and try again.");
   await expect(box).toHaveValue('does not fit');
   await expect(page.getByRole('article')).toHaveCount(1);
   await page.evaluate(() => {
     window.name = '';
   });
+  await context.close();
+  await peer.close();
+});
 
-  // 2) The write that queued the message goes through, the one after its delivery does not: the message stays queued
-  // (it is sent again, and the recipient drops the duplicate), also after a reload.
+test('a write that fails after the server accepted a message (quota, stubbed) leaves it waiting, sent again after reload and delivered once', async ({ browser, world }) => {
+  const context = await browser.newContext();
+  // The stub fails every write while `window.name` is `orbit-quota` (it survives the reload, a global would not).
+  await context.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+      if (window.name === 'orbit-quota') throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+  });
+  const page = await context.newPage();
+  const peer = await browser.newContext();
+  const peerPage = await peer.newPage();
+  const bob = await signUpThroughUi(peerPage, world, uniqueName('bob'));
+  await signUpThroughUi(page, world, uniqueName('ann'));
+  await sendThroughUi(page, bob.username, 'before the quota');
+  await expect(page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+
+  // The write that queued the message goes through, the one after the server accepted it does not: the message stays
+  // waiting (it is sent again, and the recipient drops the duplicate), also after a reload.
   await page.route('**/v1/messages/*', async (route) => {
     await page.evaluate(() => {
       window.name = 'orbit-quota';
     });
     await route.continue();
   });
+  await page.getByRole('textbox', { name: `Message ${bob.username}` }).fill('does not fit');
   await page.getByRole('button', { name: 'Send' }).click();
   const queued = page.getByRole('article', { name: /^You, .*waiting to send$/ }).filter({ hasText: 'does not fit' });
   await expect(queued).toBeVisible();

@@ -5,20 +5,6 @@ import type { World } from './world';
 
 const OTHER_TAB = 'Orbit is open in another tab';
 
-/** Polls the server's open WebSocket count (every 20 ms) until `stop()`; `max` is the most seen at once. */
-function watchSockets(world: World): { stop(): number } {
-  let max = 0;
-  const timer = setInterval(() => {
-    max = Math.max(max, world.openSockets());
-  }, 20);
-  return {
-    stop() {
-      clearInterval(timer);
-      return max;
-    },
-  };
-}
-
 /** Every request a page makes to the API or over a WebSocket, from now on. */
 function watchApi(page: Page, world: World): string[] {
   const seen: string[] = [];
@@ -82,7 +68,7 @@ test('Use Orbit here moves the session and the first tab shows the other-tab scr
 
 test('no two WebSockets are open for one account at any time', async ({ browser, world }) => {
   await expect.poll(() => world.openSockets()).toBe(0);
-  const sockets = watchSockets(world);
+  world.resetPeakSockets();
   const { context, first } = await signedInTab(world, browser);
   const second = await context.newPage();
   await second.goto('/');
@@ -97,7 +83,8 @@ test('no two WebSockets are open for one account at any time', async ({ browser,
   await expect(second.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible();
   await expect.poll(() => world.openSockets()).toBe(1);
 
-  expect(sockets.stop()).toBeLessThanOrEqual(1);
+  // Counted by the server on every connection, so a brief overlap during a hand-over cannot slip between samples.
+  expect(world.peakOpenSockets()).toBe(1);
   await context.close();
   await expect.poll(() => world.openSockets()).toBe(0);
 });

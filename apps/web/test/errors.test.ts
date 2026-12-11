@@ -1,7 +1,7 @@
 import { OrbitError, type OrbitErrorCode } from '@orbit/client-core';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
 import { describe, expect, it } from 'vitest';
-import { describeError, ERROR_TEXTS, GENERIC_ERROR_TEXT } from '../src/app/errors';
+import { describeError, ERROR_TEXTS, GENERIC_ERROR_TEXT, STORAGE_FULL_TEXT } from '../src/app/errors';
 
 // The `OrbitErrorCode` extras exist only as a type. This object must name every one of them and nothing else: the
 // compiler refuses a missing or an unknown key, so the runtime list below cannot fall behind client-core.
@@ -46,6 +46,13 @@ describe('error texts', () => {
     expect(describeError(new OrbitError('rate_limited', 150))).toContain('3 minutes');
     // An object shaped like an OrbitError (another copy of the module) maps the same way.
     expect(describeError({ name: 'OrbitError', code: 'busy', message: 'busy' })).toBe(ERROR_TEXTS.busy);
+  });
+
+  it('a full storage (QuotaExceededError, also as a cause) says so, without showing the error message', () => {
+    expect(describeError(new DOMException('secret detail', 'QuotaExceededError'))).toBe(STORAGE_FULL_TEXT);
+    expect(describeError(new Error('wrapped', { cause: new DOMException('x', 'QuotaExceededError') }))).toBe(STORAGE_FULL_TEXT);
+    expect(describeError(new DOMException('x', 'AbortError'))).toBe(GENERIC_ERROR_TEXT);
+    expect(STORAGE_FULL_TEXT).not.toContain('—');
   });
 
   it('an unknown value gives the generic text and never includes its message', () => {
