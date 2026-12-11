@@ -189,3 +189,81 @@ describe('link, new-device side', () => {
     await c.client.account.logout({ wipe: true });
   });
 });
+
+describe('link, approver side', () => {
+  it('approves with a sloppy code; trusted pinned contacts travel, the account itself and changed pins do not', async () => {
+    const approver = world.newClient('apr');
+    await world.signUp(approver);
+    const mk = (username: string, over: Partial<ContactRecord>): [string, string] => [
+      keys.contact(username),
+      JSON.stringify({ v: 1, username, identityKey: null, state: 'trusted', changedKey: null, listVersion: 0, deviceIds: [], heldCount: 0, nextHeld: 0, lastMessage: null, ...over }),
+    ];
+    const own = (await loadAccount(approver.store))!;
+    const ops = [
+      mk('pinned_peer', { identityKey: peerKey, updatedAt: 9 }),
+      mk('unpinned_peer', {}),
+      mk('changed_peer', { identityKey: peerKey, state: 'changed', changedKey: peerKey }),
+      mk(approver.username, { identityKey: toBase64Url(fromBase64Url(own.identityPrivateKey).subarray(32)) }),
+    ].map(([key, value]) => ({ type: 'put' as const, key, value }));
+    await approver.store.batch(ops as never);
+
+    const c = world.newClient();
+    c.username = approver.username;
+    c.password = approver.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(approver.totpSecret!) });
+    const { code } = await c.client.link.request();
+    const sloppy = ` ${code.toLowerCase().replace(/-/g, ' ')} `;
+    const id = (await c.client.account.status()).deviceId!;
+    expect(await approver.client.devices.approveLink(sloppy)).toEqual({ deviceId: id });
+    expect(await c.client.link.poll()).toBe('linked');
+    const names = (await c.store.list(keys.contactPrefix)).map((e) => e.key).sort();
+    expect(names).toEqual([keys.contact('pinned_peer')]);
+    expect((await readJson<ContactRecord>(c.store, keys.contact('pinned_peer')))!.identityKey).toBe(peerKey);
+    // The approver published nothing and stores nothing of the link.
+    expect(JSON.stringify(await approver.store.snapshot())).not.toContain(normalizeLinkCode(code));
+    await c.client.account.logout();
+  });
+
+  it('a wrong code is link_not_found and posts nothing', async () => {
+    const c = await awaitingDevice();
+    const { code } = await c.client.link.request();
+    const wrong = normalizeLinkCode(code).startsWith('0') ? '1ABCDEFGHJKM' : '0ABCDEFGHJKM';
+    await rejectsWith(base.client.devices.approveLink(wrong), 'link_not_found');
+    await rejectsWith(base.client.devices.approveLink('short'), 'link_not_found');
+    await rejectsWith(base.client.devices.approveLink(''), 'link_not_found');
+    expect(await c.client.link.poll()).toBe('waiting');
+    await c.client.account.logout({ wipe: true });
+  });
+
+  it('needs a signed-in device', async () => {
+    const empty = world.newClient();
+    await rejectsWith(empty.client.devices.approveLink('ABCD-EFGH-JKMN'), 'not_signed_in');
+  });
+
+  it('a cancel during the devices call stops the write', async () => {
+    const c = await awaitingDevice();
+    const { code } = await c.client.link.request();
+    await base.client.devices.approveLink(code);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reach!: () => void;
+    const reached = new Promise<void>((r) => (reach = r));
+    const inner = c.transport.request.bind(c.transport);
+    c.transport.request = async (req) => {
+      if (req.method === 'GET' && req.path === '/v1/devices') {
+        reach();
+        await gate;
+      }
+      return inner(req);
+    };
+    const polled = c.client.link.poll();
+    const outcome = polled.then(() => undefined, (e: unknown) => e);
+    await reached;
+    c.client.link.cancel();
+    release();
+    const err = await outcome;
+    expect((err as OrbitError).code).toBe('invalid_state');
+    expect(Object.keys(await c.store.snapshot())).toEqual([keys.awaitingIdentity]);
+    await c.client.account.logout({ wipe: true });
+  });
+});

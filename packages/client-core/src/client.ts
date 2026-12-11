@@ -7,7 +7,7 @@ import { Connection, upkeep } from './connection';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { Emitter } from './emitter';
-import { listDevices, publishList, removeDevice } from './devices';
+import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
@@ -103,11 +103,16 @@ export interface OrbitClient {
    * - `remove`: another device only (this one, or a malformed id, is `invalid_request`): publishes the list without
    *   it, deletes it on the server (which signs it out), then forgets the local sessions with it. Idempotent: an id
    *   neither listed nor a device counts as already removed and resolves. A failure leaves the local state untouched.
+   * - `approveLink`: linking, approver side. Takes the code the new browser shows (any case, spaces and dashes
+   *   allowed), finds the one open request it matches and posts the identity, backup key and trusted contacts sealed
+   *   for it; resolves with the new device's id. A wrong code, no match or an ambiguous match is `link_not_found`;
+   *   `not_signed_in` / `invalid_state` when this device is not signed in and set up. Publishes no list.
    */
   devices: {
     list(): Promise<DeviceListing>;
     publishList(deviceIds: number[]): Promise<void>;
     remove(deviceId: number): Promise<void>;
+    approveLink(code: string): Promise<{ deviceId: number }>;
   };
   /**
    * Linking, new-device side: a browser that signed in without the identity (`awaiting_identity`) gets it from an
@@ -367,6 +372,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
           outbox.wake();
         }
       },
+      approveLink: (code) => serial(() => approveLink(core, code)),
     },
     link: {
       request: () => serial(() => linking.request(core)),

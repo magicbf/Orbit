@@ -42,7 +42,8 @@ export type FakeMethod =
   | 'identity.reject'
   | 'devices.list'
   | 'devices.publishList'
-  | 'devices.remove';
+  | 'devices.remove'
+  | 'devices.approveLink';
 
 export interface FakeClientOptions {
   /** The account held in the store (with `state`). Omitted: an empty store. */
@@ -581,6 +582,12 @@ export class FakeClient implements OrbitClient {
         this.deviceList = { version: this.deviceList.version + 1, deviceIds: this.deviceList.deviceIds.filter((d) => d !== deviceId) };
       }
       this.devicesOnServer = this.devicesOnServer.filter((d) => d.id !== deviceId);
+    },
+    approveLink: async (code) => {
+      this.call('devices.approveLink', [code]);
+      this.requireSignedIn();
+      // The linking UI does not exist yet: no new device is ever waiting.
+      throw new OrbitError('link_not_found');
     },
   };
 

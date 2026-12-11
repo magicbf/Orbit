@@ -1,6 +1,6 @@
 import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { toBase64Url } from '@orbit/crypto';
+import { generateIdentityKeyPair, toBase64Url } from '@orbit/crypto';
 import { Api } from '../src/api';
 import { OrbitError } from '../src/errors';
 import { keys, loadAccount } from '../src/state';
@@ -92,6 +92,7 @@ const isSalt = route('POST', '/v1/auth/salt');
 const isLogin = route('POST', '/v1/login');
 const isDevices = route('GET', '/v1/devices');
 const isPutList = route('PUT', '/v1/device-list');
+const isLinkRequests = route('GET', '/v1/link/requests');
 const isKeyCount = route('GET', '/v1/keys/count');
 const isBundle = (of: string): Match => route('GET', `/v1/bundles/${of}`);
 const isPost = (to: string): Match => route('POST', `/v1/messages/${to}`);
@@ -297,6 +298,50 @@ describe('hostile server', () => {
       await expect.poll(async () => (await a.client.messages(to.username)).at(-1)?.status, { ...WAIT, message: label }).toBe('sent');
       await expect.poll(async () => (await a.store.list(keys.outboxPrefix)).length, { ...WAIT, message: label }).toBe(0);
     }
+  });
+});
+
+describe('hostile server: approving a link', () => {
+  it('a swapped public key, a garbage request and malformed replies', async () => {
+    const approver = await signedUp('ha');
+    const c = world.newClient();
+    c.username = approver.username;
+    c.password = approver.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(approver.totpSecret!) });
+    const { code } = await c.client.link.request();
+    const own = (await c.client.account.status()).deviceId!;
+    type Req = { deviceId: number; publicKey: string; mac: string; createdAt: number };
+    const rewriteRequests = (f: (rs: Req[]) => Req[]) => (real: TransportResponse): TransportResponse => ({
+      ...real,
+      body: { requests: f((real.body as { requests: Req[] }).requests) },
+    });
+    const posted = (): number => approver.transport.log.filter(route('PUT', `/v1/link/requests/${own}/bundle`)).length;
+
+    // The server swaps in its own key and keeps the mac.
+    const attacker = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+    let before = await approver.store.snapshot();
+    let made = hostile(approver.transport, isLinkRequests, rewriteRequests((rs) => rs.map((r) => ({ ...r, publicKey: attacker }))));
+    await rejectsWith(approver.client.devices.approveLink(code), 'link_not_found', 'swapped key');
+    made();
+    expect(posted()).toBe(0);
+    expect(await approver.store.snapshot()).toEqual(before);
+
+    // An extra request with a garbage mac is ignored; the real one still matches.
+    const junk: Req = { deviceId: own + 50, publicKey: attacker, mac: toBase64Url(new Uint8Array(32).fill(7)), createdAt: 1 };
+    made = hostile(approver.transport, isLinkRequests, rewriteRequests((rs) => [junk, ...rs]));
+    expect(await approver.client.devices.approveLink(code)).toEqual({ deviceId: own });
+    made();
+    expect(posted()).toBe(1);
+
+    // Malformed replies.
+    for (const [reply, rewrite] of REPLIES) {
+      before = await approver.store.snapshot();
+      made = hostile(approver.transport, isLinkRequests, rewrite);
+      await rejectsWith(approver.client.devices.approveLink(code), 'bad_response', `linkRequests: ${reply}`);
+      made();
+      expect(await approver.store.snapshot(), reply).toEqual(before);
+    }
+    expect(posted()).toBe(1);
   });
 });
 

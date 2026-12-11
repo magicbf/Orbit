@@ -6,6 +6,7 @@ import {
   linkRequestMac,
   openLinkBundle,
   toBase64Url,
+  utf8,
   x25519KeyPair,
   type KeyPair,
 } from '@orbit/crypto';
@@ -24,7 +25,7 @@ interface Pending {
   keyPair: KeyPair;
 }
 
-interface LinkPayload {
+export interface LinkPayload {
   username: string;
   identityPrivateKey: string;
   backupKey: string | null;
@@ -62,6 +63,11 @@ function decodePayload(plain: Uint8Array): LinkPayload {
   }
   const contacts = parseBackupContacts(json['contacts']);
   return { username, identityPrivateKey, backupKey, ownListVersion, contacts };
+}
+
+/** The link payload as the new device decodes it (`decodePayload` is its inverse). */
+export function encodePayload(p: LinkPayload): Uint8Array {
+  return utf8(JSON.stringify({ v: 1, ...p }));
 }
 
 export class LinkSession {
@@ -114,6 +120,9 @@ export class LinkSession {
     const res = await core.api.devices();
     if (res.deviceList === null) throw new OrbitError('bad_response');
     const list = verifiedList(awaiting.username, identity, res, payload.ownListVersion);
+
+    // A cancel (or a newer request) during the `devices` call: nothing is written.
+    if (this.pending !== pending) throw new OrbitError('invalid_state');
 
     const now = core.clock.now();
     const gen = generateDeviceKeys(identity, 1, 1, now);

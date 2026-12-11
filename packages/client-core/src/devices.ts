@@ -1,9 +1,11 @@
+import { fromBase64Url, normalizeLinkCode, sealLinkBundle, verifyLinkRequestMac } from '@orbit/crypto';
 import { LIMITS } from '@orbit/protocol';
 import { readOwnList, republish } from './account';
 import type { Core } from './core';
 import { OrbitError } from './errors';
+import { encodePayload } from './link';
 import { storedIdentity } from './prekeys';
-import { del, keys, put, readJson, requireSignedIn, type ContactRecord } from './state';
+import { del, keys, listJson, put, readJson, requireSignedIn, type ContactRecord } from './state';
 import type { DeviceListing, StoreOp } from './types';
 
 const MAX_DEVICE_ID = 0xffffffff;
@@ -100,4 +102,45 @@ async function forgetDevices(
     if (JSON.stringify(next) !== JSON.stringify(contact)) ops.push(put(keys.contact(username), next));
   }
   if (ops.length > 0) await store.batch(ops);
+}
+
+/**
+ * Inside the queue: the approver side of linking. The code the new browser shows picks the one open request whose mac
+ * verifies under it, this account's name, the request's device id and public key; none, or more than one, is
+ * `link_not_found` (never a guess). Posts the identity, backup key, own-list mark and trusted pins sealed for that
+ * key. The code is never stored or put in an error. Publishes no list: the new device does that itself.
+ */
+export async function approveLink(core: Core, code: unknown): Promise<{ deviceId: number }> {
+  const account = await requireSignedIn(core.store);
+  if (account.setup !== 'complete') throw new OrbitError('invalid_state');
+  let normalized: string;
+  try {
+    normalized = normalizeLinkCode(typeof code === 'string' ? code : '');
+  } catch {
+    throw new OrbitError('link_not_found');
+  }
+  const { requests } = await core.api.linkRequests();
+  const matches = requests.filter((r) => {
+    try {
+      return verifyLinkRequestMac(normalized, account.username, r.deviceId, fromBase64Url(r.publicKey), fromBase64Url(r.mac));
+    } catch {
+      return false;
+    }
+  });
+  const [match, ...more] = matches;
+  if (match === undefined || more.length > 0) throw new OrbitError('link_not_found');
+
+  const contacts = (await listJson<ContactRecord>(core.store, keys.contactPrefix))
+    .map((e) => e.value)
+    .filter((c) => c.username !== account.username && c.state === 'trusted' && c.identityKey !== null)
+    .map((c) => ({ username: c.username, identityKey: c.identityKey as string, updatedAt: c.updatedAt ?? 0 }));
+  const plaintext = encodePayload({
+    username: account.username,
+    identityPrivateKey: account.identityPrivateKey,
+    backupKey: account.backupKey ?? null,
+    ownListVersion: account.ownListVersion ?? 0,
+    contacts,
+  });
+  await core.api.putLinkBundle(match.deviceId, sealLinkBundle(fromBase64Url(match.publicKey), normalized, plaintext));
+  return { deviceId: match.deviceId };
 }
