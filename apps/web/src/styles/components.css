@@ -1230,3 +1230,19 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ---- update toast (service worker) ------------------------------------------------------------ */
+
+.toast-region--action {
+  /* The one toast with a button: it must take clicks, unlike the confirmation toasts. */
+  bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.toast--action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-1);
+  padding-inline: 1.125rem var(--space-2);
+  pointer-events: auto;
+}

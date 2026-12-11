@@ -3,7 +3,9 @@
   "compilerOptions": {
     // DOM: the e2e specs pass page-side callbacks to `page.evaluate`.
     "lib": ["ES2022", "DOM"],
-    "types": ["node"]
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "noEmit": true
   },
   "include": [
     "e2e",
