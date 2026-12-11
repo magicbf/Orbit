@@ -1270,7 +1270,7 @@ message requests that are checked before they are accepted. The same holds for t
 starts: it is pinned as served, which a hostile server could abuse on first contact.
 
 On the server as it stands, no route changes an identity key, so an honest server never produces a change. The feature
-protects against a hostile server, a forged claim and the identity reset that plan 06 adds. It is stricter than the
+protects against a hostile server, a forged claim and an identity reset (a later plan; recovery R2 keeps the same identity). It is stricter than the
 parent design, which blocks only verified contacts, because no verified state exists yet.
 
 ### 10.5 Outbox states and timings
@@ -1405,10 +1405,11 @@ client); a second `request` replaces them, `cancel`, `logout` and a restart forg
 `/v1/link/bundle` (`waiting` while there is none), opens the bundle (`Orbit_LinkBundle_v1`, at most 1 MiB), checks the
 payload (`{v:1, username, identityPrivateKey, backupKey|null, ownListVersion, contacts}`; the username must be this
 account's, the identity key must verify the server's list) and, only then, stores the account and contacts in one
-batch and finishes setup (prekeys, own list). Anything that fails is `bad_response` and leaves the awaiting record as it
-was. *Approver:* `devices.approveLink(code)` lists `GET /v1/link/requests` (at most 5 open requests, 10 minutes each),
+batch and finishes setup (prekeys, own list). A failure leaves the awaiting record as it was: `bad_response` for a bundle, payload or list that does not check,
+a server code or `network` from the calls it makes, and `invalid_state` when a `cancel` or a newer `request` raced
+the poll. *Approver:* `devices.approveLink(code)` lists `GET /v1/link/requests` (at most 5 open requests, 10 minutes each),
 keeps the single request whose MAC matches the code for this account, device id and public key (none or several are
-`link_not_found`), and posts the sealed identity, backup key and trusted pins to it. It publishes no list: the new
+`link_not_found`), requires a completed setup (`invalid_state` otherwise), and posts the sealed identity, backup key and trusted pins to it. It publishes no list: the new
 device adds itself, as any device holding the identity key may.
 
 **Restore with the recovery code (R1).** `account.restore({ recoveryCode })` in the awaiting state fetches the backup,
@@ -1422,7 +1423,8 @@ before the backup and the list have verified.
 code's key (`invalid_credentials` from the server and a box that does not open are both `invalid_recovery_code`), checks
 that its identity matches a stored one and keeps the result in memory only; it returns a fresh authenticator secret.
 `account.recoverFinish({ password, code })` makes the new salt and password key, new device keys and a signed list
-`[nextDeviceId]` at the server's version plus one (never below the backup's own-list mark), and posts
+`[nextDeviceId]` at the server's version plus one (if that is not above the larger of the backup's and the stored own-list mark, the
+call is `bad_response` before anything is posted), and posts
 `/v1/recovery/finish`; the server resets the password and authenticator, signs every other device out and returns a
 token for the new device. The store is written only after that reply verifies. From the post on the server may have
 consumed the authenticator code, so any failure other than `invalid_credentials` (a mistyped code) ends the begun
@@ -1505,8 +1507,8 @@ stored content.
 
 1. **A stranger's claimed username is not verified.** A first message pins whatever key it presents (§10.4). Plan 07
    closes this with message requests.
-2. **Identity change is exercised only by tests and a hostile server** until plan 06, because the honest server never
-   changes an identity key (§10.4).
+2. **Identity change is exercised only by tests and a hostile server**, because the honest server never changes an
+   identity key (§10.4) and no flow of plan 06 replaces it: recovery R2 keeps the same identity.
 3. **A brand-new device joins by linking or by the recovery code** (§10.7). Closed. Linking needs an approving device
    online within 10 minutes.
 4. **The key on offer is last-wins.** While a contact is `changed`, an envelope under yet another key replaces
@@ -1536,9 +1538,10 @@ stored content.
     `{ server: false }`. The store is still emptied before any leftover is recorded, so the device row and its token
     stay valid on the server and are forgotten locally; the caller can tell the user, and the device counts toward the
     64-device limit until the owner removes it from another device.
-15. **A lost `login` or `confirm` reply can leave an orphan device or a pending identity.** A pending identity is
-    recovered by `login` (§10.7); an orphan device from a lost `login` reply is not tracked. Only one `leftoverDeviceId`
-    is remembered.
+15. **A lost `login` or `confirm` reply can leave a pending identity or an orphan device; both are now bounded.** A
+    pending identity is recovered by `login` (§10.7). An orphan device from a lost `login` reply is never named in the
+    device list, so the server's sweep removes it 60 minutes after creation (§8.9, §10.7); it counts toward the
+    64-device limit until then. Only one `leftoverDeviceId` is remembered.
 16. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection and ends the
     run without `signedOut` and without the local sign-out (the call owns the outcome). The stored token stays until
     the next request meets its `401`: a later `start()` runs again, is refused and then signs out.
@@ -1555,7 +1558,9 @@ stored content.
     `bad_response`.
 21. **The own-list mark is trusted once when it is missing.** An account record without `ownListVersion` (made before
     plan 06, or a link payload or backup that carries none) accepts the first own list that verifies and records its
-    version; a hostile server can pick that first list. After it the mark only rises.
+    version; a hostile server can pick that first list. The window is: an account record made before plan 06, or a
+    restore or link from a payload or backup whose mark is 0 (a link payload always carries a mark, 0 allowed, and a v1
+    backup decodes to 0); otherwise the record has a mark from the start. After it the mark only rises.
 22. **`accountCall` suppresses unrelated `401` handling while a password or recovery call is in flight.** `login`,
     `logout`, `recoverBegin`, `recoverFinish` and `newRecoveryCode` own the outcome of any `401` they meet (a wrong
     password is `401 invalid_credentials`), so a real token revocation that arrives in the same moment is not acted on
