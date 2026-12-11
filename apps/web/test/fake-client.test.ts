@@ -172,6 +172,15 @@ describe('FakeClient', () => {
     expect(await code(c.devices.remove(2))).toBe('not_signed_in');
   });
 
+  it('failNextLoginAfterToken: the login stores the token, rejects, and a second login is refused (client-core order)', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'signed_out' });
+    c.failNextLoginAfterToken('network');
+    const login = { username: 'alice', password: 'password', code: '123456' };
+    expect(await code(c.account.login(login))).toBe('network');
+    expect(await c.account.status()).toMatchObject({ state: 'signed_in', username: 'alice' });
+    expect(await code(c.account.login(login))).toBe('invalid_state');
+  });
+
   it('devices, failNext, revoke and replace', async () => {
     const c = new FakeClient({ username: 'alice' });
     const r = recorder(c);

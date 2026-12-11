@@ -1,24 +1,12 @@
 import { useEffect, useId, useState, type JSX } from 'react';
+import { useNavigate } from 'react-router';
 import { useAppActions } from '../app/AppProviders';
 import { describeError } from '../app/errors';
 import { useSession, useSessionState } from '../app/hooks';
+import { requestPersistence, type Persistence } from '../app/persist';
 import { AppearanceControls } from '../ui/AppearanceControls';
 import { Button } from '../ui/Button';
 import { EraseDialog } from '../ui/EraseDialog';
-
-type Persistence = 'unknown' | 'kept' | 'refused';
-
-/** Asks the browser to keep this site's data (once; a browser that already agreed answers at once). */
-async function checkPersistence(): Promise<Persistence> {
-  const storage = typeof navigator === 'undefined' ? undefined : (navigator.storage as StorageManager | undefined);
-  if (storage === undefined || typeof storage.persisted !== 'function' || typeof storage.persist !== 'function') return 'unknown';
-  try {
-    if (await storage.persisted()) return 'kept';
-    return (await storage.persist()) ? 'kept' : 'refused';
-  } catch {
-    return 'unknown';
-  }
-}
 
 /**
  * Settings (spec §4.7, §4.8): Appearance, Account (username, Sign out, whether the browser keeps Orbit's data) and the
@@ -29,6 +17,7 @@ export function Settings(): JSX.Element {
   const session = useSession();
   const { username } = useSessionState();
   const { erase } = useAppActions();
+  const navigate = useNavigate();
   const titleId = useId();
   const [persistence, setPersistence] = useState<Persistence>('unknown');
   const [signingOut, setSigningOut] = useState(false);
@@ -37,7 +26,7 @@ export function Settings(): JSX.Element {
 
   useEffect(() => {
     let alive = true;
-    void checkPersistence().then((p) => {
+    void requestPersistence().then((p) => {
       if (alive) setPersistence(p);
     });
     return () => {
@@ -50,6 +39,8 @@ export function Settings(): JSX.Element {
     setSignOutError(null);
     try {
       await session.client.account.logout();
+      // Leave the page first: the sign-in that follows is not a deep link to Settings.
+      navigate('/', { replace: true });
       // Reads the account back: signed out, identity kept, username remembered.
       await session.boot();
     } catch (e) {

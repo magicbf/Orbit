@@ -155,6 +155,7 @@ export class FakeClient implements OrbitClient {
   private running = false;
   private connection: ClientEvents['connection']['state'] = 'offline';
   private nextSendReason: string | null = null;
+  private loginSetupFailure: OrbitError | null = null;
 
   constructor(o: FakeClientOptions = {}) {
     let t = START;
@@ -184,6 +185,15 @@ export class FakeClient implements OrbitClient {
     const list = this.failures.get(method) ?? [];
     list.push(new OrbitError(code, retryAfterSeconds));
     this.failures.set(method, list);
+  }
+
+  /**
+   * The next `login` stores the device and its token, then rejects with `code`: client-core's `login` stores the token
+   * before `completeSetup` (the key upload, the device list), so a network error there leaves the account signed in
+   * (`account.status()` says `signed_in`) and a second `login` is refused with `invalid_state`.
+   */
+  failNextLoginAfterToken(code: OrbitErrorCode): void {
+    this.loginSetupFailure = new OrbitError(code);
   }
 
   /**
@@ -343,6 +353,9 @@ export class FakeClient implements OrbitClient {
       this.passwords.set(username, a.password);
       this.stored = { username, deviceId: id };
       this.pending = null;
+      const afterToken = this.loginSetupFailure;
+      this.loginSetupFailure = null;
+      if (afterToken !== null) throw afterToken;
     },
     logout: async (o) => {
       this.call('account.logout', o === undefined ? [] : [o]);

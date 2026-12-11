@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type JSX } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useAppActions } from '../app/AppProviders';
 import { useSession, useSessionState } from '../app/hooks';
+import { requestPersistence } from '../app/persist';
 import { useLeaveGuard } from '../app/useLeaveGuard';
 import { Button, buttonClass } from '../ui/Button';
 import { EraseDialog } from '../ui/EraseDialog';
@@ -154,6 +155,8 @@ export function CreateAccount(): JSX.Element {
 
   const onConfirmed = (): void => {
     password.current = null;
+    // The account exists now: ask the browser to keep its data (best effort, no UI; Settings shows the state).
+    void requestPersistence();
     setStep((s) => ({ kind: 'recovery', recoveryCode: s.kind === 'authenticator' ? s.recoveryCode : null }));
   };
 

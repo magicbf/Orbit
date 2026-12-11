@@ -33,13 +33,19 @@ afterEach(() => {
 describe('routes', () => {
   it.each([
     ['/', 'Chats'],
-    ['/chats/bob', 'bob'],
     ['/devices', 'Devices'],
     ['/settings', 'Settings'],
   ])('signed in, %s renders %s', async (route, name) => {
     const session = await booted(new FakeClient({ username: 'alice' }));
     renderWithSession(<AppRoutes />, { route, session });
     expect(heading(name)).toBeInTheDocument();
+  });
+
+  it('signed in, /chats/bob renders the conversation beside the chat list', async () => {
+    const session = await booted(new FakeClient({ username: 'alice' }));
+    renderWithSession(<AppRoutes />, { route: '/chats/bob', session });
+    expect(heading('Chats')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'bob' })).toBeInTheDocument();
   });
 
   it.each([

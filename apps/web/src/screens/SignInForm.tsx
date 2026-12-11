@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type JSX } from 'react';
 import { useNavigate } from 'react-router';
 import { describeError } from '../app/errors';
 import { useSession } from '../app/hooks';
+import { requestPersistence } from '../app/persist';
 import { Button } from '../ui/Button';
 import { CodeBoxes } from '../ui/CodeBoxes';
 import { TextField } from '../ui/TextField';
@@ -126,13 +127,24 @@ export function SignInForm({ fixed, onErase }: SignInFormProps): JSX.Element {
     try {
       await session.client.account.login({ username: name, password, code });
     } catch (err) {
-      if (mounted.current) fail(err);
-      submitting.current = false;
-      if (mounted.current) setBusy(false);
-      return;
+      // client-core stores the token before the login's follow-up steps (uploading keys): an error from those (a
+      // network failure) leaves the account signed in, and a second login would be refused as `invalid_state`. The
+      // client finishes the steps when it starts, so carry on as signed in.
+      const signedIn = await session.client.account.status().then(
+        (status) => status.state === 'signed_in',
+        () => false,
+      );
+      if (!signedIn) {
+        if (mounted.current) fail(err);
+        submitting.current = false;
+        if (mounted.current) setBusy(false);
+        return;
+      }
     }
     // The login is done: the password goes now, whatever happens next.
     clearSecrets();
+    // Best effort and without UI: Settings shows whether the browser keeps the data.
+    void requestPersistence();
     try {
       // The session enters `signed_in` only by reading the status again: it loads the chats and starts the client.
       await session.boot();

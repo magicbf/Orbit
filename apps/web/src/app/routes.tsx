@@ -1,31 +1,94 @@
-import type { JSX, ReactNode } from 'react';
-import { Navigate, Route, Routes, useParams } from 'react-router';
+import { normalizeUsername } from '@orbit/protocol';
+import { useState, type JSX } from 'react';
+import { Navigate, Outlet, Route, Routes, useLocation, useMatch, useOutletContext } from 'react-router';
+import { ChatList } from '../screens/ChatList';
+import { ContactDetails } from '../screens/ContactDetails';
+import { Conversation } from '../screens/Conversation';
 import { CreateAccount } from '../screens/CreateAccount';
+import { Devices } from '../screens/Devices';
 import { NotFound } from '../screens/NotFound';
+import { Settings } from '../screens/Settings';
 import { SignIn } from '../screens/SignIn';
+import { AppFrame } from '../ui/layout/AppFrame';
+import { useLayout } from '../ui/layout/useLayout';
 import { useSessionState } from './hooks';
 
+/** A page of the signed-in app that a signed-out visit to it may come back to after sign-in. */
+const REMEMBERABLE = /^\/(?:chats\/[A-Za-z0-9_]{3,32}|devices|settings)$/;
+
 /**
- * A screen that a later task builds (sign-in, create account, chats, conversation, devices, settings): its title, so
- * the route table can be checked now.
+ * Where a signed-out visit came from (`state.from` of the redirect to sign-in), if it names a page of the app. Only a
+ * path ever travels there: the URL stays free of anything else, and so does the history state.
  */
-function Pending({ title }: { title: string }): JSX.Element {
+function rememberedPath(state: unknown): string | null {
+  const from = typeof state === 'object' && state !== null ? (state as { from?: unknown }).from : undefined;
+  return typeof from === 'string' && REMEMBERABLE.test(from) ? from : null;
+}
+
+interface FrameContext {
+  /** Shows the contact details button of the conversation (not on a desktop, where the column is always there). */
+  onToggleDetails: (() => void) | undefined;
+  detailsOpen: boolean;
+}
+
+function ConversationRoute(): JSX.Element {
+  const { onToggleDetails, detailsOpen } = useOutletContext<FrameContext>();
+  return <Conversation {...(onToggleDetails === undefined ? {} : { onToggleDetails })} detailsOpen={detailsOpen} />;
+}
+
+/**
+ * The signed-in app inside the responsive frame (spec §4.6): the chat list, and beside it (or instead of it, on a phone)
+ * the conversation, Devices or Settings; the contact details beside a conversation (a column on a desktop, a panel on a
+ * tablet, a sheet on a phone). The frame, and with it the chat list, stays mounted while the page inside changes.
+ */
+function SignedInFrame(): JSX.Element {
+  const layout = useLayout();
+  const phone = layout === 'phone';
+  const { pathname } = useLocation();
+  const { username: me } = useSessionState();
+  const chatMatch = useMatch('/chats/:username');
+  const chat = normalizeUsername(chatMatch?.params.username ?? '');
+  const contact = chat !== null && chat !== me ? chat : null;
+  // The details are open for one contact at a time: another conversation starts closed.
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const detailsOpen = contact !== null && openFor === contact;
+
+  const onPage = pathname === '/devices' || pathname === '/settings';
+  const context: FrameContext = {
+    onToggleDetails: contact === null || layout === 'desktop' ? undefined : () => setOpenFor(detailsOpen ? null : contact),
+    detailsOpen,
+  };
+  const outlet = <Outlet context={context} />;
+  const hasMain = onPage || chatMatch !== null;
+
   return (
-    <main className="pending-screen">
-      <h1>{title}</h1>
-    </main>
+    <>
+      <AppFrame
+        // A page takes the whole list column on a phone; elsewhere it sits beside the list, which then is not the h1.
+        list={onPage && phone ? outlet : <ChatList titleLevel={onPage ? 2 : 1} />}
+        main={hasMain && !(onPage && phone) ? outlet : null}
+        {...(contact !== null && !phone ? { details: <ContactDetails username={contact} /> } : {})}
+        detailsOpen={!phone && detailsOpen}
+        onCloseDetails={() => setOpenFor(null)}
+      />
+      {phone && contact !== null && detailsOpen ? <ContactDetails username={contact} onClose={() => setOpenFor(null)} /> : null}
+    </>
   );
 }
 
-function ConversationPending(): JSX.Element {
-  const { username = '' } = useParams();
-  return <Pending title={username} />;
-}
-
-/** Pages of a signed-in account; otherwise the start page (sign-in, or the sign-up being resumed). */
-function SignedIn({ children }: { children: ReactNode }): JSX.Element {
+/**
+ * Everything under the frame. Signed in: the frame (and a path remembered from a sign-in redirect is opened from `/`).
+ * Otherwise only `/` exists: the sign-in, or the sign-up that is being resumed; the page asked for is remembered.
+ */
+function FrameGate(): JSX.Element {
   const { phase } = useSessionState();
-  return phase === 'signed_in' ? <>{children}</> : <Navigate to="/" replace />;
+  const { pathname, state } = useLocation();
+  if (phase === 'signed_in') {
+    const from = rememberedPath(state);
+    return pathname === '/' && from !== null ? <Navigate to={from} replace /> : <SignedInFrame />;
+  }
+  if (pathname !== '/') return <Navigate to="/" replace state={{ from: pathname }} />;
+  return phase === 'pending_signup' ? <Navigate to="/create" replace /> : <SignIn />;
 }
 
 /**
@@ -35,42 +98,15 @@ function SignedIn({ children }: { children: ReactNode }): JSX.Element {
  */
 export function AppRoutes(): JSX.Element {
   const { phase } = useSessionState();
-  const home =
-    phase === 'signed_in' ? (
-      <Pending title="Chats" />
-    ) : phase === 'pending_signup' ? (
-      <Navigate to="/create" replace />
-    ) : (
-      <SignIn />
-    );
   return (
     <Routes>
-      <Route path="/" element={home} />
+      <Route element={<FrameGate />}>
+        <Route index element={null} />
+        <Route path="/chats/:username" element={<ConversationRoute />} />
+        <Route path="/devices" element={<Devices />} />
+        <Route path="/settings" element={<Settings />} />
+      </Route>
       <Route path="/create" element={phase === 'signed_in' ? <Navigate to="/" replace /> : <CreateAccount />} />
-      <Route
-        path="/chats/:username"
-        element={
-          <SignedIn>
-            <ConversationPending />
-          </SignedIn>
-        }
-      />
-      <Route
-        path="/devices"
-        element={
-          <SignedIn>
-            <Pending title="Devices" />
-          </SignedIn>
-        }
-      />
-      <Route
-        path="/settings"
-        element={
-          <SignedIn>
-            <Pending title="Settings" />
-          </SignedIn>
-        }
-      />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

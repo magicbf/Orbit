@@ -13,9 +13,11 @@ type Filter = 'all' | 'unread';
 /**
  * The chat list pane (spec §4.6): header (logo, title, the "+" New chat button), the connection pill, a local search
  * by username, the All / Unread filters and one row per conversation, newest first (the session's order). The open
- * conversation is the one the route names. Assembling it with the conversation pane is the frame's job.
+ * conversation is the one the route names. `titleLevel` 2 when another page owns the screen's h1 (Devices or Settings
+ * beside the list). Assembling it with the conversation pane is the frame's job.
  */
-export function ChatList(): JSX.Element {
+export function ChatList({ titleLevel = 1 }: { titleLevel?: 1 | 2 } = {}): JSX.Element {
+  const Title = titleLevel === 1 ? 'h1' : 'h2';
   const session = useSession();
   const { conversations } = useSessionState();
   const open = useMatch('/chats/:username')?.params.username?.toLowerCase() ?? null;
@@ -75,9 +77,9 @@ export function ChatList(): JSX.Element {
       <div className="chat-list__top">
         <header className="chat-list__head">
           <Logo variant="mark" size={32} label="Orbit" />
-          <h1 id={titleId} className="chat-list__title">
+          <Title id={titleId} className="chat-list__title">
             Chats
-          </h1>
+          </Title>
           <Button ref={plus} variant="primary" icon aria-label="New chat" onClick={() => setCreating(true)}>
             <IconPlus />
           </Button>

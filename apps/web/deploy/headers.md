@@ -19,10 +19,12 @@ explicitly, and the header and the baked-in `<meta>` agree. A browser applies th
 intersects them, so the header can never widen what the meta forbids: the header CSP must be the same policy as the
 meta (plus `frame-ancestors 'none'`) or a stricter one.
 
-An empty `VITE_ORBIT_API` (API on the page's own origin) is not a supported deployment yet. The build would then carry
-`connect-src 'self'` only, and `client-core`'s fetch transport opens its WebSocket with `new URL(base)` on the
-configured base (`packages/client-core/src/fetch-transport.ts`), which throws for an empty or relative base. Task 15
-resolves this.
+An empty `VITE_ORBIT_API` (API on the page's own origin, for example behind the same reverse proxy) is supported: the
+app resolves an empty or path-only value against `location.origin` before it builds the client, so the fetch transport
+and its WebSocket address get an absolute URL. The build then carries `connect-src 'self'` only. In current browsers
+that also covers the WebSocket to the same host (`ws:` and `wss:`, CSP Level 3), so no origin has to be listed. The
+absolute origin remains the recommended build: the policy then names the API and its `wss:` twin explicitly and does not
+depend on that CSP3 behaviour, and an API on another origin always needs it.
 
 `'wasm-unsafe-eval'` is there for libsodium's WebAssembly; there is no `'unsafe-inline'` and no `'unsafe-eval'`.
 
