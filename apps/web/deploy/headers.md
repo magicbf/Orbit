@@ -14,8 +14,15 @@ X-Content-Type-Options: nosniff
 Permissions-Policy: camera=(), microphone=(), geolocation=()
 ```
 
-If the API is served from the page's own origin (`VITE_ORBIT_API` empty), the build's `connect-src` is `'self'`; add
-the page's own `wss://<host>` to the header too, because not every browser lets `'self'` cover WebSockets.
+Build with `VITE_ORBIT_API` set to the absolute API origin. The CSP then lists that origin and its `wss:` twin
+explicitly, and the header and the baked-in `<meta>` agree. A browser applies the header and the meta together and
+intersects them, so the header can never widen what the meta forbids: the header CSP must be the same policy as the
+meta (plus `frame-ancestors 'none'`) or a stricter one.
+
+An empty `VITE_ORBIT_API` (API on the page's own origin) is not a supported deployment yet. The build would then carry
+`connect-src 'self'` only, and `client-core`'s fetch transport opens its WebSocket with `new URL(base)` on the
+configured base (`packages/client-core/src/fetch-transport.ts`), which throws for an empty or relative base. Task 15
+resolves this.
 
 `'wasm-unsafe-eval'` is there for libsodium's WebAssembly; there is no `'unsafe-inline'` and no `'unsafe-eval'`.
 
