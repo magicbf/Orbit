@@ -193,6 +193,8 @@ test('create account: Back on the authenticator and recovery steps does not lose
   const name = uniqueName('gus');
   await page.goto('/');
   await page.getByRole('link', { name: 'Create account' }).click();
+  // The sign-in form has Username and Password fields too: wait for the route to change before filling in.
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
   await page.getByLabel('Username').fill(name);
   await page.getByLabel('Password', { exact: true }).fill('a long enough password');
   await page.getByLabel('Repeat password').fill('a long enough password');

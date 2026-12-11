@@ -52,7 +52,9 @@ export function createFetchTransport(baseUrl: string, opts: FetchTransportOption
     try {
       const work = (async (): Promise<TransportResponse> => {
         const res = await fetchImpl(base + req.path, init);
-        const body = res.status === 204 ? undefined : parseBody(await res.text());
+        // Read every response to its end, a 204 too: Chromium can report an unread one as cancelled (ERR_ABORTED).
+        const text = await res.text();
+        const body = res.status === 204 ? undefined : parseBody(text);
         const retryAfterSeconds = parseRetryAfter(res.headers.get('retry-after'));
         return retryAfterSeconds === undefined
           ? { status: res.status, body }
