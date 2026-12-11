@@ -404,6 +404,7 @@ describe('recovery-code reset', () => {
         backup: '',
         backupVersion: 1,
         deviceListVersion: 1,
+        nextDeviceId: 0,
       };
       const res = await finish(app, finishBody(fake, clock));
       expect(res.status).toBe(401);

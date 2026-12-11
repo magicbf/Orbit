@@ -215,7 +215,8 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
 
   // Decrypted but not acceptable: nothing is written, so the ratchet and the one-time prekey stay as they were.
   const content = decodeContent(d.plaintext);
-  if (content === null) return drop('unsupported');
+  // A backup_key is not handled yet (plan 06 task 12): it is dropped like any other unsupported content.
+  if (content === null || content.kind !== 'text') return drop('unsupported');
 
   const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;

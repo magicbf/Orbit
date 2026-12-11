@@ -22,6 +22,7 @@ export const ERROR_TEXTS: Record<ErrorCode | OrbitErrorCode, string> = {
   not_found: 'That could not be found. Check the username and try again.',
   queue_full: 'Their inbox is full right now. Try again later.',
   busy: 'The server is busy. Try again in a moment.',
+  forbidden: 'This device is not allowed to do that.',
   internal: 'The server ran into a problem. Try again in a moment.',
   network: 'You are offline or the server cannot be reached. Check your connection and try again.',
   identity_changed: 'This contact’s key changed. Review the new key before you continue.',

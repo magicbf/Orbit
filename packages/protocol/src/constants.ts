@@ -23,6 +23,9 @@ export const LIMITS = {
   maxMessagesPerSend: 64,
   maxAckIds: 100,
   envelopeTtlMs: 2592000000,
+  maxLinkBundleBytes: 1_048_576,
+  linkTtlMs: 600_000,
+  maxOpenLinkRequests: 5,
 } as const;
 
 /** WebSocket close codes. */

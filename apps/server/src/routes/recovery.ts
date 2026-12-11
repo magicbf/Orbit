@@ -73,7 +73,8 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
   app.post<{ Body: RecoveryStartRequest }>(
     '/v1/recovery/start',
     { schema: { body: schemas.recoveryStart } },
-    async (req): Promise<RecoveryStartResponse> => {
+    // TODO(plan 06 task 3): reply with nextDeviceId; until then the type omits it.
+    async (req): Promise<Omit<RecoveryStartResponse, 'nextDeviceId'>> => {
       const body = req.body;
       // Structure first: a malformed key is 400 whatever the account.
       const recoveryAuthKey = b64in(body.recoveryAuthKey, LIMITS.keyBytes);
