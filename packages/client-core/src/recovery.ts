@@ -231,8 +231,8 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
   if ((await core.store.get(keys.awaitingIdentity)) !== undefined) throw new OrbitError('invalid_state');
 
   const listVersion = r.deviceListVersion + 1;
-  // A server may not answer below the own-list mark the backup holds (a rollback of the list).
-  if (listVersion <= r.backup.ownListVersion) throw new OrbitError('bad_response');
+  // A server may not answer below the own-list mark the backup or this store holds (a rollback of the list).
+  if (listVersion <= Math.max(r.backup.ownListVersion, account?.ownListVersion ?? 0)) throw new OrbitError('bad_response');
   const identity = identityFromPrivateKey(fromBase64Url(r.backup.identityPrivateKey));
 
   const salt = randomBytes(LIMITS.saltBytes);
@@ -251,45 +251,52 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
   merged.content.identityPrivateKey = r.backup.identityPrivateKey;
   const backup = toBase64Url(encryptBackup(r.backupKey, encodeBackup(merged.content)));
 
-  const session = await core.api.recoveryFinish({
-    username: r.username,
-    recoveryAuthKey: toBase64Url(r.recoveryAuthKey),
-    newSalt: toBase64Url(salt),
-    newAuthKey: authKey,
-    code: a.code,
-    signedPreKey: gen.putKeysRequest.signedPreKey!,
-    oneTimePreKeys: gen.putKeysRequest.oneTimePreKeys!,
-    signedDeviceList: { username: r.username, version: listVersion, deviceIds: signedList.list.deviceIds, signature: toBase64Url(signedList.signature) },
-    backup,
-    backupBaseVersion: r.backupVersion,
-  });
-  // The list just signed names `nextDeviceId`; any other id would leave this device outside its own list.
-  if (session.deviceId !== r.nextDeviceId) throw new OrbitError('bad_response');
+  // From the post on, the server may have reset and consumed the authenticator code. Only a refused code (a typo)
+  // leaves the begun state usable; any other outcome ends it, and the next attempt starts again at `recoverBegin`.
+  try {
+    const session = await core.api.recoveryFinish({
+      username: r.username,
+      recoveryAuthKey: toBase64Url(r.recoveryAuthKey),
+      newSalt: toBase64Url(salt),
+      newAuthKey: authKey,
+      code: a.code,
+      signedPreKey: gen.putKeysRequest.signedPreKey!,
+      oneTimePreKeys: gen.putKeysRequest.oneTimePreKeys!,
+      signedDeviceList: { username: r.username, version: listVersion, deviceIds: signedList.list.deviceIds, signature: toBase64Url(signedList.signature) },
+      backup,
+      backupBaseVersion: r.backupVersion,
+    });
+    // The list just signed names `nextDeviceId`; any other id would leave this device outside its own list.
+    if (session.deviceId !== r.nextDeviceId) throw new OrbitError('bad_response');
 
-  const next: AccountRecord = {
-    v: 1,
-    username: r.username,
-    identityPrivateKey: r.backup.identityPrivateKey,
-    deviceId: session.deviceId,
-    token: session.token,
-    setup: 'complete',
-    nextSignedPreKeyId: gen.nextSignedPreKeyId,
-    nextOneTimePreKeyId: gen.nextOneTimePreKeyId,
-    leftoverDeviceId: null,
-    backupVersion: r.backupVersion + 1,
-    ownListVersion: merged.content.ownListVersion,
-    backupKey: toBase64Url(r.backupKey),
-  };
-  const ops = [
-    put(keys.account, next),
-    put(keys.signedPreKey(gen.signed.id), gen.signed),
-    ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
-    ...restoredContacts({ ...merged.content, contacts: merged.contactsToAdd }, now).map((c) => {
-      const existing = local.find((s) => s.username === c.username);
-      // A record that only lacked a pin keeps its counters and history.
-      return put(keys.contact(c.username), existing === undefined ? c : { ...existing, identityKey: c.identityKey, state: 'trusted', changedKey: null, updatedAt: now });
-    }),
-  ];
-  await core.store.batch(ops);
+    const next: AccountRecord = {
+      v: 1,
+      username: r.username,
+      identityPrivateKey: r.backup.identityPrivateKey,
+      deviceId: session.deviceId,
+      token: session.token,
+      setup: 'complete',
+      nextSignedPreKeyId: gen.nextSignedPreKeyId,
+      nextOneTimePreKeyId: gen.nextOneTimePreKeyId,
+      leftoverDeviceId: null,
+      backupVersion: r.backupVersion + 1,
+      ownListVersion: merged.content.ownListVersion,
+      backupKey: toBase64Url(r.backupKey),
+    };
+    const ops = [
+      put(keys.account, next),
+      put(keys.signedPreKey(gen.signed.id), gen.signed),
+      ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
+      ...restoredContacts({ ...merged.content, contacts: merged.contactsToAdd }, now).map((c) => {
+        const existing = local.find((s) => s.username === c.username);
+        // A record that only lacked a pin keeps its counters and history.
+        return put(keys.contact(c.username), existing === undefined ? c : { ...existing, identityKey: c.identityKey, state: 'trusted', changedKey: null, updatedAt: now });
+      }),
+    ];
+    await core.store.batch(ops);
+  } catch (e) {
+    if (!(e instanceof OrbitError && e.code === 'invalid_credentials')) begun.delete(core);
+    throw e;
+  }
   begun.delete(core);
 }

@@ -313,4 +313,35 @@ describe('recovery R2', () => {
     await c.client.account.recoverFinish({ password: 'pw-yy', code: world.nextTotp(second.totp.secret) });
     expect((await c.client.account.status()).state).toBe('signed_in');
   });
+
+  it('a local own-list mark above the server list is bad_response at finish and posts nothing', async () => {
+    const { old, recoveryCode } = await oldDevice('r2l');
+    await old.client.account.logout();
+    const a = (await loadAccount(old.store))!;
+    await old.store.batch([put(keys.account, { ...a, ownListVersion: 99 })]);
+    const { totp } = await old.client.account.recoverBegin({ username: old.username, recoveryCode });
+    let posted = 0;
+    const real = old.core.api.recoveryFinish.bind(old.core.api);
+    old.core.api.recoveryFinish = (r) => {
+      posted++;
+      return real(r);
+    };
+    expect(await code(old.client.account.recoverFinish({ password: 'pw-zz', code: world.nextTotp(totp.secret) }))).toBe('bad_response');
+    expect(posted).toBe(0);
+    expect((await old.client.account.status()).state).toBe('signed_out');
+  });
+
+  it('a failure after the post ends the begun recovery; begin then finish succeeds', async () => {
+    const { old, recoveryCode } = await oldDevice('r2f');
+    const c = await fresh(old);
+    const first = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
+    c.store.failBatch((ops) => ops.some((o) => o.key === keys.account));
+    expect(await code(c.client.account.recoverFinish({ password: 'pw-aa', code: world.nextTotp(first.totp.secret) }))).toBe('not_orbit_error');
+    expect(Object.keys(await c.store.snapshot())).toEqual([]);
+    // The authenticator code is spent on the server; a retry without begin is invalid_state, not a typo.
+    expect(await code(c.client.account.recoverFinish({ password: 'pw-aa', code: world.nextTotp(first.totp.secret) }))).toBe('invalid_state');
+    const second = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
+    await c.client.account.recoverFinish({ password: 'pw-bb', code: world.nextTotp(second.totp.secret) });
+    expect((await c.client.account.status()).state).toBe('signed_in');
+  });
 });

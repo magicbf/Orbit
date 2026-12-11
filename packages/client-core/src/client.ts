@@ -53,7 +53,10 @@ export interface OrbitClient {
     recoverBegin(a: { username: string; recoveryCode: string }): Promise<{ totp: { secret: string; otpauthUri: string } }>;
     /**
      * Recovery R2, step 2 (`invalid_state` without a begun recovery): sets the new password with a code from the new
-     * authenticator, publishes a list holding only this device (the others are signed out) and signs in.
+     * authenticator, publishes a list holding only this device (the others are signed out) and signs in. A refused
+     * code (`invalid_credentials`) keeps the begun recovery for a retry. Any other failure after the request was sent
+     * (lost reply, bad answer, failed write) ends it: the code may be spent, so the next finish is `invalid_state` and
+     * the caller starts again at `recoverBegin` (the recovery code stays valid and issues a fresh authenticator).
      */
     recoverFinish(a: { password: string; code: string }): Promise<void>;
     /** Signed in only: keeps the backup key of `recoveryCode` (`invalid_recovery_code` if it does not open the backup) and marks the backup pending. */
