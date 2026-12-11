@@ -1,0 +1,251 @@
+import { useEffect, useRef, useState, type FormEvent, type JSX } from 'react';
+import { describeError } from '../app/errors';
+import { useSession } from '../app/hooks';
+import { Button } from '../ui/Button';
+import { TextField } from '../ui/TextField';
+import { StateScreen } from './StateScreen';
+
+/** How often the approval is looked for while the screen is visible. */
+const POLL_MS = 2500;
+
+type Stage = 'requesting' | 'ready' | 'request_failed' | 'stalled';
+
+/** The code group by group, each character on its own, so a screen reader spells it ("K 7 M 2, Q X 4 P, 9 W N D"). */
+function spelled(code: string): string {
+  return code
+    .split('-')
+    .map((group) => [...group].join(' '))
+    .join(', ');
+}
+
+function codeOf(err: unknown): string | null {
+  return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'OrbitError' ? String((err as { code?: unknown }).code) : null;
+}
+
+/**
+ * "Link this browser" (spec §4.4): this browser signed in without the account's identity (`awaiting_identity`). It shows
+ * a link code to type on a device that is signed in (Devices, Link a device), waits for that device to approve, and
+ * offers the recovery code instead. Either way the session reads the account again (`boot()`) and the chat list opens.
+ *
+ * The link code lives only in this component's state, and the recovery code only in its input (read when the form is
+ * sent, cleared after). Leaving the screen cancels the link request.
+ */
+export function LinkThisBrowser(): JSX.Element {
+  const session = useSession();
+  const [code, setCode] = useState<string | null>(null);
+  const [stage, setStage] = useState<Stage>('requesting');
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const recoveryRef = useRef<HTMLInputElement>(null);
+  // A restore or sign-out in flight: the poll waits (the client serialises calls, and a poll must not race a sign-out).
+  const working = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    titleRef.current?.focus();
+  }, []);
+
+  // One link request per attempt; leaving (or asking again) forgets it.
+  useEffect(() => {
+    let current = true;
+    setStage('requesting');
+    setCode(null);
+    setError(null);
+    session.client.link.request().then(
+      (r) => {
+        if (!current) return;
+        setCode(r.code);
+        setStage('ready');
+      },
+      (err: unknown) => {
+        if (!current) return;
+        setError(describeError(err));
+        setStage('request_failed');
+      },
+    );
+    return () => {
+      current = false;
+      session.client.link.cancel();
+    };
+  }, [session, attempt]);
+
+  // The session reads the account again: linked (or restored) opens the app. Failing that, say so.
+  const enter = async (): Promise<void> => {
+    try {
+      await session.boot();
+    } catch (err) {
+      if (mounted.current) setError(describeError(err));
+    }
+  };
+
+  // Poll while a code is shown. A network failure is waited out; any other failure ends the request: the status is read
+  // (a poll that failed after storing leaves the account signed in), and if the browser still awaits, a new code is offered.
+  useEffect(() => {
+    if (stage !== 'ready') return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (): void => {
+      timer = setTimeout(() => void tick(), POLL_MS);
+    };
+    const tick = async (): Promise<void> => {
+      if (stopped) return;
+      if (working.current || !session.isVisible()) {
+        schedule();
+        return;
+      }
+      try {
+        const result = await session.client.link.poll();
+        if (stopped) return;
+        if (result === 'linked') {
+          await enter();
+          return;
+        }
+      } catch (err) {
+        if (stopped) return;
+        if (codeOf(err) === 'network') {
+          schedule();
+          return;
+        }
+        await enter();
+        if (mounted.current && !stopped) {
+          setError(describeError(err));
+          setStage('stalled');
+        }
+        return;
+      }
+      schedule();
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+    // `enter` only reads `session` and refs.
+  }, [stage, session]);
+
+  useEffect(() => {
+    if (recovering) recoveryRef.current?.focus();
+  }, [recovering]);
+
+  const showRecovery = (on: boolean): void => {
+    setError(stage === 'request_failed' || stage === 'stalled' ? error : null);
+    setRecovering(on);
+  };
+
+  const restore = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
+    e.preventDefault();
+    const field = recoveryRef.current;
+    const recoveryCode = field?.value ?? '';
+    if (working.current || recoveryCode.trim() === '') return;
+    working.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await session.client.account.restore({ recoveryCode });
+    } catch (err) {
+      working.current = false;
+      if (mounted.current) {
+        setBusy(false);
+        setError(describeError(err));
+        // The field stays as typed, to correct it; focus stays in it (it is read-only while busy, so it may have lost it).
+        window.setTimeout(() => recoveryRef.current?.focus(), 0);
+      }
+      return;
+    }
+    if (field !== null) field.value = '';
+    await enter();
+    working.current = false;
+    if (mounted.current) setBusy(false);
+  };
+
+  const signOut = async (): Promise<void> => {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await session.client.account.logout();
+      await session.boot();
+    } catch (err) {
+      if (mounted.current) setError(describeError(err));
+    }
+    working.current = false;
+    if (mounted.current) setBusy(false);
+  };
+
+  return (
+    <StateScreen title="Link this browser" titleRef={titleRef}>
+      {recovering ? (
+        <form className="link-browser__form" noValidate onSubmit={(e) => void restore(e)}>
+          <p>Type the recovery code you saved when you created this account.</p>
+          <TextField
+            ref={recoveryRef}
+            label="Recovery code"
+            name="recovery-code"
+            type="text"
+            readOnly={busy}
+            autoComplete="off"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="go"
+          />
+          <Button type="submit" variant="primary" block busy={busy}>
+            {busy ? 'Restoring…' : 'Restore'}
+          </Button>
+          <Button variant="ghost" block disabled={busy} onClick={() => showRecovery(false)}>
+            Use a link code instead
+          </Button>
+        </form>
+      ) : (
+        <>
+          <p>On a device where you're signed in, open Devices → Link a device and type this code.</p>
+          {code === null ? (
+            stage === 'requesting' ? (
+              <p>Getting a code…</p>
+            ) : null
+          ) : (
+            <div role="group" aria-label={`Link code: ${spelled(code)}`} className="link-browser__code">
+              <span aria-hidden="true">{code}</span>
+            </div>
+          )}
+          {stage === 'ready' ? <p role="status">Waiting for approval…</p> : null}
+          {stage === 'request_failed' ? (
+            <Button variant="primary" onClick={() => setAttempt((n) => n + 1)}>
+              Try again
+            </Button>
+          ) : null}
+          {stage === 'stalled' ? (
+            <Button variant="primary" onClick={() => setAttempt((n) => n + 1)}>
+              Get a new code
+            </Button>
+          ) : null}
+          <Button variant="ghost" disabled={busy} onClick={() => showRecovery(true)}>
+            Use your recovery code instead
+          </Button>
+        </>
+      )}
+      {error === null ? null : (
+        <p role="alert" className="link-browser__error">
+          {error}
+        </p>
+      )}
+      <p className="state-screen__note">Without another signed-in device or your recovery code, this account can't be opened here.</p>
+      <div className="state-screen__actions">
+        <Button variant="secondary" busy={busy} onClick={() => void signOut()}>
+          Sign out
+        </Button>
+      </div>
+    </StateScreen>
+  );
+}

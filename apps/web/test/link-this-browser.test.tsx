@@ -1,0 +1,176 @@
+import { act, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ERROR_TEXTS } from '../src/app/errors';
+import { AppRoutes } from '../src/app/routes';
+import { FakeClient } from '../src/test-support/fake-client';
+import { renderWithSession, type RenderWithSessionOptions } from '../src/test-support/render';
+
+const CODE = 'K7M2-QX4P-9WND';
+const POLL_MS = 2500;
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function open(opts: RenderWithSessionOptions & { poll?: Parameters<FakeClient['scriptLinkPoll']> } = {}) {
+  const { poll = [], ...rest } = opts;
+  const client = rest.client ?? new FakeClient({ username: 'maya', state: 'awaiting_identity' });
+  client.scriptLinkCode(CODE);
+  client.scriptLinkPoll(...poll);
+  const view = renderWithSession(<AppRoutes />, { ...rest, client });
+  await act(() => view.session.boot());
+  return view;
+}
+
+const methods = (c: FakeClient): string[] => c.calls.map((x) => x.method);
+const tick = async (ms: number): Promise<void> => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+
+describe('Link this browser', () => {
+  it.each(['/', '/chats/bob', '/devices', '/settings', '/create', '/nowhere'])('shows the screen at %s', async (route) => {
+    await open({ route });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Link this browser' })).toBeInTheDocument();
+  });
+
+  it('shows the code the client returned, with a group-by-group label and the instruction', async () => {
+    const { client } = await open();
+    expect(await screen.findByText(CODE)).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Link code: K 7 M 2, Q X 4 P, 9 W N D' })).toBeInTheDocument();
+    expect(screen.getByText("On a device where you're signed in, open Devices → Link a device and type this code.")).toBeInTheDocument();
+    expect(screen.getByText("Without another signed-in device or your recovery code, this account can't be opened here.")).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting');
+    expect(methods(client).filter((m) => m === 'link.request')).toHaveLength(1);
+  });
+
+  it('takes focus on the heading when it appears', async () => {
+    await open();
+    await screen.findByText(CODE);
+    expect(screen.getByRole('heading', { level: 1, name: 'Link this browser' })).toHaveFocus();
+  });
+
+  it('keeps the code out of storage and the URL', async () => {
+    await open();
+    await screen.findByText(CODE);
+    const bare = CODE.replaceAll('-', '');
+    for (const s of [localStorage, sessionStorage]) {
+      for (let i = 0; i < s.length; i += 1) {
+        const k = s.key(i)!;
+        expect(`${k}=${s.getItem(k)}`).not.toContain(bare);
+        expect(`${k}=${s.getItem(k)}`).not.toContain(CODE);
+      }
+    }
+    expect(window.location.href).not.toContain(bare);
+    expect(window.location.href).not.toContain(CODE);
+  });
+
+  it('polls every 2.5 s and boots into the chat list when the third poll says linked', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const { client, session } = await open({ poll: ['waiting', 'waiting', 'linked'] });
+    await tick(0);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    await tick(POLL_MS - 1);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(0);
+    await tick(1);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(1);
+    await tick(POLL_MS);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(2);
+    expect(session.getSnapshot().phase).toBe('awaiting_identity');
+    await tick(POLL_MS);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(3);
+    expect(session.getSnapshot().phase).toBe('signed_in');
+    expect(screen.getByRole('heading', { level: 1, name: 'Chats' })).toBeInTheDocument();
+    await tick(POLL_MS * 3);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(3);
+  });
+
+  it('a network failure while polling is ignored and polling goes on', async () => {
+    vi.useFakeTimers();
+    const { client, session } = await open({ poll: [{ fail: 'network' }, 'linked'] });
+    await tick(POLL_MS * 2);
+    expect(methods(client).filter((m) => m === 'link.poll')).toHaveLength(2);
+    expect(session.getSnapshot().phase).toBe('signed_in');
+  });
+
+  it('a poll that fails after storing boots in; any other failure boots, stops polling and offers a new code', async () => {
+    vi.useFakeTimers();
+    const stored = await open({ poll: [{ linkedThenFail: 'bad_response' }] });
+    await tick(POLL_MS);
+    expect(stored.session.getSnapshot().phase).toBe('signed_in');
+    stored.unmount();
+
+    const failed = await open({ client: new FakeClient({ username: 'maya', state: 'awaiting_identity' }), poll: [{ fail: 'invalid_state' }] });
+    await tick(POLL_MS);
+    expect(failed.session.getSnapshot().phase).toBe('awaiting_identity');
+    expect(screen.getByRole('alert')).toHaveTextContent(ERROR_TEXTS.invalid_state);
+    const polls = methods(failed.client).filter((m) => m === 'link.poll').length;
+    await tick(POLL_MS * 3);
+    expect(methods(failed.client).filter((m) => m === 'link.poll')).toHaveLength(polls);
+    vi.useRealTimers();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Get a new code' }));
+    expect(methods(failed.client).filter((m) => m === 'link.request')).toHaveLength(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('the recovery code field restores: a wrong code shows the copy and keeps focus, the right one boots in', async () => {
+    const user = userEvent.setup();
+    const { client, session } = await open();
+    await screen.findByText(CODE);
+    expect(screen.queryByLabelText('Recovery code')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Use your recovery code instead' }));
+    const field = screen.getByLabelText('Recovery code');
+    expect(field).toHaveFocus();
+
+    await user.type(field, 'WRONG-CODE');
+    await user.click(screen.getByRole('button', { name: 'Restore' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(ERROR_TEXTS.invalid_recovery_code);
+    expect(screen.getByLabelText('Recovery code')).toHaveFocus();
+    expect(session.getSnapshot().phase).toBe('awaiting_identity');
+
+    await user.clear(field);
+    await user.type(field, 'orbt-7k2m-qx4p-9wnd-3hva-lc8r{Enter}');
+    await waitFor(() => expect(session.getSnapshot().phase).toBe('signed_in'));
+    const restores = client.calls.filter((c) => c.method === 'account.restore');
+    expect(restores.map((c) => c.args)).toEqual([[{ recoveryCode: 'WRONG-CODE' }], [{ recoveryCode: 'orbt-7k2m-qx4p-9wnd-3hva-lc8r' }]]);
+  });
+
+  it('can go back from the recovery field to the code', async () => {
+    const user = userEvent.setup();
+    await open();
+    await user.click(await screen.findByRole('button', { name: 'Use your recovery code instead' }));
+    await user.click(screen.getByRole('button', { name: 'Use a link code instead' }));
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Recovery code')).not.toBeInTheDocument();
+  });
+
+  it('Sign out signs out and shows the sign-in screen', async () => {
+    const user = userEvent.setup();
+    const { client } = await open();
+    await user.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Welcome back' })).toBeInTheDocument();
+    expect(methods(client)).toContain('account.logout');
+  });
+
+  it('leaving cancels the link request and stops polling', async () => {
+    vi.useFakeTimers();
+    const { client, unmount } = await open();
+    await tick(0);
+    unmount();
+    expect(methods(client)).toContain('link.cancel');
+    await tick(POLL_MS * 3);
+    expect(methods(client)).not.toContain('link.poll');
+  });
+
+  it('shows the error when the request fails, and asks again on Try again', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'maya', state: 'awaiting_identity' });
+    client.failNext('link.request', 'network');
+    await open({ client });
+    expect(await screen.findByRole('alert')).toHaveTextContent(ERROR_TEXTS.network);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(CODE)).toBeInTheDocument();
+  });
+});

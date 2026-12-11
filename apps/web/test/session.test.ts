@@ -76,6 +76,19 @@ describe('session', () => {
     expect(methods(t.client)).not.toContain('start');
   });
 
+  it('boot awaiting_identity enters that phase with the username, starts nothing, and a later boot reads the linked account', async () => {
+    const t = setup({ client: new FakeClient({ username: 'alice', state: 'awaiting_identity' }) });
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'awaiting_identity', username: 'alice', conversations: [] });
+    expect(methods(t.client)).not.toContain('start');
+    t.client.scriptLinkPoll('linked');
+    await t.client.link.request();
+    await t.client.link.poll();
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_in', username: 'alice' });
+    expect(methods(t.client)).toContain('start');
+  });
+
   it('an incoming message for another conversation raises unread and unreadTotal; for the open one it does not and marks it read', async () => {
     const t = setup();
     t.client.seed('carol', [{ direction: 'in', body: 'earlier' }]);

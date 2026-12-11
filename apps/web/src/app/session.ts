@@ -5,7 +5,7 @@ import type { LastReadStore } from './last-read';
 
 export type { LastReadStore } from './last-read';
 
-export type Phase = 'booting' | 'signed_out' | 'pending_signup' | 'signed_in' | 'other_tab' | 'storage_unreadable';
+export type Phase = 'booting' | 'signed_out' | 'pending_signup' | 'awaiting_identity' | 'signed_in' | 'other_tab' | 'storage_unreadable';
 
 export interface ConversationView {
   username: string;
@@ -576,6 +576,9 @@ export function createSession(deps: SessionDeps): Session {
         startClient();
       } else if (status.state === 'pending_signup') {
         enter('pending_signup');
+      } else if (status.state === 'awaiting_identity') {
+        // Signed in on this device, the identity still to come (a link or the recovery code): nothing is started.
+        enter('awaiting_identity', status.username);
       } else {
         enter('signed_out', status.username);
       }
