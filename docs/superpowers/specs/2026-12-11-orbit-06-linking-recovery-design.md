@@ -1,6 +1,6 @@
 # Orbit plan 06: linking and recovery (design)
 
-Status: draft for the owner's review, 2026-12-11.
+Status: approved by the owner, 2026-12-11.
 Parent spec: `2026-12-08-orbit-design.md` §5.3 to §5.5. Protocol reference: `docs/protocol.md` (§8 server, §10 client).
 
 ## 1. Intent
@@ -136,7 +136,8 @@ unchanged.
 
 1. It decrypts the bundle.
 2. It checks that the identity private key matches the account's public identity key. The public key is read from a
-   verified source: the server's `GET /v1/devices` list must verify under it, and it must name this device.
+   verified source: the server's `GET /v1/devices` list must verify under it, at a version not below the bundle's
+   high-water mark. (The list does not name this device yet: the device adds itself in the next step.)
 3. It stores the identity, contacts, backup key and high-water mark in one batch, and continues with the normal
    login completion (§10.7): keys upload, then it publishes a list that adds itself. It may, because it now holds
    the identity key: the approver's check of the code is what made that safe.
