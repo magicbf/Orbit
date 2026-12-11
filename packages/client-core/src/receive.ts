@@ -258,7 +258,10 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
   };
   const updated: ContactRecord = { ...contact, lastMessage: { at, id: content.id } };
   // A sync copy never touches the pin of the conversation's contact.
-  if (!own && updated.identityKey === null) updated.identityKey = remoteKeyText;
+  if (!own && updated.identityKey === null) {
+    updated.identityKey = remoteKeyText;
+    updated.updatedAt = now;
+  }
 
   const message = toMessage(record);
   return {
@@ -281,7 +284,7 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
     return {
       outcome: 'held',
       ops: [],
-      contacts: [{ ...contact, state: 'changed', changedKey: newKey }],
+      contacts: [{ ...contact, state: 'changed', changedKey: newKey, updatedAt: now }],
       after: (c) => c.events.emit('identityChanged', { username }),
       keepsHeld: existing.key,
     };
@@ -294,6 +297,7 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
   const updated: ContactRecord = {
     ...contact,
     state: 'changed',
+    updatedAt: now,
     changedKey: newKey,
     heldCount: contact.heldCount + 1,
     nextHeld: contact.nextHeld + 1,

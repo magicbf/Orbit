@@ -1,5 +1,7 @@
 import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { toBase64Url } from '@orbit/crypto';
+import { Api } from '../src/api';
 import { OrbitError } from '../src/errors';
 import { keys, loadAccount } from '../src/state';
 import type { TransportResponse } from '../src/types';
@@ -295,5 +297,82 @@ describe('hostile server', () => {
       await expect.poll(async () => (await a.client.messages(to.username)).at(-1)?.status, { ...WAIT, message: label }).toBe('sent');
       await expect.poll(async () => (await a.store.list(keys.outboxPrefix)).length, { ...WAIT, message: label }).toBe(0);
     }
+  });
+});
+
+describe('hostile server: plan 06 api calls', () => {
+  const b = (n: number, len = 32): string => toBase64Url(new Uint8Array(len).fill(n));
+  const totp = { secret: 'S', otpauthUri: 'otpauth://x' };
+  const calls: [string, (api: Api) => Promise<unknown>, unknown][] = [
+    ['getBackup', (a) => a.getBackup(), { backup: b(1), version: 2 }],
+    ['putBackup', (a) => a.putBackup(new Uint8Array(4), 1), { version: 2 }],
+    ['putRecovery', (a) => a.putRecovery({ currentAuthKey: b(1), newRecoveryAuthKey: b(2), backup: b(3), baseVersion: 1 }), { version: 2 }],
+    [
+      'recoveryStart',
+      (a) => a.recoveryStart({ username: 'x', recoveryAuthKey: b(1) }),
+      { totp, backup: b(1), backupVersion: 1, deviceListVersion: 1, nextDeviceId: 2 },
+    ],
+    ['recoveryFinish', (a) => a.recoveryFinish({} as never), { token: b(1), deviceId: 2 }],
+    ['linkRequests', (a) => a.linkRequests(), { requests: [{ deviceId: 2, publicKey: b(1), mac: b(2), createdAt: 5 }] }],
+    ['linkBundle', (a) => a.linkBundle(), { bundle: b(1, 40) }],
+  ];
+
+  function api(respond: () => TransportResponse): Api {
+    return new Api(
+      {
+        request: async () => respond(),
+        connect: () => {
+          throw new Error('unused');
+        },
+      },
+      async () => 'tok',
+      () => {},
+    );
+  }
+
+  /** A reply with one field replaced. */
+  function mutate(good: unknown, field: string, value: unknown): unknown {
+    const o = JSON.parse(JSON.stringify(good)) as Record<string, unknown>;
+    if (field === 'requests.0.mac') (o['requests'] as Record<string, unknown>[])[0]!['mac'] = value;
+    else if (field === 'requests.0.publicKey') (o['requests'] as Record<string, unknown>[])[0]!['publicKey'] = value;
+    else o[field] = value;
+    return o;
+  }
+
+  it('accepts the well-formed reply', async () => {
+    for (const [name, call, good] of calls) await expect(call(api(() => ({ status: 200, body: good }))), name).resolves.toBeDefined();
+  });
+
+  it('rejects wrong field types, wrong lengths and garbage', async () => {
+    const bad: Record<string, [string, unknown][]> = {
+      getBackup: [['backup', 7], ['version', '2'], ['version', -1], ['backup', 'a b']],
+      putBackup: [['version', '2'], ['version', 1.5]],
+      putRecovery: [['version', null]],
+      recoveryStart: [['backup', 7], ['nextDeviceId', '2'], ['nextDeviceId', 2 ** 32], ['totp', 'x'], ['backupVersion', -1]],
+      recoveryFinish: [['token', b(1, 31)], ['deviceId', '2']],
+      linkRequests: [['requests', {}], ['requests.0.publicKey', b(1, 31)], ['requests.0.mac', b(1, 33)], ['requests.0.mac', 5]],
+      linkBundle: [['bundle', 7], ['bundle', ''], ['bundle', 'a b']],
+    };
+    for (const [name, call, good] of calls) {
+      for (const [field, value] of bad[name]!) {
+        await rejectsWith(call(api(() => ({ status: 200, body: mutate(good, field, value) }))), 'bad_response', `${name} ${field}`);
+      }
+      for (const body of [null, [], 'x', {}]) {
+        await rejectsWith(call(api(() => ({ status: 200, body }))), 'bad_response', `${name} ${JSON.stringify(body)}`);
+      }
+      await rejectsWith(call(api(() => ({ status: 500, body: { error: 'nonsense' } }))), 'bad_response', `${name} garbage status`);
+    }
+  });
+
+  it('postLinkRequest and putLinkBundle reject a garbage error status', async () => {
+    const garbage = (): TransportResponse => ({ status: 418, body: 'teapot' });
+    await rejectsWith(api(garbage).postLinkRequest({ publicKey: b(1), mac: b(2) }), 'bad_response', 'postLinkRequest');
+    await rejectsWith(api(garbage).putLinkBundle(2, new Uint8Array(3)), 'bad_response', 'putLinkBundle');
+  });
+
+  it('linkBundle answers null for 404, putLinkBundle link_not_found', async () => {
+    const notFound = (): TransportResponse => ({ status: 404, body: { error: 'not_found' } });
+    expect(await api(notFound).linkBundle()).toBeNull();
+    await rejectsWith(api(notFound).putLinkBundle(2, new Uint8Array(3)), 'link_not_found', 'putLinkBundle');
   });
 });

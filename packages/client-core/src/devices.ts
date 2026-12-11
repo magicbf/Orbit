@@ -1,5 +1,5 @@
 import { LIMITS } from '@orbit/protocol';
-import { republish, verifiedList } from './account';
+import { readOwnList, republish } from './account';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { storedIdentity } from './prekeys';
@@ -23,7 +23,7 @@ export async function listDevices(core: Core): Promise<DeviceListing> {
   const account = await requireSignedIn(core.store);
   const identity = storedIdentity(account.identityPrivateKey);
   const res = await core.api.devices();
-  const list = verifiedList(account.username, identity, res);
+  const list = await readOwnList(core, account, identity, res);
   return {
     devices: res.devices
       .map((d) => ({ id: d.id, createdAt: d.createdAt, self: d.id === account.deviceId }))

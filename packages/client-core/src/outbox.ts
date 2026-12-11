@@ -10,7 +10,7 @@ import {
   type PreKeyBundle,
 } from '@orbit/crypto';
 import { encodeContent, normalizeUsername, type DevicesResponse, type SendMessagesRequest } from '@orbit/protocol';
-import { verifiedList } from './account';
+import { readOwnList } from './account';
 import type { SendOutcome } from './api';
 import { TIMING } from './constants';
 import type { Core } from './core';
@@ -500,7 +500,7 @@ export class Outbox {
         // Reported whenever the key on offer changes, as on the receive path.
         const changedKey = toBase64Url(verdict.identityKey);
         const report = contact.state !== 'changed' || contact.changedKey !== changedKey;
-        contact = { ...contact, state: 'changed', changedKey };
+        contact = { ...contact, state: 'changed', changedKey, updatedAt: this.core.clock.now() };
         return this.waitWith(key, entry, message, 'identity_changed', target, [put(keys.contact(target), contact)], () => {
           if (report) this.core.events.emit('identityChanged', { username: target });
         });
@@ -508,6 +508,7 @@ export class Outbox {
       contact = {
         ...contact,
         identityKey: contact.identityKey ?? toBase64Url(verdict.identityKey),
+        ...(contact.identityKey === null ? { updatedAt: this.core.clock.now() } : {}),
         listVersion: verdict.list.version,
         deviceIds: verdict.devices.map((d) => d.deviceId),
       };
@@ -515,7 +516,7 @@ export class Outbox {
     } else if (sync && leg.envelopes.length === 0 && others(contact, self).length === 0) {
       // Whether the account has another device is learnt from the own list, which costs no bundle fetch.
       if (input.devices === undefined) return { kind: 'devices', target };
-      const list = verifiedList(account.username, ours, input.devices);
+      const list = await readOwnList(this.core, account, ours, input.devices);
       if (list.ids.every((id) => id === self)) return this.dropLeg(key, entry, index);
       return { kind: 'fetch', target };
     }

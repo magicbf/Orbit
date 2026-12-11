@@ -32,6 +32,8 @@ export const ERROR_TEXTS: Record<ErrorCode | OrbitErrorCode, string> = {
   cancelled: 'That was cancelled. Try again when you are ready.',
   invalid_state: 'That cannot be done right now. Refresh and try again.',
   bad_response: 'The server’s answer could not be verified. Try again later.',
+  link_not_found: 'That device is not asking to be linked any more. Start again on the new device.',
+  invalid_recovery_code: 'That recovery code did not match. Check it and try again.',
 };
 
 export const GENERIC_ERROR_TEXT = 'Something went wrong. Please try again.';

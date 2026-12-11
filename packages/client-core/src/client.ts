@@ -10,7 +10,7 @@ import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
-import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
+import { keys, loadAccount, readJson, requireSignedIn, type AwaitingIdentityRecord, type PendingSignupRecord } from './state';
 import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, Store, Transport } from './types';
 
 export interface ClientOptions {
@@ -20,7 +20,7 @@ export interface ClientOptions {
 }
 
 export interface AccountStatus {
-  state: 'signed_out' | 'pending_signup' | 'signed_in';
+  state: 'signed_out' | 'pending_signup' | 'signed_in' | 'awaiting_identity';
   username?: string;
   deviceId?: number;
 }
@@ -135,7 +135,12 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       });
   };
 
-  const api = new Api(transport, async () => (await loadAccount(store))?.token ?? null, onUnauthorized);
+  const api = new Api(
+    transport,
+    async () =>
+      (await loadAccount(store))?.token ?? (await readJson<AwaitingIdentityRecord>(store, keys.awaitingIdentity))?.token ?? null,
+    onUnauthorized,
+  );
   const core: Core = {
     store,
     transport,

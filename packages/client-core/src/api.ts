@@ -1,9 +1,16 @@
-import type { Bytes } from '@orbit/crypto';
+import { toBase64Url as toB64, type Bytes } from '@orbit/crypto';
 import {
   ERROR_STATUS,
   type BundleDeviceWire,
   type BundleResponse,
   type ConfirmAccountRequest,
+  type LinkRequestWire,
+  type LinkRequestsResponse,
+  type PutRecoveryRequest,
+  type RecoveryFinishRequest,
+  type RecoveryStartRequest,
+  type RecoveryStartResponse,
+  LIMITS,
   type CreateAccountRequest,
   type CreateAccountResponse,
   type DevicesResponse,
@@ -141,6 +148,59 @@ function parseSalt(v: unknown): Bytes {
   return decodeB64(v['salt']) ?? bad();
 }
 
+function b64Of(v: unknown, length?: number): Bytes {
+  const b = decodeB64(v);
+  if (b === undefined || (length !== undefined && b.length !== length)) return bad();
+  return b;
+}
+
+function parseBackup(v: unknown): { backup: Bytes; version: number } {
+  if (!isRec(v) || !isUint(v['version'])) return bad();
+  return { backup: b64Of(v['backup']), version: v['version'] };
+}
+
+function parseRecoveryStart(v: unknown): RecoveryStartResponse {
+  if (!isRec(v)) return bad();
+  const t = v['totp'];
+  if (
+    !isRec(t) ||
+    !isStr(t['secret']) ||
+    !isStr(t['otpauthUri']) ||
+    !isB64(v['backup']) ||
+    !isUint(v['backupVersion']) ||
+    !isUint(v['deviceListVersion']) ||
+    !isU32(v['nextDeviceId'])
+  ) {
+    return bad();
+  }
+  return {
+    totp: { secret: t['secret'], otpauthUri: t['otpauthUri'] },
+    backup: v['backup'],
+    backupVersion: v['backupVersion'],
+    deviceListVersion: v['deviceListVersion'],
+    nextDeviceId: v['nextDeviceId'],
+  };
+}
+
+function parseLinkRequests(v: unknown): LinkRequestsResponse {
+  if (!isRec(v) || !Array.isArray(v['requests'])) return bad();
+  return {
+    requests: v['requests'].map((r: unknown) => {
+      if (!isRec(r) || !isU32(r['deviceId']) || !isUint(r['createdAt'])) return bad();
+      b64Of(r['publicKey'], LIMITS.keyBytes);
+      b64Of(r['mac'], LIMITS.keyBytes);
+      return { deviceId: r['deviceId'], publicKey: r['publicKey'] as string, mac: r['mac'] as string, createdAt: r['createdAt'] };
+    }),
+  };
+}
+
+function parseLinkBundle(v: unknown): Bytes {
+  if (!isRec(v)) return bad();
+  const b = b64Of(v['bundle']);
+  if (b.length === 0 || b.length > LIMITS.maxLinkBundleBytes) return bad();
+  return b;
+}
+
 // ---- error mapping -----------------------------------------------------------------------
 
 const KNOWN_CODES: ReadonlySet<string> = new Set(Object.keys(ERROR_STATUS));
@@ -213,6 +273,55 @@ export class Api {
     return this.call({ method: 'GET', path: `/v1/bundles/${encodeURIComponent(username)}` }, true, parseBundle, (res) =>
       res.status === 404 ? new OrbitError('unknown_recipient') : undefined,
     );
+  }
+
+  getBackup(): Promise<{ backup: Bytes; version: number }> {
+    return this.call({ method: 'GET', path: '/v1/backup' }, true, parseBackup);
+  }
+
+  putBackup(box: Bytes, baseVersion: number): Promise<number> {
+    return this.call({ method: 'PUT', path: '/v1/backup', body: { backup: toB64(box), baseVersion } }, true, parseField('version'));
+  }
+
+  putRecovery(req: PutRecoveryRequest): Promise<number> {
+    return this.call({ method: 'PUT', path: '/v1/recovery', body: req }, true, parseField('version'));
+  }
+
+  recoveryStart(req: RecoveryStartRequest): Promise<RecoveryStartResponse> {
+    return this.call({ method: 'POST', path: '/v1/recovery/start', body: req }, false, parseRecoveryStart);
+  }
+
+  recoveryFinish(req: RecoveryFinishRequest): Promise<SessionResponse> {
+    return this.call({ method: 'POST', path: '/v1/recovery/finish', body: req }, false, parseSession);
+  }
+
+  async postLinkRequest(req: LinkRequestWire): Promise<void> {
+    await this.call({ method: 'POST', path: '/v1/link/requests', body: req }, true, () => undefined);
+  }
+
+  linkRequests(): Promise<LinkRequestsResponse> {
+    return this.call({ method: 'GET', path: '/v1/link/requests' }, true, parseLinkRequests);
+  }
+
+  async putLinkBundle(deviceId: number, bundle: Bytes): Promise<void> {
+    await this.call(
+      { method: 'PUT', path: `/v1/link/requests/${encodeURIComponent(String(deviceId))}/bundle`, body: { bundle: toB64(bundle) } },
+      true,
+      () => undefined,
+      (res) => (res.status === 404 ? new OrbitError('link_not_found') : undefined),
+    );
+  }
+
+  /** `null` when no bundle has been put for this device (404). */
+  async linkBundle(): Promise<Bytes | null> {
+    try {
+      return await this.call({ method: 'GET', path: '/v1/link/bundle' }, true, parseLinkBundle, (res) =>
+        res.status === 404 ? new OrbitError('link_not_found') : undefined,
+      );
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'link_not_found') return null;
+      throw e;
+    }
   }
 
   /** Never throws. */

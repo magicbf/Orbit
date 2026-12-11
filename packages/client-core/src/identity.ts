@@ -94,6 +94,7 @@ export async function acceptIdentity(core: Core, username: string, expectedKey?:
         ...contact,
         identityKey: contact.changedKey,
         state: 'trusted',
+        updatedAt: core.clock.now(),
         changedKey: null,
         listVersion: 0,
         deviceIds: [],

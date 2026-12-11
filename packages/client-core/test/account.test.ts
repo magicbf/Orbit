@@ -1,4 +1,5 @@
 import {
+  signDeviceList,
   derivePasswordAuthKey,
   deriveRecoveryKeys,
   fromBase64Url,
@@ -13,7 +14,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { completeSetup } from '../src/account';
 import { createClientInternals } from '../src/client';
 import { OrbitError } from '../src/errors';
+import { storedIdentity } from '../src/prekeys';
 import { keys, loadAccount, newContact, put, type AccountRecord } from '../src/state';
+import type { TransportResponse } from '../src/types';
 import { totpCode } from './helpers/totp';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
@@ -435,5 +438,76 @@ describe('login and logout', () => {
     await c.client.account.logout({ wipe: true });
     expect(await c.store.snapshot()).toEqual({});
     expect(await c.client.account.status()).toEqual({ state: 'signed_out' });
+  });
+});
+
+describe('own-list high-water mark', () => {
+  async function signedUp(): Promise<TestClient> {
+    const c = world.newClient('hw');
+    await world.signUp(c);
+    return c;
+  }
+  const isDevices = (r: { method: string; path: string }): boolean => r.method === 'GET' && r.path === '/v1/devices';
+
+  async function setMark(c: TestClient, ownListVersion: number): Promise<void> {
+    await c.store.batch([put(keys.account, { ...(await account(c)), ownListVersion })]);
+  }
+
+  const noList = (res: TransportResponse): TransportResponse => ({
+    ...res,
+    body: { devices: (res.body as { devices: unknown[] }).devices, deviceList: null, deviceListVersion: 0 },
+  });
+
+  it('rejects a list below the mark, and an absent list', async () => {
+    const c = await signedUp();
+    await setMark(c, 5);
+    const before = await c.store.snapshot();
+    await rejectsWith(c.client.devices.list(), 'bad_response');
+    c.transport.onRequest(isDevices, noList);
+    await rejectsWith(c.client.devices.list(), 'bad_response');
+    expect(await c.store.snapshot()).toEqual(before);
+  });
+
+  it('accepts a list at a higher version and stores it', async () => {
+    const c = await signedUp();
+    await setMark(c, 0);
+    const id = storedIdentity((await account(c)).identityPrivateKey);
+    c.transport.onRequest(isDevices, (res) => {
+      const body = res.body as { devices: unknown[]; deviceList: { username: string; deviceIds: number[] } };
+      const l = body.deviceList;
+      const signed = signDeviceList(id, { username: l.username, version: 6, deviceIds: l.deviceIds });
+      return { ...res, body: { ...body, deviceListVersion: 6, deviceList: { ...l, version: 6, signature: toBase64Url(signed.signature) } } };
+    });
+    expect((await c.client.devices.list()).list!.version).toBe(6);
+    expect((await account(c)).ownListVersion).toBe(6);
+  });
+
+  it('trusts the first list once and stores it', async () => {
+    const c = await signedUp();
+    expect((await account(c)).ownListVersion).toBeUndefined();
+    expect((await c.client.devices.list()).list!.version).toBe(1);
+    expect((await account(c)).ownListVersion).toBe(1);
+  });
+
+  it('a publish moves the mark to the published version', async () => {
+    const c = await signedUp();
+    await c.client.devices.publishList([1]);
+    expect((await account(c)).ownListVersion).toBe(2);
+  });
+});
+
+describe('awaiting identity', () => {
+  it('a store with only an awaiting record reports awaiting_identity and its token is used', async () => {
+    const c = world.newClient('aw');
+    await c.store.batch([put(keys.awaitingIdentity, { v: 1, username: 'alice', deviceId: 4, token: 'tok-awaiting' })]);
+    expect(await c.client.account.status()).toEqual({ state: 'awaiting_identity', username: 'alice', deviceId: 4 });
+    const tokens: (string | undefined)[] = [];
+    const inner = c.transport.request.bind(c.transport);
+    c.transport.request = async (req) => {
+      tokens.push(req.token);
+      return inner(req);
+    };
+    await c.core.api.keyCount().catch(() => undefined);
+    expect(tokens).toEqual(['tok-awaiting']);
   });
 });

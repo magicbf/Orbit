@@ -30,6 +30,7 @@ import {
   readJson,
   requireSignedIn,
   type AccountRecord,
+  type AwaitingIdentityRecord,
   type ContactRecord,
   type OneTimePreKeyRecord,
   type OutboxRecord,
@@ -86,10 +87,16 @@ function listWire(identity: IdentityKeyPair, username: string, version: number, 
 }
 
 /** The server's list, verified with our own identity key. A missing list is version 0 and empty. */
-export function verifiedList(username: string, identity: IdentityKeyPair, res: DevicesResponse): { version: number; ids: number[] } {
+export function verifiedList(
+  username: string,
+  identity: IdentityKeyPair,
+  res: DevicesResponse,
+  minVersion = 0,
+): { version: number; ids: number[] } {
   const wire = res.deviceList;
   if (wire === null) {
-    if (res.deviceListVersion !== 0) throw new OrbitError('bad_response');
+    // A list that once existed is never absent again: that is a rollback.
+    if (res.deviceListVersion !== 0 || minVersion > 0) throw new OrbitError('bad_response');
     return { version: 0, ids: [] };
   }
   if (wire.username !== username || wire.version !== res.deviceListVersion) throw new OrbitError('bad_response');
@@ -99,10 +106,31 @@ export function verifiedList(username: string, identity: IdentityKeyPair, res: D
       { list: { username: wire.username, version: wire.version, deviceIds: wire.deviceIds }, signature: fromBase64Url(wire.signature) },
       0,
     );
+    if (list.version < minVersion) throw new OrbitError('bad_response');
     return { version: list.version, ids: list.deviceIds };
   } catch {
     throw new OrbitError('bad_response');
   }
+}
+
+/** The own list as the server reports it, checked against the stored high-water mark, which then moves up. */
+export async function readOwnList(
+  core: Core,
+  account: AccountRecord,
+  identity: IdentityKeyPair,
+  res: DevicesResponse,
+): Promise<{ version: number; ids: number[] }> {
+  const list = verifiedList(account.username, identity, res, account.ownListVersion ?? 0);
+  await markOwnList(core, list.version);
+  return list;
+}
+
+/** Raises the own-list high-water mark to `version` (never lowers it). `extra` is written in the same batch. */
+export async function markOwnList(core: Core, version: number, extra: StoreOp[] = []): Promise<void> {
+  const stored = await loadAccount(core.store);
+  const ops = [...extra];
+  if (stored !== undefined && version > (stored.ownListVersion ?? 0)) ops.push(put(keys.account, { ...stored, ownListVersion: version }));
+  if (ops.length > 0) await core.store.batch(ops);
 }
 
 function sameIds(a: number[], b: number[]): boolean {
@@ -126,7 +154,9 @@ export async function republish(
   // `staleRetries` is the total number of attempts, the first one included.
   for (let attempt = 0; attempt < TIMING.staleRetries; attempt++) {
     const res = await core.api.devices();
-    const cur = verifiedList(username, identity, res);
+    const account = await loadAccount(core.store);
+    const cur =
+      account === undefined ? verifiedList(username, identity, res) : await readOwnList(core, account, identity, res);
     const ids = next(
       cur.ids,
       res.devices.map((d) => d.id),
@@ -135,6 +165,7 @@ export async function republish(
     try {
       const wire = listWire(identity, username, cur.version + 1, ids);
       await core.api.putDeviceList(wire);
+      await markOwnList(core, wire.version);
       return { previous: cur.version, version: wire.version, ids: wire.deviceIds };
     } catch (e) {
       if (code(e) !== 'stale_device_list') throw e;
@@ -431,6 +462,10 @@ export async function accountStatus(core: Core): Promise<AccountStatus> {
   const account = await loadAccount(core.store);
   if (account !== undefined && typeof account.token === 'string' && typeof account.deviceId === 'number') {
     return { state: 'signed_in', username: account.username, deviceId: account.deviceId };
+  }
+  if (account === undefined) {
+    const awaiting = await readJson<AwaitingIdentityRecord>(core.store, keys.awaitingIdentity);
+    if (awaiting !== undefined) return { state: 'awaiting_identity', username: awaiting.username, deviceId: awaiting.deviceId };
   }
   if ((await core.store.get(keys.pendingSignup)) !== undefined) return { state: 'pending_signup' };
   return account !== undefined ? { state: 'signed_out', username: account.username } : { state: 'signed_out' };
