@@ -55,7 +55,7 @@ describe('sweepUnlistedDevices', () => {
     expect(l.status).toBe(200);
     const created = (await db.pool.query('SELECT created_at FROM devices WHERE id = 2')).rows[0].created_at;
     const accountId: string = (await db.pool.query('SELECT id FROM accounts')).rows[0].id;
-    return { app, clock, c: http(app), t1: s1.token, t2: l.body.token as string, created: Number(created), accountId };
+    return { app, clock, totpSecret: s1.totpSecret, c: http(app), t1: s1.token, t2: l.body.token as string, created: Number(created), accountId };
   }
   const ids = async () => (await db.pool.query('SELECT id FROM devices ORDER BY id')).rows.map((r) => r.id);
 
@@ -67,6 +67,21 @@ describe('sweepUnlistedDevices', () => {
       { accountId: e.accountId, deviceId: 2 },
     ]);
     expect(await ids()).toEqual([1]);
+  });
+
+  it('deletes several unlisted devices of one account and of another in one sweep, and returns them all', async () => {
+    const e = await setup();
+    e.clock.advance(STEP_MS);
+    expect((await login(e.app, alice, e.totpSecret, e.clock)).status).toBe(200);
+    const bob: Fixture = { ...(await makeFixture()), username: 'Bob_16' };
+    const sb = await signUp(e.app, e.clock, bob);
+    e.clock.advance(STEP_MS);
+    expect((await login(e.app, bob, sb.totpSecret, e.clock)).status).toBe(200);
+    const bobId: string = (await db.pool.query('SELECT id FROM accounts WHERE username = $1', ['bob_16'])).rows[0].id;
+    const removed = await sweepUnlistedDevices(db.pool, e.clock.now() + TTL, TTL);
+    const key = (r: { accountId: string; deviceId: number }) => `${r.accountId}:${r.deviceId}`;
+    expect(removed.map(key).sort()).toEqual([`${e.accountId}:2`, `${e.accountId}:3`, `${bobId}:2`].sort());
+    expect(await ids()).toEqual([1, 1]);
   });
 
   it('keeps a listed device however old it is', async () => {

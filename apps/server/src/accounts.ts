@@ -167,6 +167,15 @@ export async function sweepUnlistedDevices(
     await tx.query('SELECT 1 FROM accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [
       candidates.rows.map((r) => r.id),
     ]);
+    // Pre-lock the doomed rows in (account, id) order, as sends and list writers do, so the
+    // cascading delete below cannot deadlock with them. The predicate is re-evaluated here, after
+    // the account locks, so a device a list has just named survives.
+    await tx.query(
+      `SELECT d.id FROM devices d JOIN accounts a ON a.id = d.account_id
+        WHERE a.id = ANY($2::uuid[]) AND d.created_at <= $1 AND NOT (d.id = ANY(a.device_list_ids))
+        ORDER BY d.account_id, d.id FOR UPDATE OF d`,
+      [cutoff, candidates.rows.map((r) => r.id)],
+    );
     const deleted = await tx.query(
       `DELETE FROM devices d USING accounts a
         WHERE a.id = d.account_id AND a.id = ANY($2::uuid[]) AND d.created_at <= $1
