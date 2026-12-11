@@ -10,11 +10,16 @@ async function newUser(browser: Browser, world: World, prefix: string): Promise<
   return { page, context, username: account.username };
 }
 
-/** The service worker is installed and has finished precaching the shell. */
+/**
+ * The service worker is installed, has finished precaching the shell and controls the page (its `clients.claim()` has
+ * landed). Only then is the first visit over: an offline navigation right after activation, before the page is
+ * controlled, failed once on CI with `ERR_INTERNET_DISCONNECTED`.
+ */
 async function shellCached(page: Page): Promise<void> {
   await page.waitForFunction(async () => {
     const reg = await navigator.serviceWorker.getRegistration();
     if (reg?.active?.state !== 'activated') return false;
+    if (navigator.serviceWorker.controller === null) return false;
     const names = (await caches.keys()).filter((n) => n.startsWith('orbit-static-'));
     if (names.length === 0) return false;
     const cache = await caches.open(names[0] ?? '');
