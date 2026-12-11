@@ -21,6 +21,8 @@ export interface Config {
   powDifficultyBits: number;
   powTtlMs: number;
   pendingTtlMs: number;
+  /** How long a device may stay out of its account's signed device list before the sweep deletes it. */
+  unlistedDeviceTtlMs: number;
   limits: {
     signupPerHour: number;
     failuresPerUsernamePerHour: number;
@@ -124,6 +126,7 @@ export function loadConfig(env: Env): Config {
     powDifficultyBits: intVar(env, 'ORBIT_POW_DIFFICULTY_BITS', 20, 0, 256),
     powTtlMs: intVar(env, 'ORBIT_POW_TTL_MS', 300000, 1, INT_MAX),
     pendingTtlMs: intVar(env, 'ORBIT_PENDING_TTL_MS', 3600000, 1, INT_MAX),
+    unlistedDeviceTtlMs: intVar(env, 'ORBIT_UNLISTED_DEVICE_TTL_MS', 3600000, 1, INT_MAX),
     limits: {
       signupPerHour: intVar(env, 'ORBIT_LIMIT_SIGNUP_PER_HOUR', 5, 1, INT_MAX),
       failuresPerUsernamePerHour: intVar(env, 'ORBIT_LIMIT_FAILURES_PER_USERNAME_PER_HOUR', 10, 1, INT_MAX),

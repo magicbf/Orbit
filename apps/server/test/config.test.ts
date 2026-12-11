@@ -17,6 +17,7 @@ describe('loadConfig', () => {
     expect(c.powDifficultyBits).toBe(20);
     expect(c.powTtlMs).toBe(300000);
     expect(c.pendingTtlMs).toBe(3600000);
+    expect(c.unlistedDeviceTtlMs).toBe(3600000);
     expect(c.limits).toEqual({
       signupPerHour: 5,
       failuresPerUsernamePerHour: 10,
@@ -47,12 +48,14 @@ describe('loadConfig', () => {
       ORBIT_POW_DIFFICULTY_BITS: '8',
       ORBIT_HASH_WORKERS: '2',
       ORBIT_LIMIT_SIGNUP_PER_HOUR: '1',
+      ORBIT_UNLISTED_DEVICE_TTL_MS: '120000',
     });
     expect(c.port).toBe(9090);
     expect(c.trustProxy).toBe(2);
     expect(c.powDifficultyBits).toBe(8);
     expect(c.hash.workers).toBe(2);
     expect(c.limits.signupPerHour).toBe(1);
+    expect(c.unlistedDeviceTtlMs).toBe(120000);
   });
 
   it('reads the relay overrides', () => {

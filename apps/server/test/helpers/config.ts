@@ -16,6 +16,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     powDifficultyBits: 4,
     powTtlMs: 300000,
     pendingTtlMs: 3600000,
+    unlistedDeviceTtlMs: 3600000,
     limits: {
       signupPerHour: 5,
       failuresPerUsernamePerHour: 10,

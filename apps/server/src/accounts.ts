@@ -1,7 +1,7 @@
 import { CryptoError, randomBytes, sha256, toBase64Url, type Bytes } from '@orbit/crypto';
 import { LIMITS, type OneTimePreKeyWire, type SignedPreKeyWire } from '@orbit/protocol';
 import type { AppContext } from './context';
-import type { Pool, Queryable } from './db';
+import { withTx, type Pool, type Queryable } from './db';
 import { ApiError } from './errors';
 import { retiredNameHmac, type ServerKeys } from './secrets';
 import { matchTotp } from './totp';
@@ -142,6 +142,40 @@ export async function sweepExpiredPending(pool: Pool, nowMs: number): Promise<nu
 export async function sweepExpiredLinkRequests(pool: Pool, nowMs: number): Promise<number> {
   const res = await pool.query('DELETE FROM link_requests WHERE expires_at <= $1', [nowMs]);
   return res.rowCount ?? 0;
+}
+
+/**
+ * Deletes every device created at or before `nowMs - ttlMs` that its account's current signed
+ * list does not name, and returns them. This is the same row delete as `DELETE /v1/devices/:id`
+ * (prekeys, queued envelopes and the link request cascade). The caller closes their sockets.
+ * Accounts are locked first, as every list writer does, so a list published at the same moment
+ * that names a device either lands before this check (the device stays) or after it.
+ */
+export async function sweepUnlistedDevices(
+  pool: Pool,
+  nowMs: number,
+  ttlMs: number,
+): Promise<{ accountId: string; deviceId: number }[]> {
+  const cutoff = nowMs - ttlMs;
+  return withTx(pool, async (tx) => {
+    const candidates = await tx.query(
+      `SELECT DISTINCT a.id FROM accounts a JOIN devices d ON d.account_id = a.id
+        WHERE d.created_at <= $1 AND NOT (d.id = ANY(a.device_list_ids)) ORDER BY a.id`,
+      [cutoff],
+    );
+    if (candidates.rows.length === 0) return [];
+    await tx.query('SELECT 1 FROM accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [
+      candidates.rows.map((r) => r.id),
+    ]);
+    const deleted = await tx.query(
+      `DELETE FROM devices d USING accounts a
+        WHERE a.id = d.account_id AND a.id = ANY($2::uuid[]) AND d.created_at <= $1
+          AND NOT (d.id = ANY(a.device_list_ids))
+        RETURNING d.account_id, d.id`,
+      [cutoff, candidates.rows.map((r) => r.id)],
+    );
+    return deleted.rows.map((r) => ({ accountId: r.account_id as string, deviceId: r.id as number }));
+  });
 }
 
 /** Whether a (lowercase) username was retired by an account deletion. */

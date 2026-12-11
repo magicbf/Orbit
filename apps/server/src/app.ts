@@ -9,7 +9,7 @@ import Fastify, {
 } from 'fastify';
 import { sha256 } from '@orbit/crypto';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
-import { sweepExpiredLinkRequests, sweepExpiredPending } from './accounts';
+import { sweepExpiredLinkRequests, sweepExpiredPending, sweepUnlistedDevices } from './accounts';
 import { createContext, type AppContext, type AppDeps } from './context';
 import type { Pool } from './db';
 import { ApiError } from './errors';
@@ -238,7 +238,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
   }, SWEEP_INTERVAL_MS);
   linkSweeper.unref();
+  const unlistedSweeper = setInterval(() => {
+    sweepUnlistedDevices(ctx.pool, ctx.now(), ctx.config.unlistedDeviceTtlMs)
+      .then((removed) => {
+        // After the commit; the notifier never throws.
+        for (const { accountId, deviceId } of removed) ctx.notifier.close(accountId, deviceId, 'revoked');
+      })
+      .catch((err: unknown) => {
+        app.log.error({ code: safeCode(err) }, 'unlisted device sweep failed');
+      });
+  }, SWEEP_INTERVAL_MS);
+  unlistedSweeper.unref();
   app.addHook('onClose', async () => {
+    clearInterval(unlistedSweeper);
     clearInterval(sweeper);
     clearInterval(envelopeSweeper);
     clearInterval(linkSweeper);

@@ -762,6 +762,11 @@ Other stored values:
   until the owner signs a new one.
 - A login creates a device that has no prekeys and is not in the list until an existing device publishes a list that
   names it.
+- **Unlisted devices expire.** A server sweep (every 60 s) deletes each device that is created at least
+  `ORBIT_UNLISTED_DEVICE_TTL_MS` ago (default 3 600 000 ms, 60 minutes) and is not named in its account's current
+  signed list. That includes a device that was listed once and later dropped from the list but whose row remains.
+  The delete is the one `DELETE /v1/devices/:id` makes (token, prekeys, queued envelopes and link request go with
+  it) and the device's WebSocket is closed with `4001 revoked`. A listed device is never swept.
 - Device ids repeat across accounts. Every device query is keyed by `(account, id)`.
 
 ### 8.9 Known limitations (plan 02)
@@ -786,6 +791,9 @@ Other stored values:
    before the failure guard runs, so this is a bandwidth-bounded resource exposure. The same limit applies to
    `PUT /v1/backup` and `PUT /v1/recovery`, which need a token.
 7. **A deleted device can stay named in the signed list** until the owner re-signs it (§8.8).
+   The reverse case is closed: a device that logged in but was never named in a signed list (for example, a login
+   whose reply was lost, so the client never learned its token) is deleted by the unlisted-device sweep one hour
+   after it was created (§8.8). It is no longer an orphan that lives forever.
 8. **Rate limiters are in memory and per process.** A restart resets them, and several instances do not share them.
    The pending-sign-up sweeper and the spent-challenge set are per process too, so with several instances a solved
    challenge can be redeemed once on each.
