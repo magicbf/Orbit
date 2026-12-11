@@ -216,3 +216,34 @@ export async function addDeviceInBrowser(source: Page, target: Page): Promise<vo
     db.close();
   }, JSON.stringify(account));
 }
+
+/** The three looks of the app: light, dark with pure black, and dark with pure black off. */
+export const LOOKS = [
+  { name: 'light', theme: 'light', amoled: '1' },
+  { name: 'dark', theme: 'dark', amoled: '1' },
+  { name: 'dark with pure black off', theme: 'dark', amoled: '0' },
+] as const;
+export type Look = (typeof LOOKS)[number];
+
+/** Stores the look the way Settings does and applies it to the open page (the data attributes `theme-init.js` sets). */
+export async function setLook(page: Page, look: Look): Promise<void> {
+  await page.evaluate(
+    ({ theme, amoled }) => {
+      localStorage.setItem('orbit.theme', theme);
+      localStorage.setItem('orbit.amoled', amoled);
+      const root = document.documentElement;
+      root.setAttribute('data-theme', theme);
+      root.setAttribute('data-amoled', amoled);
+    },
+    { theme: look.theme, amoled: look.amoled },
+  );
+  // Colours transition between looks: measure the settled page, not a blend of two themes.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 20; i += 1) {
+      const running = document.getAnimations().filter((a) => a instanceof CSSTransition);
+      if (running.length === 0) return;
+      await Promise.allSettled(running.map((a) => a.finished));
+    }
+  });
+}
+

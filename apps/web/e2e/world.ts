@@ -1,5 +1,16 @@
 import { Writable } from 'node:stream';
-import { initCrypto } from '@orbit/crypto';
+import { createClient, createFetchTransport, loadAccount, MemoryStore } from '@orbit/client-core';
+import {
+  createInitiatorSession,
+  fromBase64Url,
+  generateIdentityKeyPair,
+  initCrypto,
+  sealSender,
+  sessionEncrypt,
+  toBase64Url,
+  type PreKeyBundle,
+} from '@orbit/crypto';
+import { encodeContent } from '@orbit/protocol';
 import { buildApp } from '@orbit/server/app';
 import { createInlineHasher } from '@orbit/server/hasher';
 import { FakeClock } from '@orbit/server/testing/clock';
@@ -27,6 +38,13 @@ export interface World {
   peakOpenSockets(): number;
   /** Starts a new peak from the connections open now. */
   resetPeakSockets(): void;
+  /**
+   * Delivers `text` to `to` as a message that claims to come from `claim` but is sealed under a brand-new identity key:
+   * what a contact whose key changed (or anyone claiming the name) looks like to `to`'s client. A throw-away account
+   * lends its token (sealed sender: the server does not tie the claimed name to the sender). `to` must have exactly
+   * one deliverable device.
+   */
+  deliverFromImpostor(opts: { claim: string; to: string; text: string }): Promise<void>;
   /** One line (as written by the server's logger) per entry. */
   serverLog: string[];
   /** Closes the app and drops the database. Idempotent. */
@@ -82,7 +100,8 @@ export async function startWorld(opts: { corsOrigin: string | string[]; port: nu
   });
 
   let closing: Promise<void> | undefined;
-  return {
+  const impostors = new Map<string, ReturnType<typeof generateIdentityKeyPair>>();
+  const world: World = {
     url: `http://127.0.0.1:${opts.port}`,
     serverNow: () => clock.now(),
     advance: (ms) => clock.advance(ms),
@@ -94,6 +113,53 @@ export async function startWorld(opts: { corsOrigin: string | string[]; port: nu
     peakOpenSockets: () => peakSockets,
     resetPeakSockets: () => {
       peakSockets = open();
+    },
+    async deliverFromImpostor({ claim, to, text }) {
+      // Sign up a throw-away account over the real API (the same client the app uses) for its token.
+      const store = new MemoryStore();
+      const lender = createClient({ store, transport: createFetchTransport(`http://127.0.0.1:${opts.port}`) });
+      const username = `lend${Date.now().toString(36)}${impostors.size}`;
+      const password = `pw ${username} correct horse`;
+      const begun = await lender.account.signUpBegin({ username, password });
+      await lender.account.signUpConfirm({ password, code: world.nextTotp(begun.totp.secret) });
+      const token = (await loadAccount(store))?.token;
+      if (typeof token !== 'string') throw new Error('the lender has no token');
+      const transport = createFetchTransport(`http://127.0.0.1:${opts.port}`);
+      const res = await transport.request({ method: 'GET', path: `/v1/bundles/${to}`, token });
+      if (res.status !== 200) throw new Error(`bundle fetch answered ${res.status}`);
+      const b = res.body as {
+        identityKey: string;
+        deviceList: { version: number };
+        devices: { deviceId: number; signedPreKey: { id: number; publicKey: string; signature: string }; oneTimePreKey?: { id: number; publicKey: string } }[];
+      };
+      const [device, ...more] = b.devices;
+      if (device === undefined || more.length > 0) throw new Error('needs exactly one deliverable device');
+      const bundle: PreKeyBundle = {
+        identityKey: fromBase64Url(b.identityKey),
+        signedPreKeyId: device.signedPreKey.id,
+        signedPreKey: fromBase64Url(device.signedPreKey.publicKey),
+        signedPreKeySignature: fromBase64Url(device.signedPreKey.signature),
+        ...(device.oneTimePreKey === undefined
+          ? {}
+          : { oneTimePreKeyId: device.oneTimePreKey.id, oneTimePreKey: fromBase64Url(device.oneTimePreKey.publicKey) }),
+      };
+      // One impostor identity per claimed name, so a second message is still "the same new key".
+      let identity = impostors.get(claim);
+      if (identity === undefined) {
+        identity = generateIdentityKeyPair();
+        impostors.set(claim, identity);
+      }
+      const id = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      const plaintext = encodeContent({ id, t: 1, kind: 'text', body: text });
+      const { type, body } = sessionEncrypt(createInitiatorSession(identity, bundle), plaintext);
+      const envelope = sealSender(bundle.identityKey, { senderUsername: claim, senderDeviceId: 1, type, body });
+      const sent = await transport.request({
+        method: 'POST',
+        path: `/v1/messages/${to}`,
+        token,
+        body: { deviceListVersion: b.deviceList.version, messages: [{ deviceId: device.deviceId, envelope: toBase64Url(envelope) }] },
+      });
+      if (sent.status !== 204) throw new Error(`send answered ${sent.status}`);
     },
     serverLog,
     close() {
@@ -107,4 +173,5 @@ export async function startWorld(opts: { corsOrigin: string | string[]; port: nu
       return closing;
     },
   };
+  return world;
 }
