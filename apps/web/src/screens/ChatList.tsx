@@ -1,13 +1,11 @@
-import { OrbitError } from '@orbit/client-core';
 import { useEffect, useId, useRef, useState, type JSX } from 'react';
 import { useMatch } from 'react-router';
-import { describeError } from '../app/errors';
 import { useSession, useSessionState } from '../app/hooks';
 import { Button } from '../ui/Button';
 import { ConversationRow } from '../ui/ConversationRow';
 import { IconPlus, IconSearch } from '../ui/icons';
 import { Logo } from '../ui/brand/Logo';
-import { Pill } from '../ui/Pill';
+import { ConnectionStatus } from '../ui/ConnectionStatus';
 import { NewChat } from './NewChat';
 
 type Filter = 'all' | 'unread';
@@ -19,7 +17,7 @@ type Filter = 'all' | 'unread';
  */
 export function ChatList(): JSX.Element {
   const session = useSession();
-  const { conversations, connection, startError } = useSessionState();
+  const { conversations } = useSessionState();
   const open = useMatch('/chats/:username')?.params.username?.toLowerCase() ?? null;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -40,9 +38,6 @@ export function ChatList(): JSX.Element {
   const needle = query.trim().toLowerCase();
   const shown = conversations.filter((c) => (needle === '' || c.username.includes(needle)) && (filter === 'all' || c.unread > 0));
   const now = session.now();
-
-  const pillText = connection === 'connecting' && startError === undefined ? 'Connecting…' : 'Offline, will retry';
-  const showPill = connection !== 'online' || startError !== undefined;
 
   const tools = (
     <div className="chat-list__tools">
@@ -87,14 +82,7 @@ export function ChatList(): JSX.Element {
             <IconPlus />
           </Button>
         </header>
-        <div className="chat-list__status" role="status">
-          {showPill ? (
-            <>
-              <Pill>{pillText}</Pill>
-              {startError === undefined ? null : <p className="chat-list__note">{describeError(new OrbitError(startError))}</p>}
-            </>
-          ) : null}
-        </div>
+        <ConnectionStatus />
         {conversations.length === 0 ? null : tools}
       </div>
 

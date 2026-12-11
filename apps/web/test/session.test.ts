@@ -132,6 +132,7 @@ describe('session', () => {
     await session.boot();
     session.open('carol');
     await settle();
+    expect(session.isVisible()).toBe(false);
     expect(view(session, 'carol')?.unread).toBe(1);
 
     client.receive('carol', 'while hidden');

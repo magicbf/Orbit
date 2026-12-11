@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTime } from '../src/app/time';
+import { dayKey, formatClock, formatDay, formatTime } from '../src/app/time';
 
 // Local times, so the tests hold in any time zone. "Now" is Thursday 10 December 2026, 15:20.
 const at = (y: number, m: number, d: number, h = 0, min = 0): number => new Date(y, m - 1, d, h, min).getTime();
@@ -43,5 +43,21 @@ describe('formatTime', () => {
     expect(formatTime(at(2026, 12, 3, 9, 5), NOW, 'de-DE')).toBe('3. Dez.');
     // ICU may separate the day period with a narrow no-break space.
     expect(formatTime(at(2026, 12, 10, 9, 5), NOW, 'en-US').replace(/\u202f/g, ' ')).toBe('9:05 AM');
+  });
+});
+
+describe('formatDay, formatClock and dayKey', () => {
+  it('names today and yesterday, then the weekday, then the date', () => {
+    expect(formatDay(at(2026, 12, 10, 1), NOW, 'en-GB')).toBe('Today');
+    expect(formatDay(at(2026, 12, 9, 23), NOW, 'en-GB')).toBe('Yesterday');
+    expect(formatDay(at(2026, 12, 7, 12), NOW, 'en-GB')).toBe('Monday');
+    expect(formatDay(at(2026, 11, 2, 12), NOW, 'en-GB')).toBe('2 November');
+    expect(formatDay(at(2025, 11, 2, 12), NOW, 'en-GB')).toBe('2 November 2025');
+  });
+
+  it('formats the time of day whatever the day, and keys a day by its local date', () => {
+    expect(formatClock(at(2026, 12, 1, 18, 33), 'en-GB')).toBe('18:33');
+    expect(dayKey(at(2026, 12, 10, 0, 1))).toBe(dayKey(at(2026, 12, 10, 23, 59)));
+    expect(dayKey(at(2026, 12, 10, 23, 59))).not.toBe(dayKey(at(2026, 12, 11, 0, 1)));
   });
 });

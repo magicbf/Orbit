@@ -852,3 +852,167 @@
 [data-theme='dark'] .frame__nav-item > .badge--nav {
   box-shadow: 0 0 0 2px var(--bg);
 }
+
+/* ---- message bubble ------------------------------------------------------------------------- */
+
+/* Text only: no markup or links are ever made from a message. Long words wrap inside the bubble. */
+.bubble {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: min(34rem, 85%);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow);
+}
+
+.bubble--in {
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-bottom-left-radius: var(--space-1);
+  background: var(--bubble-in);
+  color: var(--bubble-in-text);
+}
+
+.bubble--out {
+  align-self: flex-end;
+  border-bottom-right-radius: var(--space-1);
+  background: var(--gradient);
+  color: var(--bubble-out-text);
+}
+
+.bubble--failed.bubble--out {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+
+.bubble__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+.bubble__meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  font-size: 0.6875rem;
+  opacity: 0.8;
+}
+
+.bubble__why {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+
+/* On the gradient, white on the deep orchid keeps contrast; the red mark sits on its own light chip. */
+.bubble__why--failed {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.bubble__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mark--failed {
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--danger);
+}
+
+/* ---- day separator -------------------------------------------------------------------------- */
+
+.day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.day__sep {
+  align-self: center;
+  margin: var(--space-2) 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.day__sep-label {
+  display: inline-block;
+  padding: 0.4375rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+/* ---- composer ------------------------------------------------------------------------------- */
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.composer__input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  max-height: 9rem;
+  padding: 0.6875rem var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 1.375rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.4;
+  overflow-y: auto;
+  resize: none;
+}
+
+.composer__input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.composer__note,
+.composer__counter,
+.composer__error {
+  margin: 0;
+  padding: 0 var(--space-2);
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+
+.composer__counter--over,
+.composer__error {
+  color: var(--danger);
+  font-weight: 600;
+}

@@ -148,3 +148,30 @@ export function IconEyeOff(props: IconProps): JSX.Element {
     </Icon>
   );
 }
+
+export function IconClock(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </Icon>
+  );
+}
+
+export function IconCheck(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </Icon>
+  );
+}
+
+export function IconAlert(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5v5" />
+      <path d="M12 16h.01" />
+    </Icon>
+  );
+}

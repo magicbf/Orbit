@@ -662,18 +662,18 @@ html[data-hidden] .splash__mark {
 }
 
 /* The connection pill and the reason of a refused start; the region exists always so changes are announced. */
-.chat-list__status {
+.conn-status {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-1);
 }
 
-.chat-list__status:not(:empty) {
+.conn-status:not(:empty) {
   margin-top: var(--space-3);
 }
 
-.chat-list__note {
+.conn-status__note {
   max-width: 100%;
   color: var(--text-2);
   font-size: 0.8125rem;
@@ -868,4 +868,129 @@ html[data-hidden] .splash__mark {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+/* ---- conversation ---------------------------------------------------------------------------- */
+
+/*
+ * The sky may show behind the conversation; every text sits on an opaque surface: the header and the composer dock on
+ * --surface, bubbles and separators on their own chips, the notices on chips too.
+ */
+.conv {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.conv--notice {
+  align-items: center;
+  justify-content: center;
+}
+
+.conv__notice {
+  padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.conv__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4) var(--space-3) calc(var(--space-4) + var(--frame-back-space, 0px));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.conv__who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.conv__name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 1.0625rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv__status:not(:empty) {
+  margin-top: var(--space-1);
+}
+
+.conv__body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.conv__scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.conv__e2e,
+.conv__empty {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.conv__earlier {
+  display: flex;
+  justify-content: center;
+}
+
+.conv__jump {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-3);
+}
+
+.conv__dock {
+  /* The bottom padding is .frame__dock's (home indicator, keyboard). */
+  padding-top: var(--space-3);
+  padding-right: var(--space-4);
+  padding-left: var(--space-4);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.conv__alert {
+  margin: 0 0 var(--space-2);
+  color: var(--danger);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }

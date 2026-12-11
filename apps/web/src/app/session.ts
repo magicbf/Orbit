@@ -72,6 +72,8 @@ export interface Session {
   discard(id: string): Promise<void>;
   /** The clock rows and bubbles format times against. */
   now(): number;
+  /** Whether the user can see the page now (the open conversation announces new messages only then). */
+  isVisible(): boolean;
   dispose(): void;
 }
 
@@ -625,6 +627,8 @@ export function createSession(deps: SessionDeps): Session {
     },
 
     now,
+
+    isVisible: () => visibility.isVisible(),
 
     dispose() {
       disposed = true;
