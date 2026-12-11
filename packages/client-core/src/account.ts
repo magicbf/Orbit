@@ -10,12 +10,12 @@ import {
   signDeviceList,
   solvePow,
   toBase64Url,
-  utf8,
   verifyDeviceList,
   type Bytes,
   type IdentityKeyPair,
 } from '@orbit/crypto';
 import { LIMITS, normalizeUsername, type DevicesResponse, type SignedDeviceListWire } from '@orbit/protocol';
+import { encodeBackup } from './backup';
 import { TIMING } from './constants';
 import type { AccountStatus } from './client';
 import type { Core } from './core';
@@ -129,7 +129,11 @@ export async function readOwnList(
 export async function markOwnList(core: Core, version: number, extra: StoreOp[] = []): Promise<void> {
   const stored = await loadAccount(core.store);
   const ops = [...extra];
-  if (stored !== undefined && version > (stored.ownListVersion ?? 0)) ops.push(put(keys.account, { ...stored, ownListVersion: version }));
+  if (stored !== undefined && version > (stored.ownListVersion ?? 0)) {
+    // The backup carries the mark, so a higher one makes it pending (when this device keeps a backup).
+    if (stored.backupKey !== undefined) core.backupChanged?.();
+    ops.push(put(keys.account, { ...stored, ownListVersion: version, ...(stored.backupKey === undefined ? {} : { backupDirty: true }) }));
+  }
   if (ops.length > 0) await core.store.batch(ops);
 }
 
@@ -192,7 +196,7 @@ export async function signUpBegin(
   const identity = generateIdentityKeyPair();
   const identityPrivateKey = toBase64Url(identity.signing.privateKey);
   const authKey = authKeyFor(a.password, salt);
-  const backup = toBase64Url(encryptBackup(backupKey, utf8(JSON.stringify({ v: 1, identityPrivateKey }))));
+  const backup = toBase64Url(encryptBackup(backupKey, encodeBackup({ v: 2, identityPrivateKey, contacts: [], ownListVersion: 1 })));
 
   const challenge = await core.api.challenge();
   let nonce: number;
@@ -218,6 +222,7 @@ export async function signUpBegin(
     salt: toBase64Url(salt),
     identityPrivateKey,
     backup,
+    backupKey: toBase64Url(backupKey),
     createdAt: core.clock.now(),
   };
   await core.store.batch([put(keys.pendingSignup, pending)]);
@@ -256,6 +261,7 @@ export async function signUpConfirm(core: Core, a: { password: string; code: str
     nextOneTimePreKeyId: gen.nextOneTimePreKeyId,
     leftoverDeviceId: null,
     backupVersion: 1,
+    ...(pending.backupKey === undefined ? {} : { backupKey: pending.backupKey }),
   };
   await core.store.batch([
     put(keys.account, account),
@@ -290,6 +296,7 @@ export async function login(core: Core, a: { username: string; password: string;
           // Device 1 exists and is listed, but its token was lost with the reply: completeSetup removes it.
           leftoverDeviceId: 1,
           backupVersion: 1,
+          ...(pending.backupKey === undefined ? {} : { backupKey: pending.backupKey }),
         });
   if (account === undefined) return loginWithoutIdentity(core, username, a);
   if (username === null || username !== account.username) throw new OrbitError('identity_required');

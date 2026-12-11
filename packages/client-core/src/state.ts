@@ -53,7 +53,10 @@ export interface AccountRecord {
   backupKey?: string;
   /** The own-list high-water mark: the highest version seen; absent until one has been. */
   ownListVersion?: number;
+  /** A pin or the own-list mark changed since the last upload of the backup. */
   backupDirty?: boolean;
+  /** The stored backup key did not open the server's backup; cleared once a key opens it again. */
+  backupKeyOutdated?: boolean;
   /**
    * Id of the newest signed prekey the server is known to hold. Absent means the newest unretired one, which is
    * what sign-up and login upload; only a rotation whose upload is still open sets it to an older id.
@@ -82,6 +85,8 @@ export interface PendingSignupRecord {
   salt: string;
   identityPrivateKey: string;
   backup: string;
+  /** 32 bytes, base64url: moves to the account record at confirm. Absent in records from before backup v2. */
+  backupKey?: string;
   createdAt: number;
 }
 

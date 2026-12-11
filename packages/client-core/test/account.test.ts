@@ -96,12 +96,12 @@ describe('sign-up', () => {
     expect(await c.store.get(keys.pendingSignup)).toBeUndefined();
   });
 
-  it('password and recovery code are never stored', async () => {
+  it('password and recovery code are never stored (the derived backup key is, by design)', async () => {
     const c = world.newClient();
     const { recoveryCode, totp } = await c.client.account.signUpBegin({ username: c.username, password: c.password });
     let snap = await c.store.snapshot();
     const pending = JSON.parse(snap[keys.pendingSignup]!) as { salt: string };
-    const { recoveryAuthKey, backupKey } = deriveRecoveryKeys(recoveryCode);
+    const { recoveryAuthKey } = deriveRecoveryKeys(recoveryCode);
     const authKey = derivePasswordAuthKey(c.password, fromBase64Url(pending.salt));
     const secrets = [
       c.password,
@@ -111,7 +111,6 @@ describe('sign-up', () => {
       totp.secret,
       toBase64Url(authKey),
       toBase64Url(recoveryAuthKey),
-      toBase64Url(backupKey),
     ];
     expect(Object.keys(snap)).toEqual([keys.pendingSignup]);
     for (const s of secrets) expect(snapshotContains(snap, s)).toBe(false);

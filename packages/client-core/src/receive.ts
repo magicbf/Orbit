@@ -15,6 +15,7 @@ import {
   type Session,
 } from '@orbit/crypto';
 import { decodeContent, normalizeUsername } from '@orbit/protocol';
+import { backupDirtyOps } from './backup';
 import { TIMING } from './constants';
 import type { Core } from './core';
 import { OrbitError } from './errors';
@@ -103,6 +104,14 @@ export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldK
     ops.push(del(opts.heldKey));
   }
   ops.push(...contacts.map((c) => put(keys.contact(c.username), c)));
+  // A new pin (never a state change: the backup keeps the old pin of a `changed` contact) makes the backup pending.
+  for (const c of contacts) {
+    const before = await readJson<ContactRecord>(core.store, keys.contact(c.username));
+    if (c.identityKey !== null && before?.identityKey !== c.identityKey) {
+      ops.push(...(await backupDirtyOps(core)));
+      break;
+    }
+  }
   const prune = await seenPruneOps(core, now);
   ops.push(...prune.ops);
   if (ops.length > 0) await core.store.batch(ops);

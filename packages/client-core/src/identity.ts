@@ -1,5 +1,6 @@
 import { fromBase64Url, type Bytes } from '@orbit/crypto';
 import { normalizeUsername } from '@orbit/protocol';
+import { backupDirtyOps } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { processEnvelope } from './receive';
@@ -99,6 +100,7 @@ export async function acceptIdentity(core: Core, username: string, expectedKey?:
         listVersion: 0,
         deviceIds: [],
       } satisfies ContactRecord),
+      ...(await backupDirtyOps(core)),
     ];
     for (const { key } of await store.list(keys.sessionPrefix(username))) ops.push(del(key));
     const events: SentEvent[] = [];

@@ -2,6 +2,7 @@ import { initCrypto } from '@orbit/crypto';
 import * as account from './account';
 import { Api } from './api';
 import { systemClock } from './clock';
+import { uploadBackup } from './backup';
 import { Connection, upkeep } from './connection';
 import type { Core } from './core';
 import { OrbitError } from './errors';
@@ -11,6 +12,7 @@ import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
+import { TIMING } from './constants';
 import { keys, loadAccount, readJson, requireSignedIn, type AwaitingIdentityRecord, type PendingSignupRecord } from './state';
 import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, Store, Transport } from './types';
 
@@ -152,6 +154,35 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
   };
   const outbox = new Outbox(core);
 
+  // ---- backup upload -----------------------------------------------------------------------
+
+  let cancelBackupTimer: (() => void) | null = null;
+  const stopBackupTimer = (): void => {
+    cancelBackupTimer?.();
+    cancelBackupTimer = null;
+  };
+  /** Inside the queue: uploads a pending backup. A failure leaves it pending for the next change or start. */
+  const flushBackup = async (): Promise<void> => {
+    const a = await loadAccount(store);
+    if (a === undefined || a.backupKey === undefined || a.backupDirty !== true || a.token === null) return;
+    try {
+      await uploadBackup(core);
+    } catch {
+      // Still dirty: the next change or the next start() tries again.
+    }
+  };
+  core.backupTimerArmed = () => cancelBackupTimer !== null;
+  core.backupChanged = () => {
+    // Only while the client runs; start() flushes what was pending before.
+    if (run === null) return;
+    stopBackupTimer();
+    cancelBackupTimer = core.clock.setTimeout(() => {
+      cancelBackupTimer = null;
+      if (run === null) return;
+      void core.queue.run(flushBackup).catch(() => {});
+    }, TIMING.backupDebounceMs);
+  };
+
   /** Every state-changing call runs after libsodium is ready, one at a time. */
   const serial = <T>(fn: () => Promise<T>): Promise<T> =>
     core.queue.run(async () => {
@@ -211,6 +242,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         await requireSignedIn(store);
         await upkeep(core, true);
         await resumeAccepted(core);
+        await flushBackup();
       });
       if (r.cancelled) return;
       // Entries left from before (a restart, a re-login) go out now.
@@ -232,6 +264,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
   const halt = (): Promise<void> => {
     const r = run;
     run = null;
+    stopBackupTimer();
     if (r !== null) {
       r.cancelled = true;
       void r.connection?.stop();

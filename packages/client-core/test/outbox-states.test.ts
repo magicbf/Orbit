@@ -129,9 +129,9 @@ async function statusOf(c: TestClient, conversation: string, id: string): Promis
 /** The recorder of each client, so a timer count can allow for the connection's own timer. */
 const recorderOf = new Map<TestClient, Recorded>();
 
-/** Timers that are not the outbox's: while online, the connection keeps its prekey upkeep timer. */
+/** Timers that are not the outbox's: while online, the connection keeps its prekey upkeep timer; a pending backup upload its debounce. */
 function connectionTimers(c: TestClient): number {
-  return recorderOf.get(c)?.states.at(-1) === 'online' ? 1 : 0;
+  return (recorderOf.get(c)?.states.at(-1) === 'online' ? 1 : 0) + (c.core.backupTimerArmed?.() === true ? 1 : 0);
 }
 
 /** The loop has finished its pass and armed its retry timer. */

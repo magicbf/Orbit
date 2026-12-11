@@ -11,6 +11,7 @@ import {
 } from '@orbit/crypto';
 import { encodeContent, normalizeUsername, type DevicesResponse, type SendMessagesRequest } from '@orbit/protocol';
 import { readOwnList } from './account';
+import { backupDirtyOps } from './backup';
 import type { SendOutcome } from './api';
 import { TIMING } from './constants';
 import type { Core } from './core';
@@ -547,7 +548,7 @@ export class Outbox {
     if (set.length === 0) {
       if (sync) return this.dropLeg(key, entry, index, contact);
       // The recipient may add a device at any time: look again after the backoff.
-      return this.reschedule(key, entry, message, 'no_devices', target, 0, contactOps(stored, contact));
+      return this.reschedule(key, entry, message, 'no_devices', target, 0, [...contactOps(stored, contact), ...(await this.pinOps(sync, stored, contact))]);
     }
 
     const recipientKey = sync ? ours.signing.publicKey : fromBase64Url(contact.identityKey as string);
@@ -577,7 +578,7 @@ export class Outbox {
     envelopes.sort((x, y) => x.deviceId - y.deviceId);
     const nextLeg: OutboxLeg = { ...leg, version: contact.listVersion, envelopes };
     const nextEntry: OutboxRecord = { ...entry, legs: entry.legs.map((l, i) => (i === index ? nextLeg : l)) };
-    ops.push(...contactOps(stored, contact));
+    ops.push(...contactOps(stored, contact), ...(await this.pinOps(sync, stored, contact)));
     if (JSON.stringify(nextEntry) !== JSON.stringify(entry)) ops.push(put(key, nextEntry));
     // Sessions, contact and envelopes together: a ratchet step is never taken without its envelope being kept.
     if (ops.length > 0) await store.batch(ops);
@@ -635,6 +636,12 @@ export class Outbox {
     this.note(nextAttemptAt);
     if (changed) this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'queued', reason });
     return { kind: 'wait', target };
+  }
+
+  /** The backup becomes pending when a contact's pin is set (never for the own account's record). */
+  private async pinOps(sync: boolean, stored: ContactRecord | undefined, contact: ContactRecord): Promise<StoreOp[]> {
+    if (sync || contact.identityKey === null || stored?.identityKey === contact.identityKey) return [];
+    return backupDirtyOps(this.core);
   }
 
   /** A sync leg with nowhere to go (or refused) is dropped; the entry goes when no leg is left. */
