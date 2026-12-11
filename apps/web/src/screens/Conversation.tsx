@@ -51,7 +51,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
   const atBottom = useRef(true);
   const stick = useRef(false);
   const anchor = useRef<{ height: number; top: number } | null>(null);
-  const seen = useRef<{ first: string | undefined; last: string | undefined } | null>(null);
+  const seen = useRef<{ first: string | undefined; last: string | undefined; newest: string | undefined } | null>(null);
   const [newBelow, setNewBelow] = useState(false);
   const [announce, setAnnounce] = useState<{ text: string; n: number }>({ text: '', n: 0 });
   const [actionError, setActionError] = useState<string | null>(null);
@@ -80,7 +80,8 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
     const el = scroller.current;
     if (!loaded || el === null) return;
     const before = seen.current;
-    seen.current = { first, last };
+    const newest = lastMessage?.cursor;
+    seen.current = { first, last, newest };
     if (before === null) {
       scrollToEnd();
       return;
@@ -91,6 +92,8 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
       return;
     }
     if (last === before.last || lastMessage === undefined) return;
+    // Only a message past the newest one seen is new: dropping the newest (a discarded failed send) leaves an older one last.
+    if (before.newest !== undefined && lastMessage.cursor <= before.newest) return;
     if (stick.current || atBottom.current) {
       stick.current = false;
       scrollToEnd();
@@ -225,7 +228,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
             {actionError}
           </p>
         )}
-        <Composer username={username} inputRef={input} onSending={() => (stick.current = true)} />
+        <Composer username={username} inputRef={input} onSending={() => (stick.current = true)} onSendFailed={() => (stick.current = false)} />
       </div>
     </section>
   );

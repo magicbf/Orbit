@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'vite';
+import { build, loadEnv } from 'vite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -58,5 +58,6 @@ export async function buildSw(dist: string, apiBase: string): Promise<void> {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await buildSw(resolve(root, 'dist'), process.env['VITE_ORBIT_API'] ?? '');
+  // The same source as the CSP of `vite build` (vite.config.ts): .env files and the environment, mode `production`.
+  await buildSw(resolve(root, 'dist'), loadEnv('production', root, 'VITE_')['VITE_ORBIT_API'] ?? '');
 }

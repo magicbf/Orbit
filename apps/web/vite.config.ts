@@ -37,8 +37,9 @@ export default defineConfig({
         // Third-party code gets named vendor chunks: the dist check for `console.` calls scans the app's own chunks
         // only (ruling R12), and libsodium's WebAssembly stays one file of its own.
         manualChunks(id: string): string | undefined {
-          if (id.includes('libsodium')) return 'vendor-libsodium';
-          if (/node_modules\/(react|react-dom|scheduler|react-router)\//.test(id.replaceAll('\\', '/'))) return 'vendor-react';
+          const path = id.replaceAll('\\', '/');
+          if (/\/node_modules\/(?:[^/]*libsodium[^/]*)\//.test(path)) return 'vendor-libsodium';
+          if (/\/node_modules\/(react|react-dom|scheduler|react-router)\//.test(path)) return 'vendor-react';
           return undefined;
         },
       },

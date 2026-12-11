@@ -6,6 +6,7 @@ import { eraseBrowser } from '../src/app/erase';
 import { createLastReadStore } from '../src/app/last-read';
 import { createSession } from '../src/app/session';
 import { Settings } from '../src/screens/Settings';
+import { StorageUnreadableError } from '../src/storage/errors';
 import { eraseDatabase, IdbStore } from '../src/storage/idb-store';
 import { FakeClient } from '../src/test-support/fake-client';
 import { renderWithSession } from '../src/test-support/render';
@@ -158,6 +159,30 @@ describe('settings: account', () => {
     await act(settle);
     expect(screen.getByRole('alert')).toHaveTextContent(/server ran into a problem/i);
     expect(session.getSnapshot().phase).toBe('signed_in');
+  });
+
+  it('a sign-out whose read-back fails puts the session in the storage screen state', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'alice', state: 'signed_in' });
+    const session = createSession({ client, lastRead: createLastReadStore(new MemoryStore()), schedule: (fn) => setTimeout(fn, 0) });
+    await act(() => session.boot());
+    vi.spyOn(session, 'boot').mockRejectedValueOnce(new StorageUnreadableError('decrypt_failed'));
+    renderWithSession(<Settings />, { session });
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await act(settle);
+    expect(session.getSnapshot()).toMatchObject({ phase: 'storage_unreadable', unreadableReason: 'decrypt_failed' });
+  });
+
+  it('a sign-out whose read-back fails for another reason reports the storage as unavailable', async () => {
+    const user = userEvent.setup();
+    const client = new FakeClient({ username: 'alice', state: 'signed_in' });
+    const session = createSession({ client, lastRead: createLastReadStore(new MemoryStore()), schedule: (fn) => setTimeout(fn, 0) });
+    await act(() => session.boot());
+    vi.spyOn(session, 'boot').mockRejectedValueOnce(new Error('boom'));
+    renderWithSession(<Settings />, { session });
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await act(settle);
+    expect(session.getSnapshot()).toMatchObject({ phase: 'storage_unreadable', unreadableReason: 'unavailable' });
   });
 
   it('persist refused shows the warning line', async () => {

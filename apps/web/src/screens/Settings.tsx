@@ -6,6 +6,7 @@ import { useSession, useSessionState } from '../app/hooks';
 import { requestPersistence, type Persistence } from '../app/persist';
 import { AppearanceControls } from '../ui/AppearanceControls';
 import { Button } from '../ui/Button';
+import { StorageUnreadableError } from '../storage/errors';
 import { EraseDialog } from '../ui/EraseDialog';
 
 /**
@@ -41,11 +42,17 @@ export function Settings(): JSX.Element {
       await session.client.account.logout();
       // Leave the page first: the sign-in that follows is not a deep link to Settings.
       navigate('/', { replace: true });
-      // Reads the account back: signed out, identity kept, username remembered.
-      await session.boot();
     } catch (e) {
       setSignOutError(describeError(e));
       setSigningOut(false);
+      return;
+    }
+    try {
+      // Reads the account back: signed out, identity kept, username remembered.
+      await session.boot();
+    } catch (e) {
+      // The page is gone and the client is signed out: the shell shows the storage screen instead of a stale chat list.
+      session.setPhase('storage_unreadable', { unreadableReason: e instanceof StorageUnreadableError ? e.reason : 'unavailable' });
     }
   };
 

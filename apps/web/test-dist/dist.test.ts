@@ -13,6 +13,10 @@ const EXPECTED_CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
   `connect-src 'self' ${API} wss://api.orbit.example; object-src 'none'; base-uri 'none'; form-action 'none'`;
 
+/** `url` is `allowed`, or goes on from it at a boundary: an origin must not continue as a longer host or a port. */
+const isAllowed = (url: string, allowed: string): boolean =>
+  url.startsWith(allowed) && (allowed.endsWith('/') || url.length === allowed.length || /[^A-Za-z0-9.:_%-]/.test(url.charAt(allowed.length)));
+
 let out = '';
 let previousApi: string | undefined;
 
@@ -72,15 +76,15 @@ describe('the production build', () => {
     for (const f of textFiles()) {
       const extra = /(^|\/)vendor-react-/.test(f) ? reactOnly : [];
       for (const m of read(f).matchAll(/(?:https?|wss?):\/\/[^\s"'`)<>\\,;]+/g)) {
-        if (![...allowed, ...extra].some((a) => m[0].startsWith(a))) found.push(`${f}: ${m[0]}`);
+        if (![...allowed, ...extra].some((a) => isAllowed(m[0], a))) found.push(`${f}: ${m[0]}`);
       }
     }
     expect(found).toEqual([]);
   });
 
   it('no console. call in the JavaScript bundles', () => {
-    // The app's own chunks (ruling R12): third-party vendor chunks (libsodium, React) legitimately mention console.
-    const app = files().filter((f) => f.endsWith('.js') && !/(^|\/)vendor-/.test(f));
+    // The app's own chunks (ruling R12): only the two vendor chunks (libsodium, React) legitimately mention console.
+    const app = files().filter((f) => f.endsWith('.js') && !/(^|\/)vendor-(?:libsodium|react)-/.test(f));
     expect(app.length).toBeGreaterThan(1);
     expect(app).toContain('sw.js');
     for (const f of app) expect(read(f), f).not.toMatch(/\bconsole\s*[.[]/);

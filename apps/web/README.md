@@ -82,9 +82,10 @@ browser without Web Locks cannot run Orbit.
 
 ## Sign out and erase
 
-- **Sign out** removes the session token and device sessions but keeps your identity, contacts and history on this
-  browser. The sign-in screen remembers the username (never the password). Signing in again needs the password and an
-  authenticator code.
+- **Sign out** unregisters this device on the server and removes this device's token, device id, ratchet sessions and
+  prekeys, held (key-change) records and queued envelopes (they are encrypted again after the next sign-in). It keeps
+  your identity, contacts, messages and the outbox on this browser. The sign-in screen remembers the username (never
+  the password). Signing in again needs the password and an authenticator code.
 - **Erase this browser** (Settings, Danger zone; you type `erase` to confirm) wipes the IndexedDB database and asks the
   server to remove this device. It cannot reach the server when offline: the local data is erased anyway, and the
   device may then stay listed on the server until you remove it from another device (protocol section 10.9). Appearance

@@ -37,6 +37,8 @@ export interface ComposerProps {
   username: string;
   /** Called just before a message is handed to the session (the conversation scrolls to its own message). */
   onSending?: () => void;
+  /** Called when that hand-over was rejected: nothing was queued, so the conversation need not scroll for it. */
+  onSendFailed?: () => void;
   /** The textarea, for the conversation to return focus to it. */
   inputRef?: RefObject<HTMLTextAreaElement | null>;
 }
@@ -46,7 +48,7 @@ export interface ComposerProps {
  * coarse pointers where Enter makes a new line and the button sends. Trailing whitespace is trimmed; empty text and more
  * than 8 000 UTF-16 units cannot be sent. A rejection is shown under the box and the text stays.
  */
-export function Composer({ username, onSending, inputRef }: ComposerProps): JSX.Element {
+export function Composer({ username, onSending, onSendFailed, inputRef }: ComposerProps): JSX.Element {
   const session = useSession();
   const { connection } = useSessionState();
   const own = useRef<HTMLTextAreaElement | null>(null);
@@ -96,6 +98,7 @@ export function Composer({ username, onSending, inputRef }: ComposerProps): JSX.
       // Typing during the call is kept: only an untouched box is emptied.
       if (latest.current === sent) change('');
     } catch (e) {
+      onSendFailed?.();
       setError(describeError(e));
     } finally {
       busy.current = false;
@@ -111,7 +114,7 @@ export function Composer({ username, onSending, inputRef }: ComposerProps): JSX.
         void send();
       }}
     >
-      {connection === 'offline' ? <p className="composer__note">Offline — messages will send when you’re back</p> : null}
+      {connection === 'offline' ? <p className="composer__note">Offline. Messages will send when you’re back.</p> : null}
       <div className="composer__row">
         <textarea
           ref={area}

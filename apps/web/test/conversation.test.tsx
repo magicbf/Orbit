@@ -177,6 +177,59 @@ describe('conversation', () => {
     expect(el.scrollTop).toBe(box.max);
   });
 
+  it('discarding the newest own failed message is not a new message: no announcement, no jump button', async () => {
+    const user = userEvent.setup();
+    const w = await boot(({ client }) =>
+      client.seed('bob', Array.from({ length: 20 }, (_, i) => ({ direction: 'in' as const, body: `old ${i}` }))),
+    );
+    await showConversation(w);
+    const el = scroller();
+    layOut(el);
+    w.client.failNextSend('rejected');
+    await user.type(screen.getByRole('textbox', { name: 'Message bob' }), 'mine{Enter}');
+    await act(settle);
+    const failed = screen.getByRole('article', { name: `You, ${clock(NOW)}, failed to send` });
+    // Reading old messages when the newest own message is dropped.
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
+    await user.click(within(failed).getByRole('button', { name: 'Discard' }));
+    await act(settle);
+    expect(texts().at(-1)).toBe('old 19');
+    expect(screen.queryByRole('button', { name: 'New messages' })).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent('');
+    // A message that really is new afterwards is still announced and offered.
+    await act(async () => {
+      w.client.receive('bob', 'genuinely new');
+      await settle();
+    });
+    expect(screen.getByRole('button', { name: 'New messages' })).toBeInTheDocument();
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent('New message from bob');
+  });
+
+  it('a rejected send does not leave the conversation sticking: a later incoming message does not force-scroll', async () => {
+    const user = userEvent.setup();
+    const w = await boot(({ client }) =>
+      client.seed('bob', Array.from({ length: 20 }, (_, i) => ({ direction: 'in' as const, body: `old ${i}` }))),
+    );
+    await showConversation(w);
+    const el = scroller();
+    layOut(el);
+    el.scrollTop = 100;
+    fireEvent.scroll(el);
+    w.client.failNext('send', 'internal');
+    await user.type(screen.getByRole('textbox', { name: 'Message bob' }), 'nope{Enter}');
+    await act(settle);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    el.scrollTop = 100;
+    fireEvent.scroll(el);
+    await act(async () => {
+      w.client.receive('bob', 'later');
+      await settle();
+    });
+    expect(el.scrollTop).toBe(100);
+    expect(screen.getByRole('button', { name: 'New messages' })).toBeInTheDocument();
+  });
+
   it('scrolling back down by hand hides the jump button', async () => {
     const w = await boot(({ client }) =>
       client.seed('bob', Array.from({ length: 20 }, (_, i) => ({ direction: 'in' as const, body: `old ${i}` }))),
@@ -270,12 +323,12 @@ describe('conversation', () => {
     const w = await boot();
     await showConversation(w);
     act(() => w.client.emit('connection', { state: 'offline' }));
-    expect(screen.getByText('Offline — messages will send when you’re back')).toBeInTheDocument();
+    expect(screen.getByText('Offline. Messages will send when you’re back.')).toBeInTheDocument();
     await user.type(screen.getByRole('textbox', { name: 'Message bob' }), 'while offline{Enter}');
     const mine = screen.getByRole('article', { name: `You, ${clock(NOW)}, waiting to send` });
     expect(mine.querySelector('[data-mark="queued"]')).not.toBeNull();
     act(() => w.client.emit('connection', { state: 'online' }));
-    expect(screen.queryByText('Offline — messages will send when you’re back')).not.toBeInTheDocument();
+    expect(screen.queryByText('Offline. Messages will send when you’re back.')).not.toBeInTheDocument();
   });
 
   it('the header has the avatar, the name as an h2 (no h1) and the details toggle only when asked for', async () => {
