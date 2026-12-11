@@ -2,7 +2,7 @@ import { normalizeUsername } from '@orbit/protocol';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { useParams } from 'react-router';
 import { describeError } from '../app/errors';
-import { useMessages, useSession, useSessionState } from '../app/hooks';
+import { useIdentity, useMessages, useSession, useSessionState } from '../app/hooks';
 import { dayKey, formatDay } from '../app/time';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
@@ -10,7 +10,9 @@ import { Composer } from '../ui/Composer';
 import { ConnectionStatus } from '../ui/ConnectionStatus';
 import { DateSeparator } from '../ui/DateSeparator';
 import { IconInfo, IconLock } from '../ui/icons';
+import { KeyChangedBanner } from '../ui/KeyChangedBanner';
 import { MessageBubble } from '../ui/MessageBubble';
+import { KeyChangedSheet } from './KeyChangedSheet';
 
 export interface ConversationProps {
   /** Shows the "Contact details" button in the header; the frame (Task 15) wires it to the details pane. */
@@ -51,6 +53,9 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false }: Co
   const [announce, setAnnounce] = useState<{ text: string; n: number }>({ text: '', n: 0 });
   const [actionError, setActionError] = useState<string | null>(null);
   const titleId = useId();
+  const { status: identity, refresh: refreshIdentity } = useIdentity(username);
+  const [reviewing, setReviewing] = useState(false);
+  const reviewButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     session.open(username);
@@ -158,6 +163,18 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false }: Co
           </Button>
         )}
       </header>
+
+      {identity?.state === 'changed' ? <KeyChangedBanner username={username} reviewRef={reviewButton} onReview={() => setReviewing(true)} /> : null}
+      <KeyChangedSheet
+        username={username}
+        open={reviewing}
+        onClose={() => setReviewing(false)}
+        onDecided={(d) => {
+          void refreshIdentity();
+          // Accept removes the banner (and the button focus came from): the composer takes focus instead.
+          if (d === 'accept') window.setTimeout(() => input.current?.focus(), 0);
+        }}
+      />
 
       <div className="conv__body">
         <div ref={scroller} className="conv__scroll" role="region" aria-label="Messages" tabIndex={0} onScroll={onScroll}>
