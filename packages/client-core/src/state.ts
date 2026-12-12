@@ -130,6 +130,8 @@ export interface ContactRecord {
   verifiedKey?: string;
   /** How many messages arrived while the state is 'request'. */
   requestCount?: number;
+  /** A `profile_key` with our profile key was queued to this contact. */
+  profileKeySent?: boolean;
 }
 
 export interface MessageRecord {

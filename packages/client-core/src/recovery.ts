@@ -70,6 +70,8 @@ export async function storeRestoredAccount(
     backupVersion: r.backupVersion,
     ownListVersion: r.ownListVersion,
     ...(r.backupKey === null ? {} : { backupKey: r.backupKey }),
+    // The server holds no delivery token for a restored account (spec 6.1); the next start registers one.
+    deliveryTokenRegistered: false,
   };
   await core.store.batch([
     put(keys.account, account),
@@ -393,6 +395,11 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
       backupVersion: r.backupVersion + 1,
       ownListVersion: merged.content.ownListVersion,
       backupKey: toBase64Url(r.backupKey),
+      // The reset cleared the server's token hash; a profile key this store already holds is registered again.
+      ...(account?.profileKey === undefined ? {} : { profileKey: account.profileKey }),
+      ...(account?.profileKeyShared === undefined ? {} : { profileKeyShared: account.profileKeyShared }),
+      ...(account?.rotationPending === undefined ? {} : { rotationPending: account.rotationPending }),
+      deliveryTokenRegistered: false,
     };
     const ops = [
       put(keys.account, next),

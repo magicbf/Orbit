@@ -242,7 +242,10 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
   }
 
-  // profile_key and contact_state are not handled yet.
+  if (content.kind === 'profile_key') {
+    return profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now);
+  }
+  // contact_state is not handled yet.
   if (content.kind !== 'text') return drop('unsupported');
 
   const remoteKeyText = toBase64Url(d.remoteKey);
@@ -297,6 +300,47 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     contacts: [updated],
     after: (c) => c.events.emit('message', { message }),
   };
+}
+
+/**
+ * A contact's profile key: stored on their record (pinning the sender's key on first sight, as a text does), with no
+ * message and no event. A key other than the pin is held like any envelope. From an own device it is ignored (the
+ * session advances, nothing else is written). The key is never logged.
+ */
+async function profileKeyPlan(
+  core: Core,
+  account: AccountRecord,
+  id: string,
+  key: string,
+  sender: string,
+  deviceId: number,
+  own: boolean,
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  retained: Session[],
+  envelope: Bytes,
+  now: number,
+): Promise<Plan> {
+  const { store } = core;
+  const remoteKeyText = toBase64Url(d.remoteKey);
+  let contact: ContactRecord | undefined;
+  if (own) {
+    if (!equal(d.remoteKey, storedIdentity(account.identityPrivateKey).signing.publicKey)) return drop('unreadable');
+  } else {
+    contact = (await readJson<ContactRecord>(store, keys.contact(sender))) ?? newContact(sender);
+    if (contact.identityKey !== null && contact.identityKey !== remoteKeyText) return hold(core, contact, remoteKeyText, envelope, now);
+  }
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  const seenKey = keys.seen(sender, id);
+  if ((await store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  const ops = [...sessionOps, put(seenKey, { t: now } satisfies SeenRecord)];
+  if (contact === undefined) return { outcome: 'stored', ops, contacts: [], after: nothing };
+  const updated: ContactRecord = { ...contact, profileKey: key };
+  if (updated.identityKey === null) {
+    updated.identityKey = remoteKeyText;
+    updated.updatedAt = now;
+  }
+  return { outcome: 'stored', ops, contacts: [updated], after: nothing };
 }
 
 /**

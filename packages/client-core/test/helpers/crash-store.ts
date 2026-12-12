@@ -42,6 +42,11 @@ export class CrashStore implements Store {
     if (rule !== undefined) throw new Error('crash');
   }
 
+  /** Writes one record straight to the inner store: not a batch of the log and never a crash point. */
+  seed(key: string, value: string): Promise<void> {
+    return this.inner.batch([{ type: 'put', key, value }]);
+  }
+
   /** The whole content, key to value. */
   async snapshot(): Promise<Record<string, string>> {
     const out: Record<string, string> = {};

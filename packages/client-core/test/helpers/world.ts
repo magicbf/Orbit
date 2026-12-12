@@ -10,9 +10,9 @@ import { createClientInternals, type OrbitClient } from '../../src/client';
 import type { Core } from '../../src/core';
 import { createFetchTransport } from '../../src/fetch-transport';
 import { MemoryStore } from '../../src/memory-store';
-import type { Outbox } from '../../src/outbox';
+import { validateSend, type Outbox } from '../../src/outbox';
 import { processEnvelope, type ReceiveOutcome } from '../../src/receive';
-import { keys, loadAccount, put, type AccountRecord } from '../../src/state';
+import { keys, loadAccount, newContact, put, readJson, type AccountRecord, type ContactRecord } from '../../src/state';
 import { ControlledTransport } from './controlled-transport';
 import { CrashStore } from './crash-store';
 import { FakeClock } from './fake-clock';
@@ -34,6 +34,8 @@ export interface TestClient {
   client: OrbitClient;
   core: Core;
   outbox: Outbox;
+  /** `client.send` queues the profile key first (the real behaviour); off by default so that older tests count only texts. */
+  shareProfileKey: boolean;
 }
 
 export interface World {
@@ -47,7 +49,7 @@ export interface World {
   /** Advances the server clock by 30 s, then returns the code for that instant. */
   nextTotp(secret: string): string;
   /** A client with a fresh store, transport and clock, and a generated username and password. Not signed up. */
-  newClient(name?: string): TestClient;
+  newClient(name?: string, o?: { shareProfileKey?: boolean }): TestClient;
   /** `signUpBegin`, a fresh code, `signUpConfirm`; records `totpSecret`. */
   signUp(c: TestClient): Promise<{ recoveryCode: string }>;
   /**
@@ -72,6 +74,33 @@ export interface World {
   queued(c: TestClient): Promise<number[]>;
   /** Closes the sockets opened through the world, the app and the database. Idempotent. */
   close(): Promise<void>;
+}
+
+/**
+ * `send` that first records that the recipient holds our profile key, so that the send queues the text alone: most
+ * tests are about the text path and count its requests (test/profile.test.ts covers the key).
+ */
+function withoutProfileKey(client: OrbitClient, store: CrashStore): OrbitClient {
+  // Written under the crash store, so that the seed is neither a batch of the test's log nor a crash point.
+  return {
+    ...client,
+    send: async (username, text) => {
+      let to: string | null = null;
+      try {
+        to = validateSend(username, text).to;
+      } catch {
+        // invalid: the real send rejects it
+      }
+      const own = (await loadAccount(store))?.username;
+      if (to !== null && to !== own) {
+        const stored = await readJson<ContactRecord>(store, keys.contact(to));
+        if (stored?.profileKeySent !== true) {
+          await store.seed(keys.contact(to), JSON.stringify({ ...(stored ?? newContact(to)), profileKeySent: true }));
+        }
+      }
+      return client.send(username, text);
+    },
+  };
 }
 
 /** A fresh server (own database, fake clock, captured log) listening on a free port. */
@@ -127,7 +156,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
       serverClock.advance(30_000);
       return totpCode(secret, serverClock.now());
     },
-    newClient(name = 'user') {
+    newClient(name = 'user', o = {}) {
       const store = new CrashStore(new MemoryStore());
       const transport = world.makeTransport();
       const clock = new FakeClock();
@@ -139,9 +168,10 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
         username: `${name.toLowerCase()}_${randomBytes(6).toString('hex')}`,
         password: `pw-${randomBytes(12).toString('hex')}`,
         totpSecret: null,
-        client,
+        client: o.shareProfileKey === true ? client : withoutProfileKey(client, store),
         core,
         outbox,
+        shareProfileKey: o.shareProfileKey === true,
       };
     },
     async signUp(c) {
@@ -166,7 +196,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
       const transport = world.makeTransport();
       const clock = new FakeClock();
       const { client, core, outbox } = createClientInternals({ store, transport, clock });
-      return { ...base, store, transport, clock, client, core, outbox };
+      return { ...base, store, transport, clock, client: base.shareProfileKey ? client : withoutProfileKey(client, store), core, outbox };
     },
     async rawSend(from, peer, to, text, o = {}) {
       const token = (await loadAccount(from.store))?.token;

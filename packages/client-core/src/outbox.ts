@@ -19,6 +19,7 @@ import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
+import { queueProfileKey } from './profile';
 import {
   del,
   keys,
@@ -91,11 +92,11 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
     reason: null,
     staleStreak: 0,
   };
-  await store.batch([
-    put(keys.message(to, at, id), message),
-    put(keys.outbox(at, id), entry),
-    put(keys.contact(to), { ...contact, lastMessage: { at, id } } satisfies ContactRecord),
-  ]);
+  const ops: StoreOp[] = [put(keys.message(to, at, id), message), put(keys.outbox(at, id), entry)];
+  // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5).
+  if (contact.profileKeySent !== true) queueProfileKey(core, to, ops, at - 1);
+  ops.push(put(keys.contact(to), { ...contact, lastMessage: { at, id }, ...(contact.profileKeySent === true ? {} : { profileKeySent: true }) } satisfies ContactRecord));
+  await store.batch(ops);
   return { id };
 }
 
@@ -460,9 +461,9 @@ export class Outbox {
       return { kind: 'gone' };
     }
     const target = leg.target;
-    // A backup_key entry has no message.
-    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined && entry.kind !== 'backup_key') {
+    // A backup_key or profile_key entry has no message.
+    const message = messageless(entry) ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && !messageless(entry)) {
       // The message is gone (`discardMessage` deletes both together); its entry has nothing left to send.
       await store.batch([del(key)]);
       return { kind: 'gone' };
@@ -509,6 +510,7 @@ export class Outbox {
     const self = account.deviceId;
     // No key to send (it was cleared since the entry was queued): nothing goes anywhere.
     if (entry.kind === 'backup_key' && account.backupKey === undefined) return this.dropLeg(key, entry, index);
+    if (entry.kind === 'profile_key' && account.profileKey === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
@@ -585,7 +587,9 @@ export class Outbox {
       const plaintext =
         entry.kind === 'backup_key'
           ? encodeContent({ id: entry.id, t: entry.at, kind: 'backup_key', key: account.backupKey as string })
-          : encodeContent({
+          : entry.kind === 'profile_key'
+            ? encodeContent({ id: entry.id, t: entry.at, kind: 'profile_key', key: account.profileKey as string })
+            : encodeContent({
               id: entry.id,
               t: entry.at,
               kind: 'text',
@@ -695,7 +699,8 @@ export class Outbox {
     const legs: OutboxLeg[] = entry.legs.map((l, i) => (i === step.leg ? { ...l, envelopes: [], done: true } : l));
     const ops: StoreOp[] = [];
     let sent = false;
-    if (!sync) {
+    // A profile_key goes to its recipient only: no copy for the own devices.
+    if (!sync && entry.kind !== 'profile_key') {
       // Whether the account has another device is settled by the sync leg itself (spec §4.7, own devices).
       legs.push({ target: account.username, syncTo: entry.to, version: 0, envelopes: [], done: false });
       if (message !== undefined && message.status !== 'sent') {
@@ -719,15 +724,15 @@ export class Outbox {
     const leg = entry.legs[index];
     if (leg === undefined || leg.target !== target) return;
     const sync = leg.syncTo !== undefined;
-    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined && entry.kind !== 'backup_key') return;
+    const message = messageless(entry) ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && !messageless(entry)) return;
     if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
-      if (sync) {
+      // A sync copy, or an entry without a message (nothing to mark failed), is dropped.
+      if (sync || message === undefined) {
         await this.dropLeg(key, entry, index);
         return;
       }
       const reason = outcome.kind === 'not_found' ? 'unknown_recipient' : 'rejected';
-      if (message === undefined) return;
       // Kept with its stored envelopes, so that `retryMessage` can send them again.
       await store.batch([
         put(key, { ...entry, reason } satisfies OutboxRecord),
@@ -788,6 +793,11 @@ export async function discardMessage(core: Core, id: string): Promise<void> {
     ops.push(put(keys.contact(entry.to), { ...contact, lastMessage: last === undefined ? null : { at: last.at, id: last.id } } satisfies ContactRecord));
   }
   await store.batch(ops);
+}
+
+/** Entries that carry no message record: their content is made from the account when the envelopes are. */
+function messageless(entry: OutboxRecord): boolean {
+  return entry.kind === 'backup_key' || entry.kind === 'profile_key' || entry.kind === 'contact_state';
 }
 
 /** The account's other deliverable devices, from the own-username contact cache. */
