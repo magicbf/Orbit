@@ -219,24 +219,45 @@ describe('eraseBrowser', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it('a logout that never answers is given up after the cap; the client is stopped and the erase goes on', async () => {
+  it('a logout that never answers is given up after the cap: the client is stopped and the warning shows, as for server: false', async () => {
     const store = await seededStore();
     const client = new FakeClient({ username: 'alice' });
     vi.spyOn(client.account, 'logout').mockImplementation(() => new Promise<{ server: boolean }>(() => {}));
     const timers = manualTimers();
     const reload = vi.fn();
-    let done = false;
-    const erasing = eraseBrowser({ session: signedInSession(client), closeStore: () => store.close(), reload, setTimer: timers.setTimer }).then(() => {
-      done = true;
-    });
+    const erasing = eraseBrowser({ session: signedInSession(client), closeStore: () => store.close(), reload, setTimer: timers.setTimer }).catch((e: unknown) => e);
     await settle();
-    expect(done).toBe(false);
     expect(timers.delays).toEqual([LOGOUT_TIMEOUT_MS]);
     timers.run();
-    await erasing;
+    const err = await erasing;
+    expect(err).toBeInstanceOf(ServerUnreachableError);
     expect(client.calls.map((c) => c.method)).toContain('stop');
+    expect(reload).not.toHaveBeenCalled();
+    expect(await storeIsEmpty()).toBe(false);
+    // Erase anyway does not wait on the hung sign-out (no second logout is queued behind it).
+    await (err as ServerUnreachableError).proceed();
+    expect(vi.mocked(client.account.logout)).toHaveBeenCalledTimes(1);
     expect(await storeIsEmpty()).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a timed-out logout, Cancel keeps the data and boots the session', async () => {
+    const store = await seededStore();
+    const client = new FakeClient({ username: 'alice' });
+    vi.spyOn(client.account, 'logout').mockImplementation(() => new Promise<{ server: boolean }>(() => {}));
+    const timers = manualTimers();
+    const session = signedInSession(client);
+    const boot = vi.spyOn(session, 'boot');
+    const reload = vi.fn();
+    const erasing = eraseBrowser({ session, closeStore: () => store.close(), reload, setTimer: timers.setTimer }).catch((e: unknown) => e);
+    await settle();
+    timers.run();
+    const err = (await erasing) as ServerUnreachableError;
+    await err.cancel();
+    expect(boot).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+    store.close();
+    expect(await storeIsEmpty()).toBe(false);
   });
 
   it('without a client (unreadable storage) it erases locally', async () => {

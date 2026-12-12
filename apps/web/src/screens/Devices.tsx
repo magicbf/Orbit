@@ -45,6 +45,8 @@ export function Devices(): JSX.Element {
   const [link, setLink] = useState<LinkState>({ kind: 'idle' });
   const codeRef = useRef<HTMLInputElement>(null);
   const linkingRef = useRef(false);
+  /** Bumped by every new link and on unmount: a poll of an earlier link ends when it no longer matches. */
+  const generation = useRef(0);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const alive = useRef(true);
 
@@ -63,6 +65,7 @@ export function Devices(): JSX.Element {
     void refresh();
     return () => {
       alive.current = false;
+      generation.current += 1;
       clearTimeout(pollTimer.current);
     };
   }, [refresh]);
@@ -70,18 +73,20 @@ export function Devices(): JSX.Element {
   /** Reads the list every `LINK_POLL_MS` for up to `LINK_POLL_LIMIT_MS` until the new device is named in it. */
   const watchLink = (deviceId: number): void => {
     let waited = 0;
+    const mine = ++generation.current;
+    const current = (): boolean => alive.current && generation.current === mine;
     const tick = (): void => {
       pollTimer.current = setTimeout(() => {
         waited += LINK_POLL_MS;
         client.devices.list().then(
           (listing) => {
-            if (!alive.current) return;
+            if (!current()) return;
             setLoad({ kind: 'ready', devices: listing.devices, listed: listing.list?.deviceIds ?? null });
             if (listing.list?.deviceIds.includes(deviceId) === true) setLink({ kind: 'linked' });
             else if (waited < LINK_POLL_LIMIT_MS) tick();
           },
           () => {
-            if (alive.current && waited < LINK_POLL_LIMIT_MS) tick();
+            if (current() && waited < LINK_POLL_LIMIT_MS) tick();
           },
         );
       }, LINK_POLL_MS);
@@ -96,6 +101,7 @@ export function Devices(): JSX.Element {
     if (linkingRef.current || code.trim() === '') return;
     linkingRef.current = true;
     clearTimeout(pollTimer.current);
+    generation.current += 1;
     setLink({ kind: 'sending' });
     client.devices.approveLink(code).then(
       ({ deviceId }) => {

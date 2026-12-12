@@ -93,12 +93,18 @@ export async function eraseBrowser(opts: EraseOptions = {}): Promise<void> {
     const { session } = opts;
     const setTimer = opts.setTimer ?? defaultSetTimer;
     let cancel = (): void => {};
-    const timedOut = new Promise<never>((_resolve, reject) => {
-      cancel = setTimer(() => reject(new Error('sign-out timed out')), LOGOUT_TIMEOUT_MS);
+    const timedOut = new Promise<{ server: boolean }>((resolve) => {
+      cancel = setTimer(() => {
+        timeout = true;
+        resolve({ server: false });
+      }, LOGOUT_TIMEOUT_MS);
     });
+    let timeout = false;
     let report: { server: boolean } | null = null;
     try {
       report = await Promise.race([session.client.account.logout(), timedOut]);
+      // A sign-out that never answered: the client may still be running it, so stop it before anything else.
+      if (timeout) await session.client.stop().catch(() => {});
     } catch {
       // Offline, too slow, or the store is unreadable: the local erase below still removes everything. The client
       // may still be running (a refused logout does not stop it): stop it before its store goes.
@@ -109,7 +115,8 @@ export async function eraseBrowser(opts: EraseOptions = {}): Promise<void> {
     if (report !== null && !report.server) {
       throw new ServerUnreachableError(
         async () => {
-          await wipeClient(session);
+          // A timed-out sign-out may still hold the client's queue: its store goes with the database instead.
+          if (!timeout) await wipeClient(session);
           session.dispose();
           await removeEverything(opts, reload);
         },

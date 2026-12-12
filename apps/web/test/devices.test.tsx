@@ -209,4 +209,56 @@ describe('devices: waiting and linking', () => {
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('JKMN');
     expect(location.href).not.toContain('JKMN');
   });
+
+  it('Link again while a poll is in flight runs one chain and never says Linked for the earlier device', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const w = await show((c) => {
+      c.addDevice({ listed: false });
+      c.addDevice({ listed: false });
+      c.scriptApproveLink({ deviceId: 2 }, { deviceId: 3 });
+    });
+    const lists = (): number => w.client.calls.filter((c) => c.method === 'devices.list').length;
+    // Hold the first poll's list call.
+    const realList = w.client.devices.list;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(w.client.devices, 'list').mockImplementationOnce(async () => {
+      const listing = await realList();
+      await held;
+      return { ...listing, list: { version: 9, deviceIds: [1, 2] } };
+    });
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    // Second link while the first poll is held.
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMP');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    release();
+    await act(settle);
+    // The old poll said device 2 is listed: that must not show Linked for the new link (device 3).
+    expect(screen.queryByText('Linked')).toBeNull();
+    const base = lists();
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(lists()).toBe(base + 1);
+  });
+
+  it('leaving the screen mid-poll stops polling', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const w = await show((c) => {
+      c.addDevice({ listed: false });
+      c.scriptApproveLink({ deviceId: 2 });
+    });
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    const count = w.client.calls.filter((c) => c.method === 'devices.list').length;
+    w.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(w.client.calls.filter((c) => c.method === 'devices.list').length).toBe(count);
+  });
 });
