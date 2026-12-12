@@ -270,7 +270,6 @@ describe('plan 07 records', () => {
     expect(c!.verified ?? false).toBe(false);
     expect(c!.requestCount ?? 0).toBe(0);
     const o = await readJson<OutboxRecord>(store, keys.outbox(1, 'o1'));
-    expect(o!.legs[0]!.route).toBeUndefined();
   });
 
   it('the new fields and states are typed and round-trip', async () => {
@@ -280,7 +279,7 @@ describe('plan 07 records', () => {
     const c: ContactRecord = { ...newContact('eve'), state: 'request', profileKey: 'pk', verified: true, verifiedKey: 'vk', requestCount: 2 };
     const o: OutboxRecord = {
       v: 1, id: 'o2', at: 1, to: 'eve', kind: 'contact_state',
-      legs: [{ target: 'eve', version: 1, envelopes: [], done: false, route: 'sealed' }],
+      legs: [{ target: 'eve', version: 1, envelopes: [], done: false }],
       attempts: 0, nextAttemptAt: 0, reason: null, staleStreak: 0,
     };
     const o2: OutboxRecord = { ...o, id: 'o3', kind: 'profile_key' };

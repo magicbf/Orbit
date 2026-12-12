@@ -34,7 +34,17 @@ function Body({ username }: { username: string }): JSX.Element {
   const { status } = useIdentity(username);
   const [codeOpen, setCodeOpen] = useState(false);
   const state =
-    status === null ? '' : status.state === 'changed' ? 'Key changed' : status.state === 'trusted' ? 'Key pinned on first message' : 'No key yet';
+    status === null
+      ? ''
+      : status.state === 'changed'
+        ? 'Key changed'
+        : status.state === 'trusted'
+          ? 'Key pinned on first message'
+          : status.state === 'request'
+            ? 'Message request'
+            : status.state === 'blocked'
+              ? 'Blocked'
+              : 'No key yet';
   return (
     <div className="contact__body">
       <Avatar username={username} size={72} />

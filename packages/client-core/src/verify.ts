@@ -70,20 +70,28 @@ async function pinnedOf(core: Core, username: string): Promise<ContactRecord & {
 }
 
 /** Inside the queue. The safety number of this account and `username` for the pinned key (`invalid_state` without a pin). */
-export async function safetyCodeOf(core: Core, username: string): Promise<{ digits: string; formatted: string; qr: Uint8Array }> {
+export async function safetyCodeOf(
+  core: Core,
+  username: string,
+): Promise<{ digits: string; formatted: string; qr: Uint8Array; identityKey: string }> {
   const account = await requireSignedIn(core.store);
   const contact = await pinnedOf(core, username);
   const own = storedIdentity(account.identityPrivateKey).signing.publicKey;
   const theirs = fromBase64Url(contact.identityKey);
   const digits = safetyNumber(account.username, own, username, theirs);
-  return { digits, formatted: formatSafetyNumber(digits), qr: safetyQrPayload(account.username, own, username, theirs) };
+  return { digits, formatted: formatSafetyNumber(digits), qr: safetyQrPayload(account.username, own, username, theirs), identityKey: contact.identityKey };
 }
 
-/** Inside the queue. Marks (or, with `false`, unmarks) the pinned key of a trusted contact as verified, and tells the own devices. */
-export async function setVerified(core: Core, username: string, verified: boolean): Promise<void> {
+/**
+ * Inside the queue. Marks (or, with `false`, unmarks) the pinned key of a trusted contact as verified, and tells the own
+ * devices. With `expectedKey` (the key whose code the user compared) the pin must still be that key, `invalid_state`
+ * otherwise, before any write.
+ */
+export async function setVerified(core: Core, username: string, verified: boolean, expectedKey?: string): Promise<void> {
   const account = await requireSignedIn(core.store);
   const contact = await pinnedOf(core, username);
   if (contact.state !== 'trusted') throw new OrbitError('invalid_state');
+  if (expectedKey !== undefined && contact.identityKey !== expectedKey) throw new OrbitError('invalid_state');
   const { verified: _v, verifiedKey: _k, ...rest } = contact;
   const next: ContactRecord = verified ? { ...rest, verified: true, verifiedKey: contact.identityKey } : rest;
   const ops: StoreOp[] = [put(keys.contact(username), next)];

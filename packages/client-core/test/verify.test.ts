@@ -118,6 +118,18 @@ describe('verification', () => {
     expect(await a.client.identity.status('nobody_here')).toEqual({ state: 'unpinned', held: 0, verified: false, wasVerified: false });
   });
 
+  it('safetyCode returns the pinned key it was computed for, and verify takes that key', async () => {
+    const { a, b } = await contacts('vk');
+    const code = await a.client.contacts.safetyCode(b.username);
+    expect(code.identityKey).toBe(await keyOf(b));
+    // A key other than the one shown (a re-pin in between) is refused and changes nothing.
+    await rejectsWith(a.client.contacts.verify(b.username, { expectedKey: toBase64Url(new RawPeer(b.username).identity.signing.publicKey) }), 'invalid_state');
+    expect((await contactOf(a, b.username))!.verified).toBeFalsy();
+    await rejectsWith(a.client.contacts.verify(b.username, { expectedKey: 5 as unknown as string }), 'invalid_request');
+    await a.client.contacts.verify(b.username, { expectedKey: code.identityKey });
+    expect(await contactOf(a, b.username)).toMatchObject({ verified: true, verifiedKey: code.identityKey });
+  });
+
   it('a request cannot be verified', async () => {
     const a = world.newClient('vrq', { shareProfileKey: true });
     const b = world.newClient('vrb', { shareProfileKey: true });

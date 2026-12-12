@@ -217,12 +217,16 @@ describe('recovery R1 with a v3 backup', () => {
     expect(blocked.profileKey).toBeUndefined();
     expect(await readJson<ContactRecord>(fresh.store, keys.contact('req_1'))).toBeUndefined();
 
-    // start() registers the restored key's token and queues nothing for the contacts.
+    // start() registers the restored key's token and queues nothing for the contacts; the own devices are told the key
+    // the server holds now (one sync entry), so that they all end on it.
     started.push(fresh);
     await fresh.client.start();
     await expect.poll(async () => (await loadAccount(fresh.store))?.deliveryTokenRegistered, WAIT).toBe(true);
     expect((await loadAccount(fresh.store))!.profileKey).toBe((await loadAccount(old.store))!.profileKey);
-    expect((await listJson<OutboxRecord>(fresh.store, keys.outboxPrefix)).filter((e) => e.value.kind === 'profile_key')).toEqual([]);
+    const toOwn = (r: { method: string; path: string }): boolean => r.method === 'POST' && r.path === `/v1/messages/${fresh.username}`;
+    await expect.poll(() => fresh.transport.log.some(toOwn), WAIT).toBe(true);
+    expect(fresh.transport.log.filter((r) => r.method === 'POST' && r.path.startsWith('/v1/messages/') && !toOwn(r))).toEqual([]);
+    expect((await listJson<OutboxRecord>(fresh.store, keys.outboxPrefix)).filter((e) => e.value.kind === 'profile_key' && e.value.to !== fresh.username)).toEqual([]);
   });
 
   it('a blocked contact is still blocked after R2 recovery on a fresh store', async () => {

@@ -213,7 +213,7 @@ describe('receive', () => {
     ev.clear();
     const peer = new RawPeer(peerName());
     const { envelope } = peer.first(await peer.bundleOf(c.store), 'retry me');
-    await knowName(c, peer.username, false);
+    await knowName(c, peer.username, false, peer.identity.signing.publicKey);
     const snapshot = await c.store.snapshot();
     c.store.failBatch((ops) => ops.some((op) => op.key.startsWith(keys.messagePrefix(peer.username))));
 
@@ -534,7 +534,7 @@ describe('receive', () => {
     const env = peer.first(await peer.bundleOf(c.store), 'kept').envelope;
     const heldKey = keys.held(peer.username, 0);
     await c.store.batch([
-      put(keys.contact(peer.username), { ...newContact(peer.username), heldCount: 1, nextHeld: 1 } satisfies ContactRecord),
+      put(keys.contact(peer.username), { ...newContact(peer.username), identityKey: toBase64Url(peer.identity.signing.publicKey), heldCount: 1, nextHeld: 1 } satisfies ContactRecord),
       put(heldKey, { envelope: toBase64Url(env), at: c.clock.now() } satisfies HeldRecord),
     ]);
     const before = c.store.batches.length;

@@ -88,6 +88,10 @@ export function useIdentity(username: string): IdentityView {
     const off = session.client.on('identityChanged', (e) => {
       if (e.username === username) void refresh();
     });
+    // A request decided here or on another device (accept, delete, block) changes what the name is.
+    const offRequest = session.client.on('requestChanged', (e) => {
+      if (e.username === username) void refresh();
+    });
     const onVerification = (name: string): void => {
       if (name === username) void refresh();
     };
@@ -95,6 +99,7 @@ export function useIdentity(username: string): IdentityView {
     return () => {
       alive.current = false;
       off();
+      offRequest();
       verificationListeners.delete(onVerification);
     };
   }, [session, username, refresh]);

@@ -300,29 +300,44 @@ async function planEnvelope(
   // accepted can have a key change to decide on.)
   const remoteKeyText0 = toBase64Url(d.remoteKey);
   const rekey = !own && existing?.state === 'request' && existing.identityKey !== remoteKeyText0;
+  // A record with no pin (a chat started here before the first bundle, or a sync copy from another own device) takes
+  // its pin from the first envelope, so the name is checked like a stranger's: the pin must not rest on a claim.
+  const unpinned = !own && existing !== undefined && existing.identityKey === null && existing.state !== 'blocked';
   let stranger: Extract<StrangerVerdict, { verdict: 'ok' }> | undefined;
-  if (!own && (existing === undefined || rekey)) {
+  let evict: StoreOp[] = [];
+  if (!own && (existing === undefined || rekey || unpinned)) {
     if (existing === undefined) {
-      const openRequests = (await listJson<ContactRecord>(store, keys.contactPrefix)).filter((e) => e.value.state === 'request').length;
-      if (openRequests >= TIMING.maxOpenRequests) return silentDrop();
+      // Only requests that hold a message count toward the cap (the others are not shown); the records of a request
+      // list are bounded as a whole, so the oldest one without a message makes room.
+      const requests = (await listJson<ContactRecord>(store, keys.contactPrefix)).map((e) => e.value).filter((c) => c.state === 'request');
+      if (requests.filter((c) => (c.requestCount ?? 0) >= 1).length >= TIMING.maxOpenRequests) return silentDrop();
+      if (requests.length >= TIMING.maxOpenRequests) {
+        const oldest = requests.filter((c) => (c.requestCount ?? 0) === 0).sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0) || (a.username < b.username ? -1 : 1))[0];
+        if (oldest === undefined) return silentDrop();
+        evict = [del(keys.contact(oldest.username)), ...(await wipeOps(core, oldest.username, true))];
+      }
     }
     const verdict = await lookupStranger(core, sender, deviceId, d.remoteKey);
     if (verdict.verdict === 'retry') return { outcome: 'retry', ops: [], contacts: [], after: nothing, unchecked: sender };
     if (verdict.verdict === 'forged') return silentDrop();
     stranger = verdict;
   }
-  const strangerRecord = (): ContactRecord | undefined =>
-    stranger === undefined
-      ? existing
-      : {
-          ...newContact(sender),
-          state: 'request',
-          identityKey: remoteKeyText0,
-          listVersion: stranger.listVersion,
-          deviceIds: stranger.deviceIds,
-          requestCount: 0,
-          updatedAt: now,
-        };
+  const strangerRecord = (): ContactRecord | undefined => {
+    if (stranger === undefined) return existing;
+    if (existing !== undefined && unpinned) {
+      // Pinned now, in the state it had; the server's list is recorded.
+      return { ...existing, identityKey: remoteKeyText0, listVersion: stranger.listVersion, deviceIds: stranger.deviceIds, updatedAt: now };
+    }
+    return {
+      ...newContact(sender),
+      state: 'request',
+      identityKey: remoteKeyText0,
+      listVersion: stranger.listVersion,
+      deviceIds: stranger.deviceIds,
+      requestCount: 0,
+      updatedAt: now,
+    };
+  };
 
   if (rekey) {
     // The re-keyed request replaces the old one in one batch: nothing of the old key (sessions, held envelopes,
@@ -348,10 +363,11 @@ async function planEnvelope(
     };
   }
 
-  if (content.kind === 'profile_key') {
-    return profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
-  }
-  return textPlan(core, account, ours, content, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
+  const plan =
+    content.kind === 'profile_key'
+      ? await profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now, strangerRecord())
+      : await textPlan(core, account, ours, content, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
+  return plan.outcome === 'stored' && evict.length > 0 ? { ...plan, ops: [...evict, ...plan.ops] } : plan;
 }
 
 /** Whether `deviceId` is on the account's own device list as the server holds it (verified with our key). A bad list is `false`. */
@@ -401,6 +417,8 @@ async function textPlan(
 
   const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
   if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  // A copy of a message to a name that is blocked here (the decision has not arrived yet) is acknowledged and dropped.
+  if (own && contact.state === 'blocked') return silentDrop(sessionOps);
 
   const seenKey = keys.seen(sender, content.id);
   if ((await store.get(seenKey)) !== undefined) {
@@ -583,6 +601,20 @@ async function contactStatePlan(
       ...(content.state === 'trusted' ? verifiedFields : {}),
     };
     return settled([], [record]);
+  }
+  if (local.identityKey === null && local.state === 'trusted') {
+    // This device holds the name without a pin (a chat started on the other device, no answer yet): the decision
+    // gives it its pin. The local history and counters stay unless the name is blocked.
+    if (content.state === 'deleted') return settled();
+    if (content.state === 'trusted') {
+      return settled([], [{ ...clearVerified(local), identityKey: key, updatedAt: now, ...verifiedFields }]);
+    }
+    const ops = await wipeOps(core, name, true);
+    for (const { key: outboxKey, value } of await listJson<{ to: string }>(store, keys.outboxPrefix)) {
+      if (value.to === name) ops.push(del(outboxKey));
+    }
+    ops.push(...(await backupDirtyOps(core)));
+    return settled(ops, [{ ...newContact(name), identityKey: key, state: 'blocked', updatedAt: now }]);
   }
   if (content.state === 'trusted' && local.state === 'changed' && local.changedKey === key && local.identityKey !== key) {
     // The other device accepted the new key: re-pin it here too and let the held envelopes in.

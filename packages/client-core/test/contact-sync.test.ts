@@ -3,7 +3,7 @@ import { encodeContent } from '@orbit/protocol';
 import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { storedIdentity } from '../src/prekeys';
-import { keys, listJson, loadAccount, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
+import { keys, listJson, loadAccount, newContact, put, readJson, type ContactRecord, type MessageRecord, type OutboxRecord } from '../src/state';
 import type { ClientEvents } from '../src/types';
 import { newMessageId, RawPeer } from './helpers/raw-peer';
 import { createWorld, receive, type TestClient, type World } from './helpers/world';
@@ -209,6 +209,55 @@ describe('contact_state receive', () => {
     expect(await receive(a, dropped)).toBe('dropped');
     expect(await a.store.snapshot()).toEqual(before);
     expect(await contactOf(a, bob)).toBeUndefined();
+  });
+
+  /** A pinless record of `bob` with one message in its history, as a chat started on another own device leaves it. */
+  async function pinless(a: TestClient, bob: string): Promise<void> {
+    const msg: MessageRecord = { v: 1, id: 'm1', conversation: bob, direction: 'out', body: 'earlier', at: 10, status: 'sent', reason: null };
+    await a.store.batch([put(keys.contact(bob), { ...newContact(bob), lastMessage: { at: 10, id: 'm1' } }), put(keys.message(bob, 10, 'm1'), msg)]);
+  }
+
+  it('a block for a name whose local record has no pin applies: the history goes and later messages are dropped', async () => {
+    const { a, send } = await rawOwn();
+    const bob = 'bob_pinless';
+    const bobKey = toBase64Url(randomBytes(32));
+    await pinless(a, bob);
+    expect(await receive(a, await send({ kind: 'contact_state', username: bob, identityKey: bobKey, state: 'blocked', verified: false }))).toBe('stored');
+    expect(await contactOf(a, bob)).toMatchObject({ state: 'blocked', identityKey: bobKey });
+    expect(await a.client.messages(bob)).toEqual([]);
+    expect(await a.client.contacts.blocked()).toEqual([bob]);
+    // Bob's later message never reaches the screen.
+    const shown: string[] = [];
+    a.client.on('message', (e) => shown.push(e.message.body));
+    const peer = new RawPeer(bob);
+    expect(await receive(a, peer.first(await peer.bundleOf(a.store), 'hello again').envelope, { stranger: true })).toBe('dropped');
+    expect(shown).toEqual([]);
+    expect(await a.client.messages(bob)).toEqual([]);
+  });
+
+  it('an accept or verify for a name whose local record has no pin takes the pin and keeps the history', async () => {
+    const { a, send } = await rawOwn();
+    const bob = 'bob_pinless2';
+    const bobKey = toBase64Url(randomBytes(32));
+    await pinless(a, bob);
+    expect(await receive(a, await send({ kind: 'contact_state', username: bob, identityKey: bobKey, state: 'trusted', verified: true }))).toBe('stored');
+    expect(await contactOf(a, bob)).toMatchObject({ state: 'trusted', identityKey: bobKey, verified: true, verifiedKey: bobKey, lastMessage: { at: 10, id: 'm1' } });
+    expect((await a.client.messages(bob)).map((m) => m.body)).toEqual(['earlier']);
+    // The pin is set now: a decision for another key changes nothing.
+    expect(await receive(a, await send({ kind: 'contact_state', username: bob, identityKey: toBase64Url(randomBytes(32)), state: 'blocked', verified: false }))).toBe('stored');
+    expect(await contactOf(a, bob)).toMatchObject({ state: 'trusted', identityKey: bobKey });
+  });
+
+  it('a sync text to a name that is blocked on this device is dropped', async () => {
+    const { a, send } = await rawOwn();
+    const bob = 'bob_blocked';
+    await a.store.batch([put(keys.contact(bob), { ...newContact(bob), state: 'blocked', identityKey: toBase64Url(randomBytes(32)) })]);
+    const shown: string[] = [];
+    a.client.on('message', (e) => shown.push(e.message.body));
+    expect(await receive(a, await send({ kind: 'text', body: 'to blocked bob', syncTo: bob }))).toBe('dropped');
+    expect(shown).toEqual([]);
+    expect(await a.client.messages(bob)).toEqual([]);
+    expect(await contactOf(a, bob)).toMatchObject({ state: 'blocked' });
   });
 
   it('a decision about the own name is dropped', async () => {

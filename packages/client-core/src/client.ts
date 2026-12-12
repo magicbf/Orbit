@@ -164,10 +164,11 @@ export interface OrbitClient {
    * - `unblock`: deletes the record of a blocked name (`invalid_state` for any other).
    * - `blocked`: the blocked usernames.
    * - `safetyCode`: the 60-digit safety number of this account and `username` for the pinned key (`digits`, the same on
-   *   both sides), its form in 12 groups of 5 (`formatted`) and the QR payload from this side (`qr`); `invalid_state`
-   *   without a pin.
+   *   both sides), its form in 12 groups of 5 (`formatted`), the QR payload from this side (`qr`) and the pinned
+   *   identity key they were computed for (`identityKey`, public); `invalid_state` without a pin.
    * - `verify` / `unverify`: the user compared safety codes (or no longer says so) with a trusted contact; anything
-   *   else is `invalid_state`. Accepting a changed key clears the verification.
+   *   else is `invalid_state`. Pass `expectedKey` (the `identityKey` of the code that was compared) to `verify`, so that a
+   *   key that was pinned meanwhile is not marked: a mismatch is `invalid_state` and changes nothing. Accepting a changed key clears the verification.
    * Every accept, delete, block, unblock, verify and unverify is also sent to this account's other devices, which
    * apply it when it names the key they hold (or hold nothing of that name). All reject with `invalid_request` for a bad name.
    */
@@ -175,8 +176,8 @@ export interface OrbitClient {
     block(username: string): Promise<void>;
     unblock(username: string): Promise<void>;
     blocked(): Promise<string[]>;
-    safetyCode(username: string): Promise<{ digits: string; formatted: string; qr: Uint8Array }>;
-    verify(username: string): Promise<void>;
+    safetyCode(username: string): Promise<{ digits: string; formatted: string; qr: Uint8Array; identityKey: string }>;
+    verify(username: string, o?: { expectedKey?: string }): Promise<void>;
     unverify(username: string): Promise<void>;
   };
   /**
@@ -331,7 +332,17 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       core.events.emit('replaced', {});
     },
     // A live socket refutes a stored network failure: those entries go now (spec §4.9).
-    onOnline: () => outbox.online(),
+    onOnline: () => {
+      outbox.online();
+      // A registration or rotation that failed (offline start) is tried again on every connection, then the key is shared.
+      void core.queue
+        .run(async () => {
+          await initCrypto();
+          await ensureProfileKey(core);
+        })
+        .then(() => outbox.wake())
+        .catch(() => {});
+    },
   };
 
   const start = (): Promise<void> => {
@@ -498,10 +509,11 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         await initCrypto();
         return serial(() => safetyCodeOf(core, u));
       },
-      verify: async (username) => {
+      verify: async (username, o) => {
         const u = identityName(username);
+        const { expectedKey } = acceptOptions(o);
         try {
-          await serial(() => setVerified(core, u, true));
+          await serial(() => setVerified(core, u, true, expectedKey));
         } finally {
           outbox.wake();
         }

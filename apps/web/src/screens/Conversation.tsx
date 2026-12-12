@@ -1,6 +1,6 @@
 import { normalizeUsername } from '@orbit/protocol';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
-import { useParams } from 'react-router';
+import { Navigate, useParams } from 'react-router';
 import { describeError } from '../app/errors';
 import { useIdentity, useMessages, useSession, useSessionState } from '../app/hooks';
 import { dayKey, formatDay } from '../app/time';
@@ -65,6 +65,8 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
     session.open(username);
     return () => session.open(null);
   }, [session, username]);
+
+  const blocked = identity?.state === 'blocked';
 
   const scrollToEnd = (): void => {
     const el = scroller.current;
@@ -154,6 +156,9 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
     return groups;
   }, [messages]);
 
+  // A name that is still a request is decided on its own page, not answered from here.
+  if (identity?.state === 'request') return <Navigate to={`/requests/${encodeURIComponent(username)}`} replace />;
+
   return (
     <section className="conv" aria-labelledby={titleId}>
       <header className="conv__head">
@@ -230,7 +235,13 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
             {actionError}
           </p>
         )}
-        <Composer username={username} inputRef={input} onSending={() => (stick.current = true)} onSendFailed={() => (stick.current = false)} />
+        {blocked ? (
+          <p className="conv__notice" role="status">
+            You blocked {username}. Unblock them in Settings to write again.
+          </p>
+        ) : (
+          <Composer username={username} inputRef={input} onSending={() => (stick.current = true)} onSendFailed={() => (stick.current = false)} />
+        )}
       </div>
     </section>
   );

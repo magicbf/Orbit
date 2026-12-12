@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
 import { verifyPinnedBundle } from '../src/identity';
 import { storedIdentity } from '../src/prekeys';
-import { keys, listJson, loadAccount, loadSessions, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
+import { keys, listJson, loadAccount, loadSessions, newContact, put, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
 import type { ClientEvents, StoreOp } from '../src/types';
 import type { LogEntry } from './helpers/controlled-transport';
 import { RawPeer } from './helpers/raw-peer';
@@ -197,6 +197,33 @@ describe('identity', () => {
     });
     expect(ra.identityChanged).toEqual([{ username: b.username }]);
     await rejectsWith(a.client.identity.status('not a name!'), 'invalid_request');
+  });
+
+  it('status reports a request and a blocked name as such, with the pin when there is one', async () => {
+    const { a } = await pair();
+    const k = toBase64Url(randomBytes(32));
+    await a.store.batch([
+      put(keys.contact('req_one'), { ...newContact('req_one'), state: 'request', identityKey: k, requestCount: 1 }),
+      put(keys.contact('blk_one'), { ...newContact('blk_one'), state: 'blocked', identityKey: k }),
+      put(keys.contact('blk_pinless'), { ...newContact('blk_pinless'), state: 'blocked' }),
+    ]);
+    expect(await a.client.identity.status('req_one')).toEqual({ state: 'request', identityKey: k, held: 0, verified: false, wasVerified: false });
+    expect(await a.client.identity.status('blk_one')).toEqual({ state: 'blocked', identityKey: k, held: 0, verified: false, wasVerified: false });
+    expect(await a.client.identity.status('blk_pinless')).toEqual({ state: 'blocked', held: 0, verified: false, wasVerified: false });
+  });
+
+  it('accepting a changed key queues our profile key to the contact when it had been sent before', async () => {
+    const { a, b, impostor } = await changedBySend();
+    expect((await contactOf(a, b.username))!.profileKeySent).toBe(true);
+    const batches = a.store.batches.length;
+    await a.client.identity.accept(b.username);
+    const acceptBatch = a.store.batches.slice(batches).find((ops) => delsKey(ops, keys.session(b.username, impostor.deviceId)));
+    expect(acceptBatch).toBeDefined();
+    const queued = acceptBatch!
+      .filter((o) => o.type === 'put' && o.key.startsWith(keys.outboxPrefix))
+      .map((o) => JSON.parse((o as { value: string }).value) as OutboxRecord)
+      .filter((e) => e.kind === 'profile_key');
+    expect(queued.map((e) => e.to)).toEqual([b.username]);
   });
 
   it('send waits on a changed bundle', async () => {

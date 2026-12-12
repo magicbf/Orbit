@@ -53,6 +53,13 @@ export interface RawOptions {
   session?: number;
 }
 
+const senders = new WeakMap<Uint8Array, Bytes>();
+
+/** The identity key of the raw peer that built `envelope` (so a test can record the pin a known contact would have). */
+export function senderKeyOf(envelope: Uint8Array): Bytes | undefined {
+  return senders.get(envelope);
+}
+
 /** A fresh 16-byte message id in unpadded base64url. */
 export function newMessageId(): string {
   return toBase64Url(randomBytes(16));
@@ -157,12 +164,14 @@ export class RawPeer {
     if (current === undefined || this.recipientIdentityKey === null) throw new Error('no session');
     const { session, type, body } = sessionEncrypt(current, plaintext);
     this.sessions[index] = session;
-    return sealSender(this.recipientIdentityKey, {
+    const sealed = sealSender(this.recipientIdentityKey, {
       senderUsername: o.senderUsername ?? this.username,
       senderDeviceId: this.deviceId,
       type: o.sealedType ?? type,
       body,
     });
+    senders.set(sealed, this.identity.signing.publicKey);
+    return sealed;
   }
 
   /** This peer's own prekey bundle (one signed prekey, a fresh one-time prekey each call), for an initiator. */

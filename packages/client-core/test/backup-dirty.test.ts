@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { markOwnList } from '../src/account';
-import { keys, loadAccount, put, readJson, type ContactRecord } from '../src/state';
+import { keys, loadAccount, newContact, put, readJson, type ContactRecord } from '../src/state';
 import type { ClientEvents } from '../src/types';
 import { RawPeer } from './helpers/raw-peer';
 import { createWorld, type TestClient, type World } from './helpers/world';
@@ -50,10 +50,12 @@ function settle(ms = 200): Promise<void> {
 describe('backup dirty marking', () => {
   it('a first message from a new contact marks the backup and arms the upload timer', async () => {
     const a = await running('rcv');
-    const b = world.newClient('peer');
+    const b = await signedUpPeer(world.newClient('peer'));
+    // A chat begun on another own device left a record with no pin; the server's own record of the name vouches for b.
+    await a.store.batch([put(keys.contact(b.username), newContact(b.username))]);
     // start() generated the profile key, which the backup carries, and uploaded it.
     expect(await dirty(a)).toBe(false);
-    await world.rawSend(await signedUpPeer(b), new RawPeer(b.username), a, 'hello');
+    await world.rawSend(b, await RawPeer.ownDevice(b.store, (await loadAccount(b.store))!.deviceId!), a, 'hello');
     await expect.poll(() => bodies(a, b.username), WAIT).toEqual(['hello']);
     expect(await dirty(a)).toBe(true);
     expect(a.core.backupTimerArmed?.()).toBe(true);

@@ -20,7 +20,7 @@ import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
-import { queueProfileKey } from './profile';
+import { canShareProfileKey, queueProfileKey } from './profile';
 import { acceptedRecord } from './requests';
 import { queueContactState } from './verify';
 import {
@@ -100,9 +100,11 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
     staleStreak: 0,
   };
   const ops: StoreOp[] = [put(keys.message(to, at, id), message), put(keys.outbox(at, id), entry)];
-  // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5).
-  if (contact.profileKeySent !== true) queueProfileKey(core, to, ops, at - 1);
-  ops.push(put(keys.contact(to), { ...contact, lastMessage: { at, id }, ...(contact.profileKeySent === true ? {} : { profileKeySent: true }) } satisfies ContactRecord));
+  // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5), once its token is
+  // registered; before that the key is held back and queued when the registration succeeds (`ensureProfileKey`).
+  const shareKey = contact.profileKeySent !== true && canShareProfileKey(account);
+  if (shareKey) queueProfileKey(core, to, ops, at - 1);
+  ops.push(put(keys.contact(to), { ...contact, lastMessage: { at, id }, ...(shareKey ? { profileKeySent: true } : {}) } satisfies ContactRecord));
   if (accepting) {
     ops.push(...(await backupDirtyOps(core)));
     await queueContactState(core, account, to, contact.identityKey, 'trusted', false, ops);

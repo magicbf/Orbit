@@ -14,6 +14,8 @@ export interface SafetyCodeSheetProps {
 interface Code {
   groups: string[];
   qr: Uint8Array;
+  /** The pinned key the code was computed for (public): verifying marks that key, and nothing else. */
+  identityKey: string;
 }
 
 /**
@@ -40,7 +42,7 @@ function Body({ username }: { username: string }): JSX.Element {
     let alive = true;
     session.client.contacts.safetyCode(username).then(
       (c) => {
-        if (alive) setCode({ groups: c.formatted.split(' '), qr: c.qr });
+        if (alive) setCode({ groups: c.formatted.split(' '), qr: c.qr, identityKey: c.identityKey });
       },
       (e: unknown) => {
         if (alive) setError(describeError(e));
@@ -57,7 +59,7 @@ function Body({ username }: { username: string }): JSX.Element {
     setError(null);
     try {
       if (verified) await session.client.contacts.unverify(username);
-      else await session.client.contacts.verify(username);
+      else if (code !== null) await session.client.contacts.verify(username, { expectedKey: code.identityKey });
       await refresh();
       notifyVerificationChanged(username);
     } catch (e) {

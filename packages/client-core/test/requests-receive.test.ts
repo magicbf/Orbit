@@ -268,7 +268,7 @@ describe('request check on receive', () => {
     const d = await signedUp('cap');
     await d.store.batch(
       Array.from({ length: TIMING.maxOpenRequests }, (_, i) =>
-        put(keys.contact(`seeded_${i}`), { ...newContact(`seeded_${i}`), state: 'request', requestCount: i % 2 }),
+        put(keys.contact(`seeded_${i}`), { ...newContact(`seeded_${i}`), state: 'request', requestCount: 1 }),
       ),
     );
     const s = await signedUp('st6');
@@ -280,6 +280,46 @@ describe('request check on receive', () => {
     const first = new RawPeer(s.username, 1, { identity: peer.identity });
     await d.store.batch([put(keys.contact(s.username), { ...newContact(s.username), state: 'request', identityKey: toBase64Url(peer.identity.signing.publicKey), requestCount: 1 })]);
     expect(await receive(d, first.first(await first.bundleOf(d.store), 'still welcome').envelope)).toBe('stored');
+  });
+
+  it('requests that hold no message do not fill the cap: the oldest of them makes room for a new stranger', async () => {
+    const d = await signedUp('capz');
+    await d.store.batch(
+      Array.from({ length: TIMING.maxOpenRequests }, (_, i) =>
+        put(keys.contact(`silent_${i}`), { ...newContact(`silent_${i}`), state: 'request', requestCount: 0, updatedAt: 100 + i }),
+      ),
+    );
+    const s = await signedUp('st6z');
+    const peer = await asStranger(s);
+    expect(await receive(d, peer.first(await peer.bundleOf(d.store), 'room for me').envelope)).toBe('stored');
+    expect(await contactOf(d, s.username)).toMatchObject({ state: 'request', requestCount: 1 });
+    expect((await d.client.requests.list()).map((r) => r.username)).toEqual([s.username]);
+    // The oldest invisible request went, the others stayed.
+    expect(await contactOf(d, 'silent_0')).toBeUndefined();
+    expect(await contactOf(d, 'silent_1')).toBeDefined();
+    const total = (await listJson<ContactRecord>(d.store, keys.contactPrefix)).filter((e) => e.value.state === 'request').length;
+    expect(total).toBe(TIMING.maxOpenRequests);
+  });
+
+  it('a contact record with no pin goes through the request check, so a forged name is never pinned', async () => {
+    const d = await signedUp('nopin');
+    const alice = await signedUp('npa');
+    await d.store.batch([put(keys.contact(alice.username), newContact(alice.username))]);
+    const mallory = new RawPeer(alice.username);
+    expect(await receive(d, mallory.first(await mallory.bundleOf(d.store), 'I am alice').envelope)).toBe('dropped');
+    expect(await contactOf(d, alice.username)).toMatchObject({ identityKey: null, state: 'trusted' });
+    expect(await d.client.messages(alice.username)).toEqual([]);
+    expect(await loadSessions(d.store, alice.username, 1)).toBeUndefined();
+    // The real alice is pinned as before, with the server's list recorded and the state kept.
+    const peer = await asStranger(alice);
+    expect(await receive(d, peer.first(await peer.bundleOf(d.store), 'hi, really me').envelope)).toBe('stored');
+    expect(await contactOf(d, alice.username)).toMatchObject({
+      state: 'trusted',
+      identityKey: toBase64Url(peer.identity.signing.publicKey),
+      deviceIds: [1],
+    });
+    expect((await d.client.messages(alice.username)).map((m) => m.body)).toEqual(['hi, really me']);
+    expect((await d.client.conversations()).map((x) => x.username)).toContain(alice.username);
   });
 
   it('a blocked name is dropped before decryption and no session is touched', async () => {

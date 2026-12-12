@@ -61,7 +61,8 @@ export interface Message {
 
 /** `client.identity.status`: the pinned key of a username, the new key while it is `changed`, the held envelopes, the verification. */
 export interface IdentityStatus {
-  state: 'unpinned' | 'trusted' | 'changed';
+  /** `request`: a stranger's first message awaits a decision; `blocked`: the name is blocked (no pin is kept for a name blocked before it had one). */
+  state: 'unpinned' | 'trusted' | 'changed' | 'request' | 'blocked';
   identityKey?: string;
   newIdentityKey?: string;
   held: number;

@@ -160,8 +160,6 @@ export interface OutboxLeg {
   version: number;
   envelopes: { deviceId: number; envelope: string }[];
   done: boolean;
-  /** Absent means decided at send time. */
-  route?: 'sealed' | 'auth';
 }
 
 export interface OutboxRecord {

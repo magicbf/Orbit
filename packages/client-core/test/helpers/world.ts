@@ -18,7 +18,7 @@ import { ControlledTransport } from './controlled-transport';
 import { CrashStore } from './crash-store';
 import { FakeClock } from './fake-clock';
 import { storedIdentity } from '../../src/prekeys';
-import type { RawPeer, SendOptions } from './raw-peer';
+import { senderKeyOf, type RawPeer, type SendOptions } from './raw-peer';
 import { totpCode } from './totp';
 
 type Config = ReturnType<typeof testConfig>;
@@ -231,7 +231,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
             : { oneTimePreKeyId: device.oneTimePreKey.id, oneTimePreKey: fromBase64Url(device.oneTimePreKey.publicKey) }),
         };
       }
-      await knowName(to, peer.username, peer.stranger);
+      await knowName(to, peer.username, peer.stranger, peer.identity.signing.publicKey);
       const built = needsSession ? peer.first(bundle!, text, o) : peer.next(text, o);
       const res = await from.transport.request({
         method: 'POST',
@@ -264,11 +264,16 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
   return world;
 }
 
-/** Records `name` as a known (trusted, unpinned) contact of `c` unless it has a record or is a real stranger. */
-export async function knowName(c: TestClient, name: string, stranger: boolean): Promise<void> {
+/**
+ * Records `name` as a known (trusted) contact of `c` unless it has a record or is a real stranger. With `key` the
+ * contact is pinned to it, as a contact that was heard from before is; without, it has no pin (and the request check
+ * applies to its first envelope, as to any name with no pin).
+ */
+export async function knowName(c: TestClient, name: string, stranger: boolean, key?: Uint8Array): Promise<void> {
   if (stranger || name === c.username) return;
   if ((await readJson<ContactRecord>(c.store, keys.contact(name))) !== undefined) return;
-  await c.store.seed(keys.contact(name), JSON.stringify(newContact(name)));
+  const record = newContact(name);
+  await c.store.seed(keys.contact(name), JSON.stringify(key === undefined ? record : { ...record, identityKey: toBase64Url(key) }));
 }
 
 /**
@@ -281,7 +286,7 @@ export async function receive(c: TestClient, envelope: Uint8Array, opts?: { held
   if (account !== undefined && !stranger) {
     try {
       const name = normalizeUsername(openSealedSender(storedIdentity(account.identityPrivateKey), envelope).senderUsername);
-      if (name !== null) await knowName(c, name, false);
+      if (name !== null) await knowName(c, name, false, senderKeyOf(envelope));
     } catch {
       // unreadable: the receive path drops it
     }

@@ -2,7 +2,7 @@ import { fromBase64Url, equal, verifyDeviceList, type Bytes } from '@orbit/crypt
 import { backupChanges, backupDirtyOps, withBackupDirty } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
-import { finishRotation, queueProfileKey, startRotation } from './profile';
+import { canShareProfileKey, finishRotation, queueProfileKey, startRotation } from './profile';
 import { del, keys, listJson, put, readJson, requireSignedIn, toMessage, type ContactRecord, type MessageRecord } from './state';
 import type { Message, StoreOp } from './types';
 import { queueContactState } from './verify';
@@ -81,8 +81,10 @@ export async function acceptRequest(core: Core, username: string): Promise<void>
   const account = await requireSignedIn(core.store);
   const contact = await requestOf(core, username);
   const now = core.clock.now();
-  const ops: StoreOp[] = [put(keys.contact(username), { ...acceptedRecord(contact, now), profileKeySent: true } satisfies ContactRecord)];
-  queueProfileKey(core, username, ops, now);
+  // Our key goes to them once its token is registered (held back until then, see `ensureProfileKey`).
+  const share = canShareProfileKey(account);
+  const ops: StoreOp[] = [put(keys.contact(username), { ...acceptedRecord(contact, now), ...(share ? { profileKeySent: true } : {}) } satisfies ContactRecord)];
+  if (share) queueProfileKey(core, username, ops, now);
   await queueContactState(core, account, username, contact.identityKey, 'trusted', false, ops);
   ops.push(...(await backupDirtyOps(core)));
   await core.store.batch(ops);

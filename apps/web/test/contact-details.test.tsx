@@ -35,6 +35,21 @@ describe('contact details', () => {
     expect(screen.getByText('Key changed')).toBeInTheDocument();
   });
 
+  it('a blocked name or a request offers no safety code', async () => {
+    const w = await boot(({ client }) => {
+      client.seedBlocked('bob');
+      client.receiveRequest('carol', 'hi');
+    });
+    renderWithSession(<ContactDetails username="bob" />, { session: w.session });
+    await act(settle);
+    expect(screen.getByText('Blocked')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /safety code/i })).toBeNull();
+    renderWithSession(<ContactDetails username="carol" />, { session: w.session });
+    await act(settle);
+    expect(screen.getByText('Message request')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /safety code/i })).toBeNull();
+  });
+
   it('as a sheet it is a dialog that moves focus in and closes with its button', async () => {
     const w = await boot();
     let closed = 0;

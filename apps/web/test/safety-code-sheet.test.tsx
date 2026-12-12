@@ -43,6 +43,18 @@ describe('safety-code sheet', () => {
     expect(w.client.calls.filter((c) => c.method === 'contacts.safetyCode')).toHaveLength(1);
   });
 
+  it('verify names the key whose code was shown', async () => {
+    const w = await trustedWorld();
+    const user = userEvent.setup();
+    renderWithSession(<ContactDetails username="bob" />, { session: w.session });
+    await act(settle);
+    await user.click(screen.getByRole('button', { name: 'Verify safety code' }));
+    await act(settle);
+    await user.click(within(sheet()).getByRole('button', { name: 'I compared the numbers' }));
+    await act(settle);
+    expect(w.client.calls.filter((c) => c.method === 'contacts.verify')).toEqual([{ method: 'contacts.verify', args: ['bob', { expectedKey: KEY }] }]);
+  });
+
   it('"I compared the numbers" verifies; the pill shows in the details and the header; unverify removes it', async () => {
     const w = await trustedWorld();
     const user = userEvent.setup();

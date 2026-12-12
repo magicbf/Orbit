@@ -721,6 +721,9 @@ export class FakeClient implements OrbitClient {
       // identity.ts `identityStatus`.
       const u = nameOrInvalid(username);
       const c = this.known.get(u);
+      // identity.ts `identityStatus`: a blocked name and a request are reported as such.
+      if (this.blockedNames.has(u)) return { state: 'blocked', ...(c?.identityKey == null ? {} : { identityKey: c.identityKey }), held: 0, verified: false, wasVerified: false };
+      if (this.requestBox.has(u)) return { state: 'request', ...(c?.identityKey == null ? {} : { identityKey: c.identityKey }), held: 0, verified: false, wasVerified: false };
       if (c === undefined || c.identityKey === null) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
       const changed = c.state === 'changed';
       const status: IdentityStatus = {
@@ -879,13 +882,17 @@ export class FakeClient implements OrbitClient {
       this.call('contacts.safetyCode', [username]);
       const u = nameOrInvalid(username);
       this.requireSignedIn();
-      if (this.known.get(u)?.identityKey == null) throw new OrbitError('invalid_state');
+      const key = this.known.get(u)?.identityKey;
+      if (key == null) throw new OrbitError('invalid_state');
       const digits = fakeSafetyDigits(u);
       const formatted = digits.match(/.{5}/g)!.join(' ');
-      return { digits, formatted, qr: new TextEncoder().encode(`fake-safety-${u}`) };
+      return { digits, formatted, qr: new TextEncoder().encode(`fake-safety-${u}`), identityKey: key };
     },
-    verify: async (username) => {
-      this.call('contacts.verify', [username]);
+    verify: async (username, o) => {
+      this.call('contacts.verify', o === undefined ? [username] : [username, o]);
+      // verify.ts `setVerified`: with `expectedKey` the pin must still be that key.
+      const expectedKey = acceptOptions(o);
+      if (expectedKey !== undefined && this.known.get(nameOrInvalid(username))?.identityKey !== expectedKey) throw new OrbitError('invalid_state');
       this.setVerifiedFlag(username, true);
     },
     unverify: async (username) => {

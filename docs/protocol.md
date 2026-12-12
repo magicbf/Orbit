@@ -1567,7 +1567,7 @@ tests and examples only.
 | `session/<username>/<device id>` | A `SessionRecord` (§10.2). |
 | `message/<conversation>/<at>-<id>` | The message: text, direction, status, reason. |
 | `seen/<sender>/<id>` | Receive-side dedup marker with its time. |
-| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason, and `kind` (`text`, the default, `backup_key`: the delivery of the backup key to the own other devices, which has no message and does not hold the key: it is read from the account record when sent; `profile_key`, likewise read from the account record; or `contact_state`, which holds the decision it carries: it has no secret). A leg has an optional `route` (`sealed` or `auth`), decided at send time when absent. |
+| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason, and `kind` (`text`, the default, `backup_key`: the delivery of the backup key to the own other devices, which has no message and does not hold the key: it is read from the account record when sent; `profile_key`, likewise read from the account record; or `contact_state`, which holds the decision it carries: it has no secret). The route of a leg (sealed or authenticated) is decided at send time and not stored. |
 | `held/<username>/<n>` | A held sealed envelope (§10.4). |
 
 A record that does not parse, or a session that does not deserialize, is `invalid_state`; error values never carry
@@ -1648,14 +1648,20 @@ Each account has one **profile key**: 32 random bytes (`generateProfileKey`) kep
 token** is `deriveDeliveryToken(profileKey)`; the server holds only the token's hash (§8.2.1). Neither is ever logged,
 put into an error or a URL, or kept anywhere but the account and contact records and the wire.
 
-- **Generating and registering.** `start()` runs `ensureProfileKey` inside the queue: generate the key if there is none,
-  register its token (`PUT /v1/account/delivery-token`) while `deliveryTokenRegistered` is not true (a failure leaves it
-  false and the next `start()` tries again), then, once, queue a `profile_key` to every `trusted` contact with a pin
-  (`profileKeyShared`). Sharing waits for the registration, so that a contact's first sealed send finds the token.
+- **Generating and registering.** `start()` and every successful (re)connection run `ensureProfileKey` inside the
+  queue (a pending rotation is finished first, §10.12): generate the key if there is none, register its token
+  (`PUT /v1/account/delivery-token`) while `deliveryTokenRegistered` is not true (a failure leaves it false and the next
+  start or connection tries again), then queue a `profile_key` to every `trusted` contact that was not sent one
+  (`profileKeySent`). A key that had been shared before and is registered again (a restored device) is also queued as a
+  `profile_key` for the account's other devices, so that they all end on the registered key.
+  The key is held back until its token is registered (and while a rotation is pending): a chat begun or a request
+  accepted before that does not mark `profileKeySent`, so the contact gets the key after the registration, and never
+  holds a key whose token the server would refuse.
 - **Who gets the key.** A `profile_key` entry goes to: the first message of a chat the user starts (queued just before
-  the text, once per contact: `profileKeySent`); the sender of an accepted request; every trusted contact after a
-  rotation (§10.12); and existing contacts once after an upgrade. A copy for the account's other devices goes only
-  with a rotation.
+  the text, once per contact: `profileKeySent`); the sender of an accepted request; a contact whose changed key the
+  user accepted (when it had been sent one before); every trusted contact after a rotation (§10.12); and every trusted
+  contact not yet sent one at the next start or connection. A copy for the account's other devices goes with a
+  rotation and with the registration of a key that had been shared.
 - **Linking.** The link payload carries the approver's profile key when it is registered and no rotation is pending; the
   new device stores it without registering or sharing it again (`deliveryTokenRegistered` and `profileKeyShared` true).
   Two existing devices that upgrade at the same time may each register their own key; the last registration wins and
@@ -1685,9 +1691,14 @@ nothing until the whole receive batch is written, so a check that cannot finish 
    shown). The rest of that claimed name's envelopes are skipped in this connection, and once the queue has drained
    the client forces one reconnection, so the check is retried at the next connection.
 2. **Request.** On success one batch writes the contact in state `request` with the pin, the session and the message.
-   A request holds at most 20 messages (`TIMING.maxRequestMessages`) and at most 50 requests are open
-   (`TIMING.maxOpenRequests`); further envelopes are acknowledged and dropped. `requests.list()` lists the requests
+   A request holds at most 20 messages (`TIMING.maxRequestMessages`) and at most 50 requests that hold a message are
+   open (`TIMING.maxOpenRequests`); further envelopes are acknowledged and dropped. A request that holds only a profile
+   key is not shown and does not count; the request records are bounded by the same number as a whole, and the oldest
+   one without a message (its sessions with it) makes room for a new stranger. `requests.list()` lists the requests
    that hold at least one message. Events: `requestReceived` for a new request, `requestChanged` when one is decided.
+   A contact record with **no pin** (a chat started on another own device, or here before the first bundle) goes through
+   the same check on its first envelope: forged, it is dropped; ok, the pin is taken and the list recorded, and the
+   state is kept (`trusted`).
 3. **A request seen under another key** is checked again: forged, it is dropped; ok, the request is replaced (the old
    messages go with it). A request never becomes `changed`.
 4. **Decisions.** `requests.accept` makes the contact `trusted`, keeps the messages as a conversation, queues the
@@ -1708,8 +1719,11 @@ nothing until the whole receive batch is written, so a check that cannot finish 
   Contacts that have not received the new key get `401 bad_delivery_token` on a sealed send and fall back to the
   authenticated route (§10.10). `contacts.unblock` deletes the blocked record (`invalid_state` for any other state).
 - **Safety codes.** `contacts.safetyCode(username)` returns the 60-digit number (the same on both sides), its 12 groups
-  of 5 and the QR payload from this side; `invalid_state` without a pin. The digits are not logged.
-- **Verification.** `contacts.verify` / `unverify` need a `trusted` contact. `verify` sets `verified` and
+  of 5, the QR payload from this side and the pinned `identityKey` it was computed for (public); `invalid_state` without a
+  pin. The digits are not logged. `identity.status` reports `request` and `blocked` names as such (with the pin when
+  there is one).
+- **Verification.** `contacts.verify` / `unverify` need a `trusted` contact. `verify` takes the `expectedKey` of the code
+  that was compared, and `invalid_state` when the pin is another key now. `verify` sets `verified` and
   `verifiedKey` to the pin; a contact counts as verified only while `verifiedKey` is the pin. Accepting a changed key
   clears the verification on every own device (the `contact_state` of the accept carries `verified: false`), and
   `identity.status` still says the contact had been verified (`wasVerified`).
@@ -1721,7 +1735,9 @@ Accept, delete, block, unblock, verify, unverify and accepting a changed key que
 queued `contact_state`, so decisions reach the other devices in the order they were made. A receiving device accepts it
 only from a device in the verified own device list and applies it when its `identityKey` is the local pin (or the new
 key of a `changed` contact, for an accept) or there is no local record (then the record is created in that state, with
-the pin); a decision for another key changes nothing. It queues nothing in reply and never rotates the profile key (the
+the pin) or the local record has no pin yet (then the pin is taken from the decision, the local history and counters stay,
+and a block deletes them as a block does); a decision for another key changes nothing. A copy of a sent text to a name
+that is blocked on the receiving device is acknowledged and dropped. It queues nothing in reply and never rotates the profile key (the
 deciding device did, and shares the new key). The last decision to arrive wins.
 
 ### 10.14 Events (plan 07)

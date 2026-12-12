@@ -259,6 +259,9 @@ describe('contacts: block', () => {
     const a = await signedUp('bo');
     const b = await signedUp('bob');
     const c = await signedUp('boc');
+    // The key goes out once its token is registered: start (registers) and stop, so that the sends below stay queued.
+    await start(a);
+    await a.client.stop();
     await a.client.send(b.username, 'queued to bob');
     await a.client.send(c.username, 'queued to carol');
     expect((await listJson<OutboxRecord>(a.store, keys.outboxPrefix)).map((e) => e.value.to).sort()).toEqual(

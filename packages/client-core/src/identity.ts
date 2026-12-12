@@ -3,6 +3,7 @@ import { normalizeUsername } from '@orbit/protocol';
 import { backupDirtyOps } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
+import { canShareProfileKey, queueProfileKey } from './profile';
 import { replayHeld } from './receive';
 import { verifyBundle, type BundleVerdict } from './recipients';
 import {
@@ -42,7 +43,12 @@ export function verifyPinnedBundle(username: string, pinned: Bytes | undefined, 
 /** The pin of `username` (normalised); a contact without a key (or none at all) is `unpinned`. A local read. */
 export async function identityStatus(store: Store, username: string): Promise<IdentityStatus> {
   const contact = await readJson<ContactRecord>(store, keys.contact(username));
-  if (contact === undefined || contact.identityKey === null) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
+  if (contact === undefined) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
+  if (contact.state === 'blocked' || contact.state === 'request') {
+    // Neither can be verified; a blocked name may have been blocked before it had a pin.
+    return { state: contact.state, ...(contact.identityKey === null ? {} : { identityKey: contact.identityKey }), held: 0, verified: false, wasVerified: false };
+  }
+  if (contact.identityKey === null) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
   const changed = contact.state === 'changed';
   const status: IdentityStatus = {
     state: changed ? 'changed' : 'trusted',
@@ -90,6 +96,8 @@ export async function acceptIdentity(core: Core, username: string, expectedKey?:
     ops.push(...(await backupDirtyOps(core)));
     // The own devices re-pin the same key and forget the verification of the old one.
     await queueContactState(core, account, username, contact.changedKey, 'trusted', false, ops);
+    // The contact's profile key was ours to share and they may hold an older one: the new key follows the re-pin.
+    if (contact.profileKeySent === true && canShareProfileKey(account)) queueProfileKey(core, username, ops);
     await store.batch(ops);
     for (const e of events) core.events.emit('sent', e);
   } else if ((await store.list(keys.heldPrefix(username))).length === 0) {

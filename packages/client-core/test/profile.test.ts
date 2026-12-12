@@ -89,24 +89,35 @@ describe('profile key lifecycle', () => {
     expect((await serverHash(a))!.toString('hex')).toBe(hashOf(key));
   });
 
-  it('a restart neither registers nor shares again', async () => {
+  it('a restart does not register again; a contact that was not sent the key yet gets it once', async () => {
     const a = await signedUp('pk');
     const b = await signedUp('pkb');
+    await start(b);
     await start(a);
     await a.store.batch([put(keys.contact(b.username), pinned(b.username, await pinOf(b)))]);
     await a.client.stop();
     const key = await profileKeyOf(a);
     const again = world.reopen(a);
     await start(again);
-    // the contact added after the first start is not shared with (profileKeyShared is set); nothing is registered twice
+    // nothing is registered twice; the contact added after the first start is shared with now
     expect(again.transport.log.filter(isRegistration)).toHaveLength(0);
     expect(await profileKeyOf(again)).toBe(key);
-    expect(await outboxKinds(again)).toEqual([]);
+    await expect.poll(async () => (await readJson<ContactRecord>(b.store, keys.contact(a.username)))?.profileKey, WAIT).toBe(key);
+    await expect.poll(() => outboxKinds(again), WAIT).toEqual([]);
+    await again.client.stop();
+    const third = world.reopen(again);
+    await start(third);
+    expect(third.transport.log.filter(isRegistration)).toHaveLength(0);
+    expect(await outboxKinds(third)).toEqual([]);
+    expect(third.transport.log.filter(isSend)).toHaveLength(0);
   });
 
   it('the first send to a stranger queues profile_key before the text, and the recipient stores the key', async () => {
     const a = await signedUp('pa');
     const b = await signedUp('pb');
+    // The key goes out once its token is registered: start (registers) and stop, so that the send below stays queued.
+    await start(a);
+    await a.client.stop();
     await a.client.send(b.username, 'hello');
     const entries = await listJson<OutboxRecord>(a.store, keys.outboxPrefix);
     expect(entries.map((e) => e.value.kind)).toEqual(['profile_key', undefined]);
@@ -153,7 +164,8 @@ describe('profile key lifecycle', () => {
 
   it('a registration that fails on the network is retried at the next start', async () => {
     const a = await signedUp('rt');
-    a.transport.onRequest(isRegistration, 'fail-before');
+    // Fails at the start and at the first connection.
+    a.transport.onRequest(isRegistration, 'fail-before', 2);
     await start(a);
     const key = await profileKeyOf(a);
     expect(key).toBeDefined();
@@ -165,6 +177,38 @@ describe('profile key lifecycle', () => {
     expect(await profileKeyOf(again)).toBe(key);
     expect((await loadAccount(again.store))!.deliveryTokenRegistered).toBe(true);
     expect((await serverHash(again))!.toString('hex')).toBe(hashOf(key!));
+  });
+
+  it('a registration that failed at start is retried when the connection comes up, then the key is shared', async () => {
+    const a = await signedUp('rr');
+    const b = await signedUp('rrb');
+    await a.store.batch([put(keys.contact(b.username), pinned(b.username, await pinOf(b)))]);
+    // Offline start: the registration fails once; a chat begun meanwhile does not hand the key out unregistered.
+    a.transport.onRequest(isRegistration, 'fail-before');
+    await a.client.send(b.username, 'queued while unregistered');
+    expect(await outboxKinds(a)).toEqual([undefined]);
+    expect((await readJson<ContactRecord>(a.store, keys.contact(b.username)))!.profileKeySent).not.toBe(true);
+    await start(b);
+    await start(a);
+    await expect.poll(async () => (await loadAccount(a.store))!.deliveryTokenRegistered, WAIT).toBe(true);
+    const key = (await profileKeyOf(a))!;
+    expect((await serverHash(a))!.toString('hex')).toBe(hashOf(key));
+    await expect.poll(async () => (await readJson<ContactRecord>(b.store, keys.contact(a.username)))?.profileKey, WAIT).toBe(key);
+    await expect.poll(async () => (await b.client.messages(a.username)).map((m) => m.body), WAIT).toEqual(['queued while unregistered']);
+    expect((await readJson<ContactRecord>(a.store, keys.contact(b.username)))!.profileKeySent).toBe(true);
+  });
+
+  it('a pending rotation that failed to register is finished when the connection comes up', async () => {
+    const a = await signedUp('rf');
+    await start(a);
+    await a.client.stop();
+    a.transport.onRequest(isRegistration, 'fail-before', 2);
+    await a.client.contacts.block('stranger_zed');
+    expect((await loadAccount(a.store))!.rotationPending).toBe(true);
+    await start(a);
+    await expect.poll(async () => (await loadAccount(a.store))!.rotationPending, WAIT).toBeUndefined();
+    expect((await loadAccount(a.store))!.deliveryTokenRegistered).toBe(true);
+    expect((await serverHash(a))!.toString('hex')).toBe(hashOf((await profileKeyOf(a))!));
   });
 
   it('after recoverFinish the same profile key is registered again at the next start', async () => {
