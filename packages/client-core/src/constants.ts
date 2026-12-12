@@ -22,5 +22,5 @@ export const TIMING = {
   readyTimeoutMs: 10_000,
   seenTtlMs: 2_592_000_000,
   closeReplaced: 4000,
-  closeSignedOut: [4001, 4002],
+  closeSignedOut: [4001],
 } as const;

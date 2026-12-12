@@ -103,7 +103,7 @@ interface Socket {
 }
 
 export interface ConnectionHooks {
-  /** The server ended the session (4001, 4002). Nothing is reconnected. */
+  /** The server ended the session (4001). Nothing is reconnected. A 4002 is checked with a request first. */
   onSignedOut(): void;
   /** Another instance of this device took over (4000). Nothing is reconnected. */
   onReplaced(): void;
@@ -264,6 +264,14 @@ export class Connection {
       this.release(s);
       this.halt();
       this.hooks.onReplaced();
+      return;
+    }
+    if (code === WS_CLOSE.unauthorized) {
+      // 4002 is also what the server answers a socket whose auth frame came too late (a stalled or loaded client),
+      // which says nothing about the token. Reconnect, and let one authenticated request decide: a 401 reports the
+      // revocation (`onUnauthorized` signs out and halts, cancelling the reconnect); anything else leaves the session.
+      this.down(s, false);
+      void this.core.api.keyCount().catch(() => {});
       return;
     }
     if ((TIMING.closeSignedOut as readonly number[]).includes(code)) {

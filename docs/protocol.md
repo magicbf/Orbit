@@ -1384,11 +1384,12 @@ cancelled by `stop()`.
 | Close | Handling |
 |---|---|
 | 4000 replaced | Stop, no reconnect, emit `replaced`. A later `start()` connects again. |
-| 4001 revoked, 4002 unauthorized | Stop, no reconnect, forget the session locally (§10.7), emit `signedOut`. |
+| 4001 revoked | Stop, no reconnect, forget the session locally (§10.7), emit `signedOut`. |
+| 4002 unauthorized | State `offline`, reconnect with backoff, and send one authenticated request (`GET /v1/keys/count`): the server also answers 4002 to an auth frame that came too late, which says nothing about the token. Only a `401` to that request signs out, as below. |
 | 4003, 4004, 1006, 1009, 1011, any other code, a failed connect, a missing `ready` | State `offline`, reconnect with backoff. |
 
 A `401` to any request that carries the token is treated like 4001: `signedOut`, once per revoked token. A `401` that a
-login or logout in progress meets belongs to that call and is not a revocation; a 4001 or 4002 during such a call
+login or logout in progress meets belongs to that call and is not a revocation; a 4001 during such a call
 still stops the run (§10.9, item 16).
 
 **Reconnect backoff:** 1, 2, 4, 8, 16, then 30 s (`reconnectBaseMs`, `reconnectMaxMs`), each multiplied by a random
@@ -1611,7 +1612,7 @@ stored content.
     pending identity is recovered by `login` (§10.7). An orphan device from a lost `login` reply is never named in the
     device list, so the server's sweep removes it 60 minutes after creation (§8.9, §10.7); it counts toward the
     64-device limit until then. Only one `leftoverDeviceId` is remembered.
-16. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection and ends the
+16. **A 4001 that arrives while a `login` or `logout` call is unsettled** stops the connection and ends the
     run without `signedOut` and without the local sign-out (the call owns the outcome). The stored token stays until
     the next request meets its `401`: a later `start()` runs again, is refused and then signs out.
 17. **Padding is not enforced to be minimal** and a byte-order mark is accepted (§10.1). Both are harmless to security.

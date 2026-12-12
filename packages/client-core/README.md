@@ -125,7 +125,7 @@ interface Transport {
 | `connection` | `{ state }` | `connecting`, `online` (the server sent `ready`) or `offline`. |
 | `identityChanged` | `{ username }` | A contact's key changed, or the new key on offer was replaced by yet another one (each time `identity.status(username).newIdentityKey` takes a new value). |
 | `undecryptable` | `{ reason }` | An envelope was dropped: `unreadable` or `unsupported` (unknown content version or kind). |
-| `signedOut` | `{}` | The server revoked this device's token (4001, 4002 or a `401`); the local session was removed. |
+| `signedOut` | `{}` | The server revoked this device's token (4001 or a `401`; a 4002 is checked with a request first, since it also answers a late auth frame); the local session was removed. |
 | `replaced` | `{}` | Another instance of this device connected (4000); this client stopped. |
 | `rateLimited` | `{ retryAfterSeconds }` | The server answered `429` with a wait. |
 

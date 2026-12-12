@@ -31,6 +31,6 @@ describe('TIMING', () => {
 
   it('has the close codes', () => {
     expect(TIMING.closeReplaced).toBe(4000);
-    expect(TIMING.closeSignedOut).toEqual([4001, 4002]);
+    expect(TIMING.closeSignedOut).toEqual([4001]);
   });
 });

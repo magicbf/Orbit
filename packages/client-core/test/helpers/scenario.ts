@@ -37,6 +37,10 @@ export function scenarioWorld(): Promise<World> {
       bundleTargetsPerAccountPerHour: unlimited,
       bundlesPerIpPerHour: unlimited,
     },
+    // The test server's 300 ms auth timeout and 200 ms ping interval run in real time, while the clients' reconnect timers run
+    // on fake clocks nobody advances here: on a loaded machine a late auth frame or pong makes the server drop a socket, and
+    // that client then stays offline. Long enough that only a real stall trips them.
+    ws: { ...base.ws, authTimeoutMs: 60_000, pingIntervalMs: 30_000 },
   });
 }
 
