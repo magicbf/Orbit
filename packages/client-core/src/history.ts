@@ -28,7 +28,7 @@ export async function conversationsOf(store: Store): Promise<Conversation[]> {
   const out: Conversation[] = [];
   for (const c of contacts) {
     const record = await readJson<MessageRecord>(store, keys.message(c.username, c.lastMessage.at, c.lastMessage.id));
-    out.push({ username: c.username, last: record === undefined ? null : toMessage(record), identity: c.state });
+    out.push({ username: c.username, last: record === undefined ? null : toMessage(record), identity: c.state === 'changed' ? 'changed' : 'trusted' });
   }
   return out;
 }

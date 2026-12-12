@@ -3,6 +3,7 @@ import {
   ERROR_STATUS,
   type BundleDeviceWire,
   type BundleResponse,
+  type IdentityResponse,
   type ConfirmAccountRequest,
   type LinkRequestWire,
   type LinkRequestsResponse,
@@ -10,6 +11,7 @@ import {
   type RecoveryFinishRequest,
   type RecoveryStartRequest,
   type RecoveryStartResponse,
+  DELIVERY_TOKEN_HEADER,
   LIMITS,
   type CreateAccountRequest,
   type CreateAccountResponse,
@@ -38,6 +40,11 @@ export type SendOutcome =
   | { kind: 'unauthorized' }
   | { kind: 'rejected'; status: number }
   | { kind: 'network' };
+
+/** A sealed send's outcomes: those of a send, plus the answer to a wrong, missing or unknown delivery token. */
+export type SealedSendOutcome = SendOutcome | { kind: 'bad_delivery_token' };
+
+export type SealedBundleResult = BundleResponse | { kind: 'bad_delivery_token' };
 
 // ---- strict shape checks: no coercion, no trust ------------------------------------------
 
@@ -101,6 +108,19 @@ function parseBundle(v: unknown): BundleResponse {
     identityKey: v['identityKey'],
     deviceList: parseDeviceList(v['deviceList']),
     devices: v['devices'].map(parseBundleDevice),
+  };
+}
+
+function parseIdentity(username: string): (v: unknown) => IdentityResponse {
+  return (v) => {
+    // Exactly these fields, a 32-byte key and the list of the name asked for: a lookup is never trusted for another name.
+    if (!isRec(v) || Object.keys(v).length !== 2) return bad();
+    b64Of(v['identityKey'], LIMITS.keyBytes);
+    const list = v['deviceList'];
+    if (!isRec(list) || Object.keys(list).length !== 4) return bad();
+    const deviceList = parseDeviceList(list);
+    if (deviceList.username !== username) return bad();
+    return { identityKey: v['identityKey'] as string, deviceList };
   };
 }
 
@@ -218,6 +238,26 @@ function isSuccess(status: number): boolean {
   return status >= 200 && status < 300;
 }
 
+function sendOutcome(res: TransportResponse): SendOutcome {
+  const s = res.status;
+  // The send answers exactly `204` (docs/protocol.md §8.2). Any other success status is not an answer this
+  // protocol gives, so it proves nothing: the message stays queued and the stored bytes go again (the recipient
+  // drops a duplicate), where taking it as delivered could lose the message.
+  if (s === 204) return { kind: 'ok' };
+  if (isSuccess(s)) return { kind: 'server' };
+  const code = serverCode(res.body);
+  if (s === 401) return { kind: 'unauthorized' };
+  if (s === 404) return { kind: 'not_found' };
+  if (s === 409 && code === 'stale_device_list') return { kind: 'stale' };
+  if (s === 429) {
+    if (code === 'queue_full') return { kind: 'queue_full' };
+    return { kind: 'rate_limited', retryAfterSeconds: res.retryAfterSeconds ?? 1 };
+  }
+  if (s === 503 && code === 'busy') return { kind: 'busy' };
+  if (s >= 500) return { kind: 'server' };
+  return { kind: 'rejected', status: s };
+}
+
 // ---- client ------------------------------------------------------------------------------
 
 export class Api {
@@ -276,6 +316,39 @@ export class Api {
     return this.call({ method: 'GET', path: `/v1/bundles/${encodeURIComponent(username)}` }, true, parseBundle, (res) =>
       res.status === 404 ? new OrbitError('unknown_recipient') : undefined,
     );
+  }
+
+  async putDeliveryToken(token: Bytes): Promise<void> {
+    await this.call({ method: 'PUT', path: '/v1/account/delivery-token', body: { token: toB64(token) } }, true, () => undefined);
+  }
+
+  identity(username: string): Promise<IdentityResponse> {
+    return this.call(
+      { method: 'GET', path: `/v1/identity/${encodeURIComponent(username)}` },
+      true,
+      parseIdentity(username),
+      (res) => (res.status === 404 ? new OrbitError('not_found') : undefined),
+    );
+  }
+
+  /** No Authorization header and no `onUnauthorized`: a sealed call is gated by the delivery token alone. */
+  async sealedBundle(username: string, token: Bytes): Promise<SealedBundleResult> {
+    try {
+      return await this.call(
+        this.sealedRequest({ method: 'GET', path: `/v1/sealed/bundles/${encodeURIComponent(username)}` }, token),
+        false,
+        parseBundle,
+        (res) =>
+          res.status === 401 && serverCode(res.body) === 'bad_delivery_token'
+            ? new OrbitError('bad_delivery_token')
+            : res.status === 404
+              ? new OrbitError('unknown_recipient')
+              : undefined,
+      );
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'bad_delivery_token') return { kind: 'bad_delivery_token' };
+      throw e;
+    }
   }
 
   getBackup(): Promise<{ backup: Bytes; version: number }> {
@@ -343,23 +416,25 @@ export class Api {
       return { kind: 'network' };
     }
     if (res.status === 401 && token !== null) this.notifyUnauthorized();
-    const s = res.status;
-    // The send answers exactly `204` (docs/protocol.md §8.2). Any other success status is not an answer this
-    // protocol gives, so it proves nothing: the message stays queued and the stored bytes go again (the recipient
-    // drops a duplicate), where taking it as delivered could lose the message.
-    if (s === 204) return { kind: 'ok' };
-    if (isSuccess(s)) return { kind: 'server' };
-    const code = serverCode(res.body);
-    if (s === 401) return { kind: 'unauthorized' };
-    if (s === 404) return { kind: 'not_found' };
-    if (s === 409 && code === 'stale_device_list') return { kind: 'stale' };
-    if (s === 429) {
-      if (code === 'queue_full') return { kind: 'queue_full' };
-      return { kind: 'rate_limited', retryAfterSeconds: res.retryAfterSeconds ?? 1 };
+    return sendOutcome(res);
+  }
+
+  /** Never throws. No Authorization header and no `onUnauthorized`. */
+  async sealedSend(username: string, token: Bytes, req: SendMessagesRequest): Promise<SealedSendOutcome> {
+    let res: TransportResponse;
+    try {
+      res = await this.transport.request(
+        this.sealedRequest({ method: 'POST', path: `/v1/sealed/messages/${encodeURIComponent(username)}`, body: req }, token),
+      );
+    } catch {
+      return { kind: 'network' };
     }
-    if (s === 503 && code === 'busy') return { kind: 'busy' };
-    if (s >= 500) return { kind: 'server' };
-    return { kind: 'rejected', status: s };
+    if (res.status === 401 && serverCode(res.body) === 'bad_delivery_token') return { kind: 'bad_delivery_token' };
+    return sendOutcome(res);
+  }
+
+  private sealedRequest(req: TransportRequest, token: Bytes): TransportRequest {
+    return { ...req, headers: { [DELIVERY_TOKEN_HEADER]: toB64(token) } };
   }
 
   private withToken(req: TransportRequest, token: string | null): TransportRequest {

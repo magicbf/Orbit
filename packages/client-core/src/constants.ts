@@ -14,6 +14,8 @@ export const TIMING = {
   staleRetries: 3,
   backupDebounceMs: 2000,
   maxHeldPerContact: 10,
+  maxOpenRequests: 50,
+  maxRequestMessages: 20,
   reconnectBaseMs: 1000,
   reconnectMaxMs: 30_000,
   stableConnectionMs: 10_000,

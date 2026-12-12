@@ -19,6 +19,8 @@ export interface TransportRequest {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   token?: string;
+  /** Extra request headers (lower-case names); never `authorization`, which `token` alone sets. */
+  headers?: Record<string, string>;
   body?: unknown;
 }
 

@@ -254,3 +254,40 @@ describe('plan 06 records', () => {
     expect(await loadAccount(store)).toEqual(rec);
   });
 });
+
+describe('plan 07 records', () => {
+  it('records stored without the new fields parse and keep their shape', async () => {
+    const store = new MemoryStore();
+    const contact = newContact('bob');
+    const outbox: OutboxRecord = {
+      v: 1, id: 'o1', at: 1, to: 'bob', legs: [{ target: 'bob', version: 1, envelopes: [], done: false }],
+      attempts: 0, nextAttemptAt: 0, reason: null, staleStreak: 0,
+    };
+    await store.batch([put(keys.contact('bob'), contact), put(keys.outbox(1, 'o1'), outbox)]);
+    const c = await readJson<ContactRecord>(store, keys.contact('bob'));
+    expect(c).toEqual(contact);
+    expect(c!.profileKey).toBeUndefined();
+    expect(c!.verified ?? false).toBe(false);
+    expect(c!.requestCount ?? 0).toBe(0);
+    const o = await readJson<OutboxRecord>(store, keys.outbox(1, 'o1'));
+    expect(o!.legs[0]!.route).toBeUndefined();
+  });
+
+  it('the new fields and states are typed and round-trip', async () => {
+    const store = new MemoryStore();
+    const states: ContactRecord['state'][] = ['trusted', 'changed', 'request', 'blocked'];
+    expect(states).toHaveLength(4);
+    const c: ContactRecord = { ...newContact('eve'), state: 'request', profileKey: 'pk', verified: true, verifiedKey: 'vk', requestCount: 2 };
+    const o: OutboxRecord = {
+      v: 1, id: 'o2', at: 1, to: 'eve', kind: 'contact_state',
+      legs: [{ target: 'eve', version: 1, envelopes: [], done: false, route: 'sealed' }],
+      attempts: 0, nextAttemptAt: 0, reason: null, staleStreak: 0,
+    };
+    const o2: OutboxRecord = { ...o, id: 'o3', kind: 'profile_key' };
+    await store.batch([put(keys.contact('eve'), c), put(keys.outbox(1, 'o2'), o), put(keys.outbox(1, 'o3'), o2)]);
+    expect(await readJson<ContactRecord>(store, keys.contact('eve'))).toEqual(c);
+    expect(await readJson<OutboxRecord>(store, keys.outbox(1, 'o2'))).toEqual(o);
+    const a: AccountRecord = { ...account, profileKey: 'k', deliveryTokenRegistered: true, rotationPending: false, profileKeyShared: true };
+    expect(JSON.parse(JSON.stringify(a))).toEqual(a);
+  });
+});

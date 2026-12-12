@@ -45,7 +45,7 @@ export function verifyPinnedBundle(username: string, pinned: Bytes | undefined, 
 export async function identityStatus(store: Store, username: string): Promise<IdentityStatus> {
   const contact = await readJson<ContactRecord>(store, keys.contact(username));
   if (contact === undefined || contact.identityKey === null) return { state: 'unpinned', held: 0 };
-  const status: IdentityStatus = { state: contact.state, identityKey: contact.identityKey, held: contact.heldCount };
+  const status: IdentityStatus = { state: contact.state === 'changed' ? 'changed' : 'trusted', identityKey: contact.identityKey, held: contact.heldCount };
   if (contact.state === 'changed' && contact.changedKey !== null) status.newIdentityKey = contact.changedKey;
   return status;
 }
