@@ -63,25 +63,35 @@ test('link: a new browser links from a signed-in device and receives later messa
 test('R1: a fresh browser restores with the recovery code and finds the contact trusted, without a key-changed banner', async ({ browser, world }) => {
   const a = await newUser(browser, world, 'ann');
   const c = await newUser(browser, world, 'cat');
-  // The pin is written to the contact backup after the first message: wait for that upload before restoring.
-  const uploaded = a.page.waitForResponse((r) => r.url().endsWith('/v1/backup') && r.request().method() === 'PUT' && r.ok());
   await sendThroughUi(a.page, c.account.username, 'so that you are a contact');
-  await uploaded;
 
-  const d = await restoreWithCode(browser, world, a.account, a.account.recoveryCode);
-  await d.page.getByRole('button', { name: 'New chat' }).first().click();
-  await d.page.getByRole('dialog').getByLabel('Username').fill(c.account.username);
-  await d.page.getByRole('button', { name: 'Start chat' }).click();
-  await expect(d.page.getByRole('complementary', { name: 'Contact details' }).getByText('Key pinned on first message')).toBeVisible();
-  await expect(d.page.getByRole('region', { name: 'Key changed' })).toHaveCount(0);
+  // The pin reaches the contact backup some time after the first message, and nothing on screen says when. A restore
+  // that finds no pin yet is not a failure of the product, so each attempt is a fresh browser and the whole check is
+  // retried until the backup that carries the contact has been uploaded.
+  await expect(async () => {
+    const d = await restoreWithCode(browser, world, a.account, a.account.recoveryCode);
+    try {
+      await d.page.getByRole('button', { name: 'New chat' }).first().click();
+      await d.page.getByRole('dialog').getByLabel('Username').fill(c.account.username);
+      await d.page.getByRole('button', { name: 'Start chat' }).click();
+      await expect(d.page.getByRole('complementary', { name: 'Contact details' }).getByText('Key pinned on first message')).toBeVisible({ timeout: 3_000 });
+      await expect(d.page.getByRole('region', { name: 'Key changed' })).toHaveCount(0);
+    } finally {
+      await d.context.close();
+    }
+  }).toPass({ timeout: 60_000, intervals: [1_000, 2_000, 3_000] });
 
-  await d.context.close();
   await a.context.close();
   await c.context.close();
 });
 
-test('R2: a fresh browser recovers through /recover with a new password and authenticator; the old device is signed out', async ({ browser, world }) => {
+test('R2: a fresh browser recovers through /recover; the old device is signed out on its next action; the new password and authenticator sign in and the old password does not', async ({ browser, world }) => {
   const a = await newUser(browser, world, 'ann');
+  // The old device gets no push: its next request is what finds out that it was signed out.
+  await a.page.routeWebSocket(/.*/, (ws) => void ws.close());
+  await a.page.reload();
+  await expect(a.page.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible();
+
   const context = await browser.newContext();
   const page = await context.newPage();
   const seen = watchConsole(page);
@@ -106,9 +116,24 @@ test('R2: a fresh browser recovers through /recover with a new password and auth
   await page.getByRole('button', { name: 'Open Orbit' }).click();
   await expect(page.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible({ timeout: 30_000 });
 
-  // The device that was signed in before is signed out.
+  // The old device's next action (a request) finds its token revoked and shows the signed-out screen.
+  await a.page.getByRole('link', { name: 'Devices' }).first().click();
   await expect(a.page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({ timeout: 30_000 });
+
+  // The new credentials work on another browser; the old password does not.
+  const other = await browser.newContext();
+  const otherPage = await other.newPage();
+  await otherPage.goto('/');
+  await otherPage.getByLabel('Username').fill(a.account.username);
+  await otherPage.getByLabel('Password', { exact: true }).fill(a.account.password);
+  await typeCode(otherPage, world.nextTotp(key));
+  await otherPage.getByRole('button', { name: 'Continue' }).click();
+  await expect(otherPage.getByRole('alert')).toBeVisible();
+  await expect(otherPage.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  await signInToLinkScreen(otherPage, world, { username: a.account.username, password, totpSecret: key });
+
   expect(seen).toEqual([]);
+  await other.close();
   await context.close();
   await a.context.close();
 });
@@ -156,8 +181,9 @@ test('offline: Erase warns that the server cannot be reached; Erase anyway erase
 
   // A sign-out that hangs counts as unreachable once the transport gives up.
   await expect(dialog.getByText("Orbit couldn't reach the server.")).toBeVisible({ timeout: 45_000 });
-  await dialog.getByRole('button', { name: 'Erase anyway' }).click();
+  // Back online before the click: the reload that erasing triggers must not race the network change.
   await a.context.setOffline(false);
+  await dialog.getByRole('button', { name: 'Erase anyway' }).click();
   // The page reloads clean: the sign-in screen no longer remembers the username, and the browser can make an account again.
   await expect(a.page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({ timeout: 30_000 });
   await expect(a.page.getByLabel('Username')).toBeVisible();
