@@ -149,6 +149,17 @@ describe('link, new-device side', () => {
     await c.client.account.logout({ wipe: true });
   });
 
+  it('a payload with a malformed profile key is bad_response, nothing stored', async () => {
+    for (const profileKey of ['short', 7, toBase64Url(new Uint8Array(16))]) {
+      const c = await awaitingDevice();
+      const { code } = await c.client.link.request();
+      await postBundle(c, null, code, { ...(await goodPayload()), profileKey });
+      await rejectsWith(c.client.link.poll(), 'bad_response');
+      expect(Object.keys(await c.store.snapshot())).toEqual([keys.awaitingIdentity]);
+      await c.client.account.logout({ wipe: true });
+    }
+  });
+
   it('a payload for another username is bad_response', async () => {
     const c = await awaitingDevice();
     const { code } = await c.client.link.request();

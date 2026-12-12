@@ -142,6 +142,10 @@ export async function approveLink(core: Core, code: unknown): Promise<{ deviceId
     ownListVersion: account.ownListVersion ?? 0,
     backupVersion: account.backupVersion,
     contacts,
+    // The registered key only: the new device never replaces the account's single delivery token.
+    ...(account.profileKey !== undefined && account.deliveryTokenRegistered === true && account.rotationPending !== true
+      ? { profileKey: account.profileKey }
+      : {}),
   });
   await core.api.putLinkBundle(match.deviceId, sealLinkBundle(fromBase64Url(match.publicKey), normalized, plaintext));
   return { deviceId: match.deviceId };

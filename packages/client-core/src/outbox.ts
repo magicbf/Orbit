@@ -21,6 +21,7 @@ import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
 import { queueProfileKey } from './profile';
+import { acceptedRecord } from './requests';
 import {
   del,
   keys,
@@ -78,7 +79,11 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
   const { store } = core;
   const account = await requireSignedIn(store);
   if (to === account.username) throw new OrbitError('invalid_request');
-  const contact = (await readJson<ContactRecord>(store, keys.contact(to))) ?? newContact(to);
+  let contact = (await readJson<ContactRecord>(store, keys.contact(to))) ?? newContact(to);
+  // Nothing is sent to a blocked name; sending to a request accepts it first.
+  if (contact.state === 'blocked') throw new OrbitError('invalid_state');
+  const accepting = contact.state === 'request';
+  if (accepting) contact = acceptedRecord(contact, core.clock.now());
   const id = toBase64Url(randomBytes(CONTENT_ID_BYTES));
   const at = nextMessageAt(contact, core.clock.now());
   const message: MessageRecord = { v: 1, id, conversation: to, direction: 'out', body: text, at, status: 'queued', reason: null };
@@ -97,7 +102,9 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
   // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5).
   if (contact.profileKeySent !== true) queueProfileKey(core, to, ops, at - 1);
   ops.push(put(keys.contact(to), { ...contact, lastMessage: { at, id }, ...(contact.profileKeySent === true ? {} : { profileKeySent: true }) } satisfies ContactRecord));
+  if (accepting) ops.push(...(await backupDirtyOps(core)));
   await store.batch(ops);
+  if (accepting) core.events.emit('requestChanged', { username: to });
   return { id };
 }
 

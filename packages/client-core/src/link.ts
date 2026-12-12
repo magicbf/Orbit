@@ -33,6 +33,8 @@ export interface LinkPayload {
   /** The approver's backup version mark. */
   backupVersion: number;
   contacts: BackupContact[];
+  /** The account's profile key, when the approver has registered one: a new device must not replace it. */
+  profileKey?: string;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -67,7 +69,9 @@ function decodePayload(plain: Uint8Array): LinkPayload {
     throw new OrbitError('bad_response');
   }
   const contacts = parseBackupContacts(json['contacts']);
-  return { username, identityPrivateKey, backupKey, ownListVersion, backupVersion, contacts };
+  const profileKey = json['profileKey'];
+  if (profileKey !== undefined && !keyOfLength(profileKey, 32)) throw new OrbitError('bad_response');
+  return { username, identityPrivateKey, backupKey, ownListVersion, backupVersion, contacts, ...(profileKey === undefined ? {} : { profileKey }) };
 }
 
 /** The link payload as the new device decodes it (`decodePayload` is its inverse). */
@@ -135,6 +139,7 @@ export class LinkSession {
       backupVersion: payload.backupVersion,
       ownListVersion: list.version,
       contacts: payload.contacts,
+      ...(payload.profileKey === undefined ? {} : { profileKey: payload.profileKey }),
     });
     this.pending = null;
     // Publishes the list that adds this device; a failure here is resumed by `start()`.

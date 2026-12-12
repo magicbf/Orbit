@@ -418,8 +418,8 @@ async function textPlan(
 
 /**
  * A contact's profile key: stored on their record (pinning the sender's key on first sight, as a text does), with no
- * message and no event. A key other than the pin is held like any envelope. From an own device it is ignored (the
- * session advances, nothing else is written). The key is never logged.
+ * message and no event. A key other than the pin is held like any envelope. From an own device it replaces the
+ * account's profile key (already registered by the sender). The key is never logged.
  */
 async function profileKeyPlan(
   core: Core,
@@ -449,7 +449,17 @@ async function profileKeyPlan(
   const seenKey = keys.seen(sender, id);
   if ((await store.get(seenKey)) !== undefined) return duplicate(sessionOps);
   const ops = [...sessionOps, put(seenKey, { t: now } satisfies SeenRecord)];
-  if (contact === undefined) return { outcome: 'stored', ops, contacts: [], after: nothing };
+  if (contact === undefined) {
+    // Another device of this account rotated the key: it registered the token, so this device only adopts the key. Any
+    // rotation of our own that is still pending is superseded.
+    const { rotationPending: _superseded, ...rest } = account;
+    return {
+      outcome: 'stored',
+      ops: [...ops, put(keys.account, { ...rest, profileKey: key, deliveryTokenRegistered: true, profileKeyShared: true } satisfies AccountRecord)],
+      contacts: [],
+      after: nothing,
+    };
+  }
   const updated: ContactRecord = { ...contact, profileKey: key };
   if (updated.identityKey === null) {
     updated.identityKey = remoteKeyText;

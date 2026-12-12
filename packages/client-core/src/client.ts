@@ -11,6 +11,7 @@ import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
+import { acceptRequest, blockContact, blockedNames, deleteRequest, listRequests, unblockContact } from './requests';
 import { ensureProfileKey } from './profile';
 import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
@@ -141,6 +142,31 @@ export interface OrbitClient {
     status(username: string): Promise<IdentityStatus>;
     accept(username: string, o?: { expectedKey?: string }): Promise<void>;
     reject(username: string): Promise<void>;
+  };
+  /**
+   * Message requests (spec 6.7): first messages from names that are not contacts, held until a decision.
+   * - `list`: open requests with at least one message, newest first (a request that only sent a profile key is not shown).
+   * - `accept`: the sender becomes a trusted contact (its messages become a conversation) and our profile key is queued
+   *   to it; `requestChanged` is emitted. Sending to a request accepts it first.
+   * - `delete`: forgets the request, its sessions and messages; a later message is a new request.
+   * `accept` and `delete` reject with `invalid_state` unless `username` is an open request, `invalid_request` for a bad name.
+   */
+  requests: {
+    list(): Promise<{ username: string; count: number; last: Message | null }[]>;
+    accept(username: string): Promise<void>;
+    delete(username: string): Promise<void>;
+  };
+  /**
+   * - `block`: a request, trusted or changed contact (or a name with no record) is kept as its pin only, with its sessions,
+   *   messages, held envelopes, queued sends and profile key deleted; then our profile key is rotated, so that the
+   *   blocked name cannot keep sending sealed. Blocked names are dropped on receive. `invalid_request` for the own name.
+   * - `unblock`: deletes the record of a blocked name (`invalid_state` for any other).
+   * - `blocked`: the blocked usernames.
+   */
+  contacts: {
+    block(username: string): Promise<void>;
+    unblock(username: string): Promise<void>;
+    blocked(): Promise<string[]>;
   };
   /**
    * The account's own device list (the low-level operations plan 06 builds on). Every list read is verified with the
@@ -418,6 +444,36 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         const u = identityName(username);
         await serial(() => rejectIdentity(core, u));
       },
+    },
+    requests: {
+      list: () => serial(() => listRequests(core)),
+      accept: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => acceptRequest(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+      delete: async (username) => {
+        const u = identityName(username);
+        await serial(() => deleteRequest(core, u));
+      },
+    },
+    contacts: {
+      block: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => blockContact(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+      unblock: async (username) => {
+        const u = identityName(username);
+        await serial(() => unblockContact(core, u));
+      },
+      blocked: () => serial(() => blockedNames(core)),
     },
     devices: {
       list: async () => {

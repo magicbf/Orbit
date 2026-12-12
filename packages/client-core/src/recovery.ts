@@ -52,7 +52,15 @@ function backupKeyOf(recoveryCode: string): Bytes {
 export async function storeRestoredAccount(
   core: Core,
   awaiting: AwaitingIdentityRecord,
-  r: { identityPrivateKey: string; backupKey: string | null; backupVersion: number; ownListVersion: number; contacts: BackupContact[] },
+  r: {
+    identityPrivateKey: string;
+    backupKey: string | null;
+    backupVersion: number;
+    ownListVersion: number;
+    contacts: BackupContact[];
+    /** The account's registered profile key (a linked device): kept as it is, neither registered again nor shared again. */
+    profileKey?: string;
+  },
 ): Promise<void> {
   const identity = identityFromPrivateKey(fromBase64Url(r.identityPrivateKey));
   const now = core.clock.now();
@@ -70,8 +78,10 @@ export async function storeRestoredAccount(
     backupVersion: r.backupVersion,
     ownListVersion: r.ownListVersion,
     ...(r.backupKey === null ? {} : { backupKey: r.backupKey }),
-    // The server holds no delivery token for a restored account (spec 6.1); the next start registers one.
-    deliveryTokenRegistered: false,
+    // A restored account has no delivery token on the server (spec 6.1): the next start registers one. A linked device
+    // is handed the registered key, so that it never replaces the account's single token.
+    deliveryTokenRegistered: r.profileKey !== undefined,
+    ...(r.profileKey === undefined ? {} : { profileKey: r.profileKey, profileKeyShared: true }),
   };
   await core.store.batch([
     put(keys.account, account),
