@@ -209,6 +209,17 @@ describe('recovery-code reset', () => {
       expect(res.body.deviceId).toBe(s.nextDeviceId);
     });
 
+    it('clears the delivery token hash', async () => {
+      const { app, clock, t1 } = await aliceWithTwoDevices();
+      const put = await http(app).put('/v1/account/delivery-token', { token: b(randomBytes(16)) }, t1);
+      expect(put.status).toBe(204);
+      const s = await started(app);
+      clock.advance(STEP_MS);
+      expect((await finish(app, finishBody(s, clock, {}, s.nextDeviceId))).status).toBe(200);
+      const { rows } = await db.pool.query('SELECT delivery_token_hash FROM accounts');
+      expect(rows[0].delivery_token_hash).toBeNull();
+    });
+
     it('resets the password and authenticator and ends every old session', async () => {
       const { app, clock, t1, t2, oldSecret } = await aliceWithTwoDevices();
       const payload = randomBytes(48);

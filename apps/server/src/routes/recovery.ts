@@ -254,7 +254,8 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
             `UPDATE accounts SET salt = $2, password_verifier = $3, kdf_salt = $4, kdf_ops = $5, kdf_mem = $6,
                     totp_secret_enc = pending_totp_secret_enc, pending_totp_secret_enc = NULL,
                     device_list_version = $7, device_list_ids = $8, device_list_signature = $9,
-                    backup = $10, backup_version = backup_version + 1
+                    backup = $10, backup_version = backup_version + 1,
+                    delivery_token_hash = NULL
               WHERE id = $1`,
             [
               account.id,

@@ -29,6 +29,7 @@ describe('loadConfig', () => {
       sendsPerAccountPerMinute: 120,
       sendRecipientsPerAccountPerHour: 50,
       linkPerAccountPerHour: 30,
+      deliveryTokenPerAccountPerHour: 10,
     });
     expect(c.queueMaxPerDevice).toBe(5000);
     expect(c.ws).toEqual({ ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: 30000 });
@@ -67,6 +68,7 @@ describe('loadConfig', () => {
       ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE: '14',
       ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR: '15',
       ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR: '20',
+      ORBIT_LIMIT_DELIVERY_TOKEN_PER_ACCOUNT_PER_HOUR: '21',
       ORBIT_QUEUE_MAX_PER_DEVICE: '16',
       ORBIT_WS_ACK_WINDOW: '1000',
       ORBIT_WS_AUTH_TIMEOUT_MS: '18',
@@ -78,6 +80,7 @@ describe('loadConfig', () => {
     expect(c.limits.sendsPerAccountPerMinute).toBe(14);
     expect(c.limits.sendRecipientsPerAccountPerHour).toBe(15);
     expect(c.limits.linkPerAccountPerHour).toBe(20);
+    expect(c.limits.deliveryTokenPerAccountPerHour).toBe(21);
     expect(c.queueMaxPerDevice).toBe(16);
     expect(c.ws).toEqual({ ackWindow: 1000, authTimeoutMs: 18, pingIntervalMs: 19 });
   });
@@ -89,6 +92,7 @@ describe('loadConfig', () => {
     'ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE',
     'ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR',
     'ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR',
+    'ORBIT_LIMIT_DELIVERY_TOKEN_PER_ACCOUNT_PER_HOUR',
     'ORBIT_QUEUE_MAX_PER_DEVICE',
     'ORBIT_WS_ACK_WINDOW',
     'ORBIT_WS_AUTH_TIMEOUT_MS',
