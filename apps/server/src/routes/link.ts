@@ -51,10 +51,12 @@ export async function registerLinkRoutes(app: FastifyInstance): Promise<void> {
         if (ctx.linkAccountLimiter.isLimited(accountId)) {
           throw new ApiError('rate_limited', ctx.linkAccountLimiter.retryAfterSeconds(accountId));
         }
-        // Open requests other than this device's own, which the new one replaces.
+        // Open requests other than this device's own, which the new one replaces. A request of a device the
+        // list names already is spent: it neither counts nor shows.
         const open = await tx.query(
           `SELECT expires_at FROM link_requests
             WHERE account_id = $1 AND device_id <> $2 AND expires_at > $3
+              AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = $1 AND link_requests.device_id = ANY(a.device_list_ids))
             ORDER BY expires_at`,
           [accountId, deviceId, now],
         );
@@ -82,6 +84,7 @@ export async function registerLinkRoutes(app: FastifyInstance): Promise<void> {
     const { rows } = await ctx.pool.query(
       `SELECT device_id, public_key, mac, created_at FROM link_requests
         WHERE account_id = $1 AND expires_at > $2
+          AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = $1 AND link_requests.device_id = ANY(a.device_list_ids))
         ORDER BY created_at, device_id`,
       [accountId, ctx.now()],
     );

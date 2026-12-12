@@ -8,7 +8,7 @@ import { sweepExpiredLinkRequests } from '../src/accounts';
 import { createInlineHasher } from '../src/hasher';
 import { FakeClock } from './helpers/clock';
 import { testConfig } from './helpers/config';
-import { login, makeFixture, signUp, type Fixture } from './helpers/fixture';
+import { login, makeFixture, signUp, signedListWire, type Fixture } from './helpers/fixture';
 import { http } from './helpers/http';
 import { createTestDatabase, type TestDatabase } from './helpers/testdb';
 
@@ -215,6 +215,18 @@ describe('link mailbox', () => {
     const res = await c.post('/v1/link/requests', reqBody(), second.body.token);
     expect(res.status).toBe(429);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('a request of a device the list names is neither shown nor counted toward the cap', async () => {
+    const { app, listed, tokens } = await aliceWith(6);
+    const c = http(app);
+    for (const t of tokens.slice(0, 5)) expect((await c.post('/v1/link/requests', reqBody(), t)).status).toBe(204);
+    // The list now names device 2 (the first of the five): its request is spent.
+    expect((await c.put('/v1/device-list', signedListWire(alice, 2, [1, 2]), listed)).status).toBe(200);
+    const shown = (await c.get('/v1/link/requests', undefined, listed)).body.requests.map((r: { deviceId: number }) => r.deviceId);
+    expect(shown).toEqual([3, 4, 5, 6]);
+    // Four open requests count: a fifth (device 7) is accepted.
+    expect((await c.post('/v1/link/requests', reqBody(), tokens[5])).status).toBe(204);
   });
 
   it('removes the request with its device', async () => {

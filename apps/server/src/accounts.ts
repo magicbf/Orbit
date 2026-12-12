@@ -140,8 +140,16 @@ export async function sweepExpiredPending(pool: Pool, nowMs: number): Promise<nu
 
 /** Deletes link requests (and any bundle) whose lifetime has ended; returns how many. */
 export async function sweepExpiredLinkRequests(pool: Pool, nowMs: number): Promise<number> {
-  const res = await pool.query('DELETE FROM link_requests WHERE expires_at <= $1', [nowMs]);
-  return res.rowCount ?? 0;
+  return withTx(pool, async (tx) => {
+    // Take the rows in (account, device) order first, the order the cascade of the unlisted-device sweep deletes
+    // them in, so two sweeps cannot each hold a row the other wants next.
+    await tx.query(
+      `SELECT 1 FROM link_requests WHERE expires_at <= $1 ORDER BY account_id, device_id FOR UPDATE`,
+      [nowMs],
+    );
+    const res = await tx.query('DELETE FROM link_requests WHERE expires_at <= $1', [nowMs]);
+    return res.rowCount ?? 0;
+  });
 }
 
 /**
