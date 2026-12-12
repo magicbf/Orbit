@@ -133,7 +133,10 @@ describe('scenario', () => {
     expect(blocked[0]!.profileKey).toBeUndefined();
     expect(blocked[0]!.verified).toBeUndefined();
     await b.client.send(a.username, 'still there?');
-    await expect.poll(async () => (await b.client.messages(a.username)).at(-1)?.status, WAIT).toBeDefined();
+    // The send reached the server (sealed 401, then authenticated fallback) and a's queue has been drained and acknowledged.
+    await expect.poll(async () => (await b.client.messages(a.username)).at(-1)?.status, WAIT).toBe('sent');
+    await expect.poll(() => world.queued(a), WAIT).toEqual([]);
+    await a.core.queue.idle();
     expect(await a.client.requests.list()).toEqual([]);
     expect((await contactOfB())!.state).toBe('blocked');
     for (const c of [a, b]) await c.client.stop();
