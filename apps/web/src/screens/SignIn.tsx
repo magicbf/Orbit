@@ -14,6 +14,7 @@ const SIGNED_OUT_TEXT: Record<NonNullable<SessionState['signedOutReason']>, stri
   revoked: 'This device was signed out from another device. Sign in again to continue.',
   replaced: 'You were signed out. Sign in again to continue.',
   signed_out: 'You were signed out. Sign in again to continue.',
+  link_expired: "This browser wasn't linked in time. Sign in again to get a new code.",
 };
 
 /**

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type JSX } from 'react';
+import { LIMITS } from '@orbit/protocol';
 import { describeError } from '../app/errors';
 import { useSession } from '../app/hooks';
 import { Button } from '../ui/Button';
@@ -7,6 +8,8 @@ import { StateScreen } from './StateScreen';
 
 /** How often the approval is looked for while the screen is visible. */
 const POLL_MS = 2500;
+/** A new code is asked for at nine tenths of the request's life, so the one on screen never runs out. */
+const REFRESH_MS = Math.floor(LIMITS.linkTtlMs * 0.9);
 
 /** `entering_failed`: the identity arrived (linked or restored) but the session could not read the account yet. */
 type Stage = 'requesting' | 'ready' | 'request_failed' | 'stalled' | 'entering_failed';
@@ -38,6 +41,8 @@ export function LinkThisBrowser(): JSX.Element {
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(false);
+  // The code on screen was replaced by a newer one (announced politely).
+  const [renewed, setRenewed] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -56,26 +61,53 @@ export function LinkThisBrowser(): JSX.Element {
     titleRef.current?.focus();
   }, []);
 
-  // One link request per attempt; leaving (or asking again) forgets it.
+  // One link request per attempt, renewed before it expires; leaving (or asking again) forgets it.
   useEffect(() => {
     let current = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let requestedAt = 0;
     setStage('requesting');
     setCode(null);
     setError(null);
-    session.client.link.request().then(
-      (r) => {
+    setRenewed(false);
+    const failed = (err: unknown): void => {
+      if (!current) return;
+      setError(describeError(err));
+      setStage('request_failed');
+    };
+    const arm = (): void => {
+      requestedAt = Date.now();
+      clearTimeout(timer);
+      timer = setTimeout(renew, REFRESH_MS);
+    };
+    const renew = (): void => {
+      // A restore or sign-out in flight owns the client: look again soon.
+      if (working.current) {
+        timer = setTimeout(renew, POLL_MS);
+        return;
+      }
+      session.client.link.request().then((r) => {
         if (!current) return;
         setCode(r.code);
-        setStage('ready');
-      },
-      (err: unknown) => {
-        if (!current) return;
-        setError(describeError(err));
-        setStage('request_failed');
-      },
-    );
+        setRenewed(true);
+        arm();
+      }, failed);
+    };
+    // A page that was asleep may have outlived the request: renew as soon as it shows again.
+    const onShown = (): void => {
+      if (current && requestedAt > 0 && document.visibilityState === 'visible' && Date.now() - requestedAt >= REFRESH_MS) renew();
+    };
+    document.addEventListener('visibilitychange', onShown);
+    session.client.link.request().then((r) => {
+      if (!current) return;
+      setCode(r.code);
+      setStage('ready');
+      arm();
+    }, failed);
     return () => {
       current = false;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onShown);
       session.client.link.cancel();
     };
   }, [session, attempt]);
@@ -266,7 +298,14 @@ export function LinkThisBrowser(): JSX.Element {
               <span aria-hidden="true">{code}</span>
             </div>
           )}
-          {stage === 'ready' ? <p role="status">Waiting for approval…</p> : null}
+          {stage === 'ready' ? (
+            <p role="status" aria-live="polite">
+              Waiting for approval…{renewed ? ' This code was replaced by a new one; use the one shown now.' : ''}
+            </p>
+          ) : null}
+          {stage === 'ready' ? (
+            <p className="state-screen__note">The code changes every few minutes. If no device approves within an hour, this browser is signed out and you have to sign in again.</p>
+          ) : null}
           {stage === 'request_failed' ? (
             <Button variant="primary" onClick={() => setAttempt((n) => n + 1)}>
               Try again

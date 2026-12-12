@@ -1,5 +1,6 @@
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { LIMITS } from '@orbit/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_TEXTS } from '../src/app/errors';
 import { AppRoutes } from '../src/app/routes';
@@ -8,6 +9,7 @@ import { renderWithSession, type RenderWithSessionOptions } from '../src/test-su
 
 const CODE = 'K7M2-QX4P-9WND';
 const POLL_MS = 2500;
+const REFRESH_MS = Math.floor(LIMITS.linkTtlMs * 0.9);
 
 afterEach(() => {
   vi.useRealTimers();
@@ -113,6 +115,37 @@ describe('Link this browser', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Get a new code' }));
     expect(methods(failed.client).filter((m) => m === 'link.request')).toHaveLength(2);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('asks for a fresh code before the request expires, announces it, and keeps polling the new one', async () => {
+    vi.useFakeTimers();
+    const client = new FakeClient({ username: 'maya', state: 'awaiting_identity' });
+    const { session } = await open({ client });
+    client.scriptLinkCode('WXYZ-1234-ABCD');
+    await tick(0);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(REFRESH_MS).toBeLessThan(LIMITS.linkTtlMs);
+    await tick(REFRESH_MS - 1);
+    expect(methods(client).filter((m) => m === 'link.request')).toHaveLength(1);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    const pollsBefore = methods(client).filter((m) => m === 'link.poll').length;
+    await tick(1);
+    expect(methods(client).filter((m) => m === 'link.request')).toHaveLength(2);
+    expect(screen.getByText('WXYZ-1234-ABCD')).toBeInTheDocument();
+    expect(screen.queryByText(CODE)).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/replaced by a new one/);
+    expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
+    // Polling went on meanwhile and goes on with the new code.
+    expect(pollsBefore).toBeGreaterThan(10);
+    client.scriptLinkPoll('linked');
+    await tick(POLL_MS);
+    expect(session.getSnapshot().phase).toBe('signed_in');
+  });
+
+  it('says that an hour without approval signs this browser out', async () => {
+    await open();
+    await screen.findByText(CODE);
+    expect(screen.getByText(/within an hour, this browser is signed out/)).toBeInTheDocument();
   });
 
   it('the recovery code field restores: a wrong code shows the copy and keeps focus, the right one boots in', async () => {

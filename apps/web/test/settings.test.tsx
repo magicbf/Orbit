@@ -303,6 +303,27 @@ describe('settings: contact backup', () => {
     expect(screen.getByText('The recovery code changed on another device.')).toBeInTheDocument();
   });
 
+  it('asks the server on mount: a key another device outdated shows as off', async () => {
+    const { client } = await showWith((c) => c.scriptCheckBackup({ state: 'off', reason: 'key_outdated' }));
+    expect(client.calls.map((c) => c.method)).toContain('account.checkBackup');
+    expect(screen.getByText('Contact backup: off')).toBeInTheDocument();
+    expect(screen.getByText('The recovery code changed on another device.')).toBeInTheDocument();
+  });
+
+  it('with an outdated key the new-code panel warns about the contacts of the old backup', async () => {
+    const user = userEvent.setup();
+    await showWith((c) => c.scriptBackup({ state: 'off', reason: 'key_outdated' }));
+    await user.click(screen.getByRole('button', { name: 'Make a new recovery code' }));
+    expect(screen.getByText("Contacts saved only in the old backup won't be kept. Enter your current recovery code first to keep them.")).toBeInTheDocument();
+  });
+
+  it('with a current key the new-code panel has no such warning', async () => {
+    const user = userEvent.setup();
+    await showWith();
+    await user.click(screen.getByRole('button', { name: 'Make a new recovery code' }));
+    expect(screen.queryByText(/won't be kept/)).toBeNull();
+  });
+
   it('a wrong recovery code shows the error and keeps it off; the right one turns the backup on and clears the field', async () => {
     const user = userEvent.setup();
     const { client } = await showWith((c) => c.scriptBackup({ state: 'off', reason: 'no_key' }));

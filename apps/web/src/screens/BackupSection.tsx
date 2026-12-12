@@ -6,7 +6,7 @@ import { Button } from '../ui/Button';
 import { TextField } from '../ui/TextField';
 import { RecoveryCodeBlock } from './create/RecoveryCodeBlock';
 
-type Backup = Awaited<ReturnType<OrbitClient['account']['backupState']>>;
+type Backup = Awaited<ReturnType<OrbitClient['account']['checkBackup']>>;
 type Load = { kind: 'loading' } | { kind: 'failed'; text: string } | { kind: 'ready'; backup: Backup };
 type Panel = 'none' | 'enter' | 'new';
 
@@ -16,7 +16,8 @@ const REASONS: Record<'no_key' | 'key_outdated', string> = {
 };
 
 /**
- * Settings: whether this browser keeps the account's contact backup up to date (client-core `backupState`), with
+ * Settings: whether this browser keeps the account's contact backup up to date (client-core `checkBackup`, which asks the
+ * server whether the stored key still opens the backup, so a code changed on another device shows at once), with
  * "Enter your recovery code" (turns it on again) and "Make a new recovery code" (password, then the code once). The
  * codes and the password are read from uncontrolled fields at submit and never kept.
  */
@@ -29,7 +30,7 @@ export function BackupSection(): JSX.Element {
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
-      const backup = await client.account.backupState();
+      const backup = await client.account.checkBackup();
       if (alive.current) setLoad({ kind: 'ready', backup });
     } catch (e) {
       if (alive.current) setLoad({ kind: 'failed', text: describeError(e) });
@@ -75,7 +76,7 @@ export function BackupSection(): JSX.Element {
           ) : panel === 'enter' ? (
             <EnterCode onCancel={() => setPanel('none')} onDone={done} />
           ) : (
-            <NewCode onClose={done} onCancel={() => setPanel('none')} />
+            <NewCode onClose={done} onCancel={() => setPanel('none')} outdated={load.backup.state === 'off' && load.backup.reason === 'key_outdated'} />
           )}
         </>
       )}
@@ -149,7 +150,7 @@ function EnterCode({ onCancel, onDone }: { onCancel(): void; onDone(): void }): 
 }
 
 /** Password first; then the new code, once, with the "stored" check. The code goes when this unmounts. */
-function NewCode({ onClose, onCancel }: { onClose(): void; onCancel(): void }): JSX.Element {
+function NewCode({ onClose, onCancel, outdated }: { onClose(): void; onCancel(): void; outdated: boolean }): JSX.Element {
   const { client } = useSession();
   const { username } = useSessionState();
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -214,6 +215,11 @@ function NewCode({ onClose, onCancel }: { onClose(): void; onCancel(): void }): 
 
   return (
     <form className="settings__form" onSubmit={submit}>
+      {outdated ? (
+        <p className="settings__hint settings__hint--warn">
+          Contacts saved only in the old backup won&apos;t be kept. Enter your current recovery code first to keep them.
+        </p>
+      ) : null}
       <TextField
         ref={passwordRef}
         label="Your password"

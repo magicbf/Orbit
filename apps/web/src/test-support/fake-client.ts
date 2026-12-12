@@ -35,6 +35,7 @@ export type FakeMethod =
   | 'account.recoverFinish'
   | 'account.enableBackup'
   | 'account.backupState'
+  | 'account.checkBackup'
   | 'account.newRecoveryCode'
   | 'start'
   | 'stop'
@@ -194,6 +195,8 @@ export class FakeClient implements OrbitClient {
   private logoutServer = true;
   private recovering: { username: string } | null = null;
   private linkCode = DEFAULT_LINK_CODE;
+  private linkCodes: string[] = [];
+  private checked: BackupState | null = null;
   /** A link request is open (`request` without `poll` having linked, and without `cancel`). */
   private linkOpen = false;
   private pollScript: LinkPollOutcome[] = [];
@@ -246,9 +249,10 @@ export class FakeClient implements OrbitClient {
     this.loginSetupFailure = new OrbitError(code);
   }
 
-  /** The code `link.request` shows (default `ABCD-EFGH-JKMN`). */
-  scriptLinkCode(code: string): void {
-    this.linkCode = code;
+  /** The codes `link.request` shows, one per call; the last one repeats (default `ABCD-EFGH-JKMN`). */
+  scriptLinkCode(...codes: [string, ...string[]]): void {
+    this.linkCodes = [...codes];
+    this.linkCode = codes[0];
   }
 
   /** The answers of the next `link.poll` calls, in order; after them it answers `waiting`. Replaces earlier ones. */
@@ -269,6 +273,11 @@ export class FakeClient implements OrbitClient {
   /** What `backupState` reports until `enableBackup` succeeds (default on). */
   scriptBackup(state: BackupState): void {
     this.backup = state;
+  }
+
+  /** What `checkBackup` learns from the server: the backup state from then on (as client-core stores it). */
+  scriptCheckBackup(state: BackupState): void {
+    this.checked = state;
   }
 
   /** The code the next `newRecoveryCode` returns (and from then on the valid one). */
@@ -532,6 +541,12 @@ export class FakeClient implements OrbitClient {
       this.requireSignedIn();
       return this.backup;
     },
+    checkBackup: async () => {
+      this.call('account.checkBackup', []);
+      this.requireSignedIn();
+      if (this.checked !== null) this.backup = this.checked;
+      return this.backup;
+    },
     status: async () => {
       this.call('account.status', []);
       // account.ts `accountStatus`.
@@ -752,6 +767,8 @@ export class FakeClient implements OrbitClient {
       this.call('link.request', []);
       if (this.stored?.awaiting !== true) throw new OrbitError('invalid_state');
       this.linkOpen = true;
+      const next = this.linkCodes.shift();
+      if (next !== undefined) this.linkCode = next;
       return { code: this.linkCode };
     },
     poll: async () => {

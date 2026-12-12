@@ -305,6 +305,10 @@ describe('FakeClient: linking and recovery', () => {
     expect(await code(c.account.enableBackup({ recoveryCode: 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA' }))).toBe('invalid_recovery_code');
     await c.account.enableBackup({ recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' });
     expect(await c.account.backupState()).toEqual({ state: 'on' });
+    c.scriptCheckBackup({ state: 'off', reason: 'key_outdated' });
+    expect(await c.account.checkBackup()).toEqual({ state: 'off', reason: 'key_outdated' });
+    expect(await c.account.backupState()).toEqual({ state: 'off', reason: 'key_outdated' });
+    await c.account.enableBackup({ recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' });
 
     expect(await code(c.account.newRecoveryCode({ password: 'wrong' }))).toBe('invalid_credentials');
     c.scriptNewRecoveryCode('BBBB-BBBB-BBBB-BBBB-BBBB-BBBB');

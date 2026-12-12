@@ -21,7 +21,7 @@ export interface SessionState {
   connection: 'connecting' | 'online' | 'offline';
   conversations: ConversationView[];
   unreadTotal: number;
-  signedOutReason?: 'revoked' | 'replaced' | 'signed_out';
+  signedOutReason?: 'revoked' | 'replaced' | 'signed_out' | 'link_expired';
   unreadableReason?: 'missing_key' | 'decrypt_failed' | 'unavailable';
   /** Why the last `client.start()` was refused; absent once a start succeeds or the connection reports a state. */
   startError?: OrbitErrorCode;
@@ -483,7 +483,8 @@ export function createSession(deps: SessionDeps): Session {
     client.on('signedOut', () => {
       // client-core has already removed the session and stopped; stop() makes sure nothing runs on (idempotent).
       stopRetrying();
-      patch({ phase: 'signed_out', signedOutReason: 'revoked' });
+      // A browser still waiting for its identity was swept (nobody approved in time), not removed by another device.
+      patch({ phase: 'signed_out', signedOutReason: state.phase === 'awaiting_identity' ? 'link_expired' : 'revoked' });
       void client.stop().catch(() => {});
     }),
     client.on('replaced', () => {

@@ -280,6 +280,13 @@ describe('session', () => {
     expect((await t.client.account.status()).state).toBe('signed_out');
   });
 
+  it('a sign-out while awaiting the identity has its own reason (the sweep, not another device)', async () => {
+    const t = setup({ client: new FakeClient({ username: 'alice', state: 'awaiting_identity' }) });
+    await t.session.boot();
+    t.client.revoke();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_out', signedOutReason: 'link_expired' });
+  });
+
   it('replaced moves to other_tab', async () => {
     const t = setup();
     await t.session.boot();

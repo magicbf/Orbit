@@ -26,13 +26,19 @@ const row = (page: Page, name: string) => page.getByRole('link', { name: new Reg
 /** A fresh browser signs in as `account`, chooses "Use your recovery code instead" and restores with `code`. */
 async function restoreWithCode(browser: Browser, world: World, account: Account, code: string): Promise<{ page: Page; context: BrowserContext }> {
   const context = await browser.newContext();
-  const page = await context.newPage();
-  await signInToLinkScreen(page, world, account);
-  await page.getByRole('button', { name: 'Use your recovery code instead' }).click();
-  await page.getByLabel('Recovery code').fill(code);
-  await page.getByRole('button', { name: 'Restore' }).click();
-  await expect(page.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible({ timeout: 30_000 });
-  return { page, context };
+  try {
+    const page = await context.newPage();
+    await signInToLinkScreen(page, world, account);
+    await page.getByRole('button', { name: 'Use your recovery code instead' }).click();
+    await page.getByLabel('Recovery code').fill(code);
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await expect(page.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible({ timeout: 30_000 });
+    return { page, context };
+  } catch (e) {
+    // A browser that stays open would keep an awaiting client alive for the rest of the run.
+    await context.close();
+    throw e;
+  }
 }
 
 test('link: a new browser links from a signed-in device and receives later messages on both', async ({ browser, world }) => {
