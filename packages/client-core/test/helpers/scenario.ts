@@ -27,6 +27,7 @@ export function scenarioWorld(): Promise<World> {
       signupPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      sendTargetsPerAccountPerDay: unlimited,
       linkPerAccountPerHour: unlimited,
       deliveryTokenPerAccountPerHour: unlimited,
       sealedSendsPerIpPerHour: unlimited,

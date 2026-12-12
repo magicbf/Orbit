@@ -28,6 +28,7 @@ describe('loadConfig', () => {
       bundlesPerIpPerHour: 300,
       sendsPerAccountPerMinute: 120,
       sendRecipientsPerAccountPerHour: 50,
+      sendTargetsPerAccountPerDay: 20,
       linkPerAccountPerHour: 30,
       deliveryTokenPerAccountPerHour: 10,
       sealedSendsPerIpPerHour: 600,

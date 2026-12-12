@@ -180,8 +180,13 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
       // (nothing to deliver, so nothing learnt), which is why this runs lazily, at each point
       // where the outcome is known not to be one. A refused or already seen target records
       // nothing more (`admitDistinct`), so calling it again is harmless. The key is fixed-size.
+      // The daily limit (first contacts) is checked first so that a refusal by it records nothing
+      // in the hourly one.
       const admit = (): void => {
-        const wait = admitDistinct(ctx.sendPairs, ctx.sendRecipients, caller.accountId, pairKey(caller.accountId, nameKey(raw)));
+        const key = pairKey(caller.accountId, nameKey(raw));
+        const day = admitDistinct(ctx.sendTargetPairs, ctx.sendTargets, caller.accountId, key);
+        if (day > 0) throw new ApiError('rate_limited', day);
+        const wait = admitDistinct(ctx.sendPairs, ctx.sendRecipients, caller.accountId, key);
         if (wait > 0) throw new ApiError('rate_limited', wait);
       };
       await sendToUsername(ctx, req, caller, raw, req.body, admit);

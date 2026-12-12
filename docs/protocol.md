@@ -548,7 +548,7 @@ signs and hashes. This section gives the HTTP rules around them.
 
 ### 8.2 Routes
 
-18 routes (plan 03 adds three, §9.1). "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
+18 routes (plan 03 adds three, §9.1; plan 07 adds four, §8.2.1). "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
 Errors lists the codes the route can answer beyond the ones every route can: `invalid_request` for a body that
 fails validation, `too_large` over the body limit, and `internal` for a server fault (garbage input never causes
 one). A route marked hashing can also answer `busy` (§8.7), and a route marked limited can answer `rate_limited`.
@@ -577,6 +577,30 @@ one). A route marked hashing can also answer `busy` (§8.7), and a route marked 
 | `GET /v1/link/requests` | Bearer, listed device | none | `200 LinkRequestsResponse` (`requests: [{deviceId, publicKey, mac, createdAt}]`) | `invalid_credentials`, `forbidden` 403 (caller is not in the device list) |
 | `PUT /v1/link/requests/:deviceId/bundle` | Bearer, listed device | `PutLinkBundleRequest` (`bundle`, at most 1 MiB) | `204` | `invalid_credentials`, `forbidden` 403, `not_found` 404 (no unexpired request for that device), `too_large` 413 |
 | `GET /v1/link/bundle` | Bearer, the requesting device | none | `200 LinkBundleResponse` (`bundle`) | `invalid_credentials`, `not_found` 404 (no unexpired request, or no bundle yet) |
+
+#### 8.2.1 Plan 07 routes: delivery token, sealed routes, identity
+
+| Method and path | Auth | Request | Response | Errors |
+|---|---|---|---|---|
+| `PUT /v1/account/delivery-token` | Bearer | `PutDeliveryTokenRequest` (`token`: unpadded base64url of 16 bytes) | `204`; stores `SHA-256(token)` and replaces any earlier one at once | `invalid_credentials`, `rate_limited` (10 an hour per account) |
+| `POST /v1/sealed/messages/:username` | header `Orbit-Delivery-Token`, no `Authorization` | `SendMessagesRequest`, as `POST /v1/messages/:username` | `204` | `invalid_request` 400 (also any `Authorization` header), `bad_delivery_token` 401, `too_large` 413, `stale_device_list` 409, `queue_full` 429, `rate_limited` 429 |
+| `GET /v1/sealed/bundles/:username` | header `Orbit-Delivery-Token`, no `Authorization` | none | `200 BundleResponse`, consuming one-time prekeys as `GET /v1/bundles/:username` does | `invalid_request` 400, `bad_delivery_token` 401, `rate_limited` 429 |
+| `GET /v1/identity/:username` | Bearer | none | `200 IdentityResponse` (`identityKey`, `deviceList`): the key and signed list a bundle carries, with no prekey taken | `not_found` 404 (unknown, pending, retired or invalid name), `rate_limited` 429 |
+
+- The delivery token is derived by the client from its profile key (§4.11) and travels only in the
+  `Orbit-Delivery-Token` header, never in a URL. The server stores only its SHA-256 and never a sender for any send.
+  Deleting the account or a recovery reset clears the stored hash.
+- A sealed route refuses any request that carries an `Authorization` header with `400 invalid_request`, so a client
+  bug cannot link the two. A wrong, missing or malformed token, an unknown or invalid username and an account without
+  a token all answer the same `401 bad_delivery_token`; the hash is compared in constant time and the work is the same
+  whether or not the name exists.
+- Sealed limits key on the client address prefix and on the recipient account, never on a sender (§8.7). A wrong token
+  costs 10 units of the route's per-IP limit.
+- `GET /v1/identity/:username` charges the same buckets as `GET /v1/bundles/:username` (per account, per distinct
+  target, per IP prefix), so it cannot enumerate faster than bundle fetches; it is the check a client makes on a
+  stranger's first message. The client verifies the list as it verifies a bundle's (§10.3 steps 1 and 2).
+- The authenticated `POST /v1/messages/:username` also enforces a daily limit of distinct recipients (§8.7). A send
+  that would be a 21st distinct recipient in 24 hours is `429 rate_limited` with `Retry-After`.
 
 Notes on single routes:
 
@@ -635,6 +659,7 @@ Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
 | `bad_signature` | 422 | A prekey or device-list signature does not verify. |
 | `too_large` | 413 | Body over the limit. |
 | `rate_limited` | 429 | A limiter tripped. `Retry-After` is set. |
+| `bad_delivery_token` | 401 | Plan 07: a sealed route's token is wrong, missing or malformed, the name is unknown or invalid, or the account has no token. One answer for all of them (§8.2.1). |
 | `not_found` | 404 | Plan 03: no active account has this name (§9). Unknown, pending, retired and invalid names are the same answer. |
 | `queue_full` | 429 | Plan 03: a target device already holds the per-device maximum of queued envelopes (§9.3). No `Retry-After`. |
 | `busy` | 503 | The password-hashing queue is full, or its workers cannot start. |
@@ -747,6 +772,11 @@ Other stored values:
 | Password hashing | Pool of `worker_threads` (default the available parallelism capped at 4, at least 1), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
 | Pending account lifetime | 3 600 000 ms |
 | Link requests | 600 000 ms lifetime; at most 5 open per account (replacing a device's own request does not count, nor does the request of a device the signed list already names, which is also left out of `GET /v1/link/requests`) and 30 posted per rolling hour per account (`ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR`), both `429 rate_limited` with `Retry-After`. Bundle at most 1 048 576 bytes. |
+| Delivery token registration | 10 an hour per account (`ORBIT_LIMIT_DELIVERY_TOKEN_PER_ACCOUNT_PER_HOUR`) |
+| Sealed sends | 600 an hour per IP prefix (`ORBIT_LIMIT_SEALED_SENDS_PER_IP_PER_HOUR`); 1 000 an hour per recipient account (`ORBIT_LIMIT_SEALED_SENDS_PER_RECIPIENT_PER_HOUR`). A wrong token costs 10 units of the per-IP limit. |
+| Sealed bundle fetches | 120 an hour per IP prefix (`ORBIT_LIMIT_SEALED_BUNDLES_PER_IP_PER_HOUR`); a wrong token costs 10 units |
+| Identity lookups | Share the bundle fetch limits above (60 an hour and 30 distinct names an hour per account, 300 an hour per IP prefix) |
+| First-contact sends | 20 distinct recipient names in 24 hours per sender account on `POST /v1/messages/:username` (`ORBIT_LIMIT_SEND_TARGETS_PER_ACCOUNT_PER_DAY`), counted like the hourly distinct-recipient limit (a recipient already counted is free; a refused one records nothing). Sealed sends are not subject to it. |
 | Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
 
 ### 8.8 Device list semantics
@@ -1026,7 +1056,7 @@ deleted); `DELETE /v1/account` closes every socket of the account. The last two 
 | Envelope lifetime | 30 days (2 592 000 000 ms) from receipt on the server clock |
 | Queue per device | 5 000 envelopes (`ORBIT_QUEUE_MAX_PER_DEVICE`), then `429 queue_full` |
 | Bundle fetches | 60 an hour per caller account (`ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR`); 30 distinct target names an hour per caller account (`ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR`); 300 an hour per IP prefix (`ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR`) |
-| Sends | 120 a minute per sender account (`ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE`); 50 distinct recipient names an hour per sender account (`ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR`) |
+| Sends | 120 a minute per sender account (`ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE`); 50 distinct recipient names an hour per sender account (`ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR`); 20 distinct recipient names in 24 hours per sender account (`ORBIT_LIMIT_SEND_TARGETS_PER_ACCOUNT_PER_DAY`, plan 07, §8.7) |
 | WebSocket unacknowledged window | 100 (`ORBIT_WS_ACK_WINDOW`, 1 to 1000) |
 | WebSocket auth timeout | 5 000 ms (`ORBIT_WS_AUTH_TIMEOUT_MS`) |
 | WebSocket ping interval | 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`) |
@@ -1075,9 +1105,16 @@ envelopes or bodies, and close reasons are fixed words.
 
 ### 9.10 Known limitations (plan 03)
 
-1. **Authenticated sends reveal the sender to the server** until plan 07 adds the sealed-sender endpoint. The
-   envelope itself does not name the sender and the server stores no sender, but the request is made with the sender's
-   token and the limiters key on the sender's account.
+1. **Authenticated sends reveal the sender to the server; closed for contacts by plan 07.** A send to a contact whose
+   profile key the sender holds goes to `POST /v1/sealed/messages/:username` (§8.2.1) with no credentials, and the
+   server stores no sender and keys no limiter on one. Authenticated sends remain, by design, for a first contact (a
+   recipient whose profile key the sender does not hold) and as the fallback when a sealed send is refused with
+   `401 bad_delivery_token`; those reveal the sender to the server, which bounds them with the daily distinct-recipient
+   limit (§8.7).
+   **Network correlation is not closed.** The server still sees the client address and the timing of every request. A
+   sync leg (the copy for the sender's own other devices, sealed with the own account's delivery token) is sent right
+   after the main send from the same address, so a server that observes both can link a sealed send to the sender's
+   account. Plan 07 adds no batching or jitter, and the server keeps no IP logs.
 2. **A retried send can duplicate an envelope.** There are no idempotency keys; the ratchet rejects the copy.
 3. **Bundle fetch tells an authenticated caller whether a username exists** (`200` or `404`), as does a send. Both
    are rate limited (§9.7), which bounds enumeration but does not prevent it.

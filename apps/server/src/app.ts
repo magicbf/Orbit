@@ -22,6 +22,7 @@ import { registerBundleRoutes } from './routes/bundles';
 import { registerLinkRoutes } from './routes/link';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerKeyRoutes } from './routes/keys';
+import { registerIdentityRoutes } from './routes/identity';
 import { registerMessageRoutes } from './routes/messages';
 import { registerRecoveryRoutes } from './routes/recovery';
 import { registerSealedRoutes } from './routes/sealed';
@@ -262,6 +263,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await registerDeviceRoutes(app);
   await registerKeyRoutes(app);
   await registerBundleRoutes(app);
+  await registerIdentityRoutes(app);
   await registerMessageRoutes(app);
   await registerSealedRoutes(app);
   await registerWsRoutes(app);

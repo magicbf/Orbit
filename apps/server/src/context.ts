@@ -27,6 +27,9 @@ export interface AppContext {
   /** Distinct (caller, recipient) send pairs seen this hour; always `max: 1`, used with `sendRecipients`. */
   sendPairs: SlidingWindowCounter;
   sendRecipients: SlidingWindowCounter;
+  /** Distinct (caller, recipient) send pairs seen this day; always `max: 1`, used with `sendTargets`. */
+  sendTargetPairs: SlidingWindowCounter;
+  sendTargets: SlidingWindowCounter;
   linkAccountLimiter: SlidingWindowCounter;
   deliveryTokenLimiter: SlidingWindowCounter;
   sealedSendIpLimiter: SlidingWindowCounter;
@@ -46,6 +49,7 @@ export interface AppDeps {
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 /** Bound on distinct keys per limiter; a full map sweeps every key on insert, so keep it moderate. */
 const MAX_KEYS = 10_000;
 
@@ -100,6 +104,8 @@ export function createContext(deps: AppDeps): AppContext {
     sendAccountLimiter: counter(limits.sendsPerAccountPerMinute, MINUTE_MS),
     sendPairs: counter(1, HOUR_MS),
     sendRecipients: counter(limits.sendRecipientsPerAccountPerHour, HOUR_MS),
+    sendTargetPairs: counter(1, DAY_MS),
+    sendTargets: counter(limits.sendTargetsPerAccountPerDay, DAY_MS),
     linkAccountLimiter: counter(limits.linkPerAccountPerHour, HOUR_MS),
     deliveryTokenLimiter: counter(limits.deliveryTokenPerAccountPerHour, HOUR_MS),
     sealedSendIpLimiter: counter(limits.sealedSendsPerIpPerHour, HOUR_MS),
