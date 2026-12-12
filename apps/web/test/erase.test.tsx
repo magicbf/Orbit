@@ -46,7 +46,7 @@ describe('erase dialog', () => {
   it('is an accessible modal with the warning', async () => {
     const { dialog } = await openDialog();
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(dialog).toHaveAccessibleDescription(/cannot be signed into again until account recovery exists/);
+    expect(dialog).toHaveAccessibleDescription(/recovery code can restore the account and your contacts, but not your messages/);
     expect(dialog).toHaveTextContent('contacts and messages');
   });
 

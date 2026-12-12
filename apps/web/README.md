@@ -1,21 +1,33 @@
 # @orbit/web
 
 The browser client of Orbit, an end-to-end encrypted messenger: a React single-page app, built with Vite, that runs
-`@orbit/client-core` in the browser and installs as a PWA. It is a beta: it signs you up, signs you in and lets you
-exchange one-to-one text messages with the real Orbit server. It is built from static files only.
+`@orbit/client-core` in the browser and installs as a PWA. It is a beta: it signs you up, signs you in, links more
+browsers, recovers an account and lets you exchange one-to-one text messages with the real Orbit server. It is built from static files only.
 
 ## What the beta is and is not
 
 Included: sign-up in three steps (account, authenticator with QR code and manual key, one-time recovery code), sign-in
 with password and 6-digit code, a chat list with local search and unread badges, conversations with delivery state and
 retry or discard of failed messages, new chat by username, contact details with the pinned-key state, the changed-key
-decision (accept or reject), the device list (remove another device), settings (appearance, sign out, erase this
-browser), connection state, and a light and a dark theme.
+decision (accept or reject), the device list (remove another device, link a new browser), settings (appearance, sign
+out, contact backup and recovery code, erase this browser), connection state, and a light and a dark theme.
+
+Linking and recovery:
+
+- **Link this browser.** Signing in on a browser that does not hold the account's identity shows a link code
+  (`XXXX-XXXX-XXXX`). On a signed-in device, Devices has a "Link a device" form: type the code there and the new
+  browser finishes on its own. A device that has not joined yet reads "Waiting to link". The same screen offers "Use your
+  recovery code instead".
+- **Recover** (`/recover`, linked from sign-in as "Forgot your password or lost your authenticator?"): the recovery code,
+  then a new authenticator and password, then the account opens. Every other device is signed out.
+- **Settings, Contact backup.** Shows whether this browser keeps the contact backup up to date; "Enter your recovery
+  code" turns it on again and "Make a new recovery code" shows the new code once.
+- **Erase** warns when the server cannot be reached ("Erase anyway" or "Cancel"); the browser then stays in the device
+  list until it is removed from another device. The recovery code restores the account and its contacts, not messages.
 
 Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): message requests, safety codes,
 read receipts, typing indicators, photos and files, groups, disappearing messages, push notifications, native apps,
-linking a second device, signing in with the recovery code, change password, backup and recovery-code regeneration, an
-emoji picker, search inside messages, display names and avatars (initials only). Their controls are not shown at all.
+change password, an emoji picker, search inside messages, display names and avatars (initials only). Their controls are not shown at all.
 Navigation is Chats, Devices and Settings.
 
 ## Run it

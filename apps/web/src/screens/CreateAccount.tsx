@@ -44,8 +44,8 @@ function AccountExists({ username }: { username: string }): JSX.Element {
       </p>
       <p>
         Orbit keeps one account per browser profile, so a new account can be created here only after erasing this one.
-        Erasing removes its keys, contacts and messages from this browser, and it cannot be signed into again until
-        account recovery exists.
+        Erasing removes its keys, contacts and messages from this browser. Your recovery code can restore the account
+        and your contacts here later, but not your messages.
       </p>
       <div className="create__actions">
         <Link className={buttonClass({ variant: 'primary', block: true })} to="/">
