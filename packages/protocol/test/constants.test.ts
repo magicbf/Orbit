@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_STATUS, LIMITS, WS_CLOSE, normalizeUsername, type ErrorCode } from '../src/index';
+import { DELIVERY_TOKEN_HEADER, ERROR_STATUS, LIMITS, WS_CLOSE, normalizeUsername, type ErrorCode } from '../src/index';
 
 describe('normalizeUsername', () => {
   it('lowercases a valid username', () => {
@@ -57,8 +57,15 @@ describe('ERROR_STATUS', () => {
       internal: 500,
       not_found: 404,
       queue_full: 429,
+      bad_delivery_token: 401,
     };
     expect(ERROR_STATUS).toEqual(expected);
+  });
+});
+
+describe('DELIVERY_TOKEN_HEADER', () => {
+  it('is lowercase', () => {
+    expect(DELIVERY_TOKEN_HEADER).toBe('orbit-delivery-token');
   });
 });
 
@@ -84,6 +91,7 @@ describe('LIMITS', () => {
       maxLinkBundleBytes: 1048576,
       linkTtlMs: 600000,
       maxOpenLinkRequests: 5,
+      deliveryTokenBytes: 16,
     });
   });
 });

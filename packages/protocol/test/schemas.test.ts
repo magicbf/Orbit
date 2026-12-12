@@ -165,6 +165,22 @@ describe('other request schemas', () => {
   });
 });
 
+describe('schemas.putDeliveryToken', () => {
+  const validate = ajv.compile(schemas.putDeliveryToken);
+
+  it('accepts a 16-byte token and rejects 15 or 17 bytes', () => {
+    expect(validate({ token: b(22) })).toBe(true);
+    expect(validate({ token: b(20) })).toBe(false);
+    expect(validate({ token: b(23) })).toBe(false);
+  });
+
+  it('rejects an extra property, a missing token and bad characters', () => {
+    expect(validate({ token: b(22), extra: 1 })).toBe(false);
+    expect(validate({})).toBe(false);
+    expect(validate({ token: b(21) + '=' })).toBe(false);
+  });
+});
+
 describe('schemas.sendMessages', () => {
   const validate = ajv.compile(schemas.sendMessages);
   const msg = (deviceId: unknown = 1, envelope: unknown = b(100)) => ({ deviceId, envelope });

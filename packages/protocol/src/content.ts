@@ -18,7 +18,30 @@ export interface BackupKeyContent {
   key: string;
 }
 
-export type MessageContent = TextContent | BackupKeyContent;
+/** Carries the sender's profile key to a contact. `key` is 32 bytes, unpadded base64url. */
+export interface ProfileKeyContent {
+  id: string;
+  t: number;
+  kind: 'profile_key';
+  key: string;
+}
+
+export type ContactStateValue = 'trusted' | 'blocked' | 'deleted';
+
+/** Tells the sender's other devices what was decided about one contact, for one identity key. */
+export interface ContactStateContent {
+  id: string;
+  t: number;
+  kind: 'contact_state';
+  username: string;
+  identityKey: string;
+  state: ContactStateValue;
+  verified: boolean;
+}
+
+export type MessageContent = TextContent | BackupKeyContent | ProfileKeyContent | ContactStateContent;
+
+const CONTACT_STATES: readonly unknown[] = ['trusted', 'blocked', 'deleted'];
 
 // 32 bytes in unpadded base64url: 42 free characters, then one whose low 2 bits are zero.
 const KEY_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
@@ -41,17 +64,44 @@ function isWellFormed(s: string): boolean {
 }
 
 /** The first problem with the fields, or null when all are valid. Never coerces. */
-function problem(c: { id: unknown; t: unknown; kind: unknown; body?: unknown; syncTo?: unknown; key?: unknown }): string | null {
+function problem(c: {
+  id: unknown;
+  t: unknown;
+  kind: unknown;
+  body?: unknown;
+  syncTo?: unknown;
+  key?: unknown;
+  username?: unknown;
+  identityKey?: unknown;
+  state?: unknown;
+  verified?: unknown;
+}): string | null {
   if (typeof c.id !== 'string' || c.id.length !== CONTENT.idLength || !ID_PATTERN.test(c.id)) return 'id';
   if (typeof c.t !== 'number' || !Number.isSafeInteger(c.t) || c.t < 0) return 't';
-  if (c.kind === 'backup_key') {
+  if (c.kind === 'backup_key' || c.kind === 'profile_key') {
     if (typeof c.key !== 'string' || !KEY_PATTERN.test(c.key)) return 'key';
     if (c.body !== undefined) return 'body';
     if (c.syncTo !== undefined) return 'syncTo';
+    if (c.username !== undefined || c.identityKey !== undefined || c.state !== undefined || c.verified !== undefined) {
+      return 'extra';
+    }
+    return null;
+  }
+  if (c.kind === 'contact_state') {
+    if (typeof c.username !== 'string' || normalizeUsername(c.username) !== c.username) return 'username';
+    if (typeof c.identityKey !== 'string' || !KEY_PATTERN.test(c.identityKey)) return 'identityKey';
+    if (!CONTACT_STATES.includes(c.state)) return 'state';
+    if (typeof c.verified !== 'boolean') return 'verified';
+    if (c.body !== undefined) return 'body';
+    if (c.syncTo !== undefined) return 'syncTo';
+    if (c.key !== undefined) return 'key';
     return null;
   }
   if (c.kind !== 'text') return 'kind';
   if (c.key !== undefined) return 'key';
+  if (c.username !== undefined || c.identityKey !== undefined || c.state !== undefined || c.verified !== undefined) {
+    return 'extra';
+  }
   if (typeof c.body !== 'string' || c.body.length < 1 || c.body.length > CONTENT.maxBodyUnits || !isWellFormed(c.body)) {
     return 'body';
   }
@@ -66,8 +116,13 @@ export function encodeContent(c: MessageContent): Uint8Array {
   const bad = problem(c);
   if (bad !== null) throw new RangeError(`invalid content ${bad}`);
   const wire: Record<string, unknown> = { v: CONTENT.version, id: c.id, t: c.t, kind: c.kind };
-  if (c.kind === 'backup_key') {
+  if (c.kind === 'backup_key' || c.kind === 'profile_key') {
     wire.key = c.key;
+  } else if (c.kind === 'contact_state') {
+    wire.username = c.username;
+    wire.identityKey = c.identityKey;
+    wire.state = c.state;
+    wire.verified = c.verified;
   } else {
     wire.body = c.body;
     if (c.syncTo !== undefined) wire.syncTo = c.syncTo;
@@ -80,7 +135,7 @@ export function encodeContent(c: MessageContent): Uint8Array {
   return out;
 }
 
-/** null for anything that is not a valid version-1 text or backup_key content. Never throws. */
+/** null for anything that is not a valid version-1 content. Never throws. */
 export function decodeContent(bytes: Uint8Array): MessageContent | null {
   try {
     if (bytes.length === 0 || bytes.length % CONTENT.padBucket !== 0) return null;
@@ -92,8 +147,27 @@ export function decodeContent(bytes: Uint8Array): MessageContent | null {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
     const o = parsed as Record<string, unknown>;
     if (o.v !== CONTENT.version) return null;
-    if (problem({ id: o.id, t: o.t, kind: o.kind, body: o.body, syncTo: o.syncTo, key: o.key }) !== null) return null;
-    if (o.kind === 'backup_key') return { id: o.id as string, t: o.t as number, kind: 'backup_key', key: o.key as string };
+    if (problem({
+        id: o.id, t: o.t, kind: o.kind, body: o.body, syncTo: o.syncTo, key: o.key,
+        username: o.username, identityKey: o.identityKey, state: o.state, verified: o.verified,
+      }) !== null
+    ) {
+      return null;
+    }
+    if (o.kind === 'backup_key' || o.kind === 'profile_key') {
+      return { id: o.id as string, t: o.t as number, kind: o.kind, key: o.key as string };
+    }
+    if (o.kind === 'contact_state') {
+      return {
+        id: o.id as string,
+        t: o.t as number,
+        kind: 'contact_state',
+        username: o.username as string,
+        identityKey: o.identityKey as string,
+        state: o.state as ContactStateValue,
+        verified: o.verified as boolean,
+      };
+    }
     const out: TextContent = { id: o.id as string, t: o.t as number, kind: 'text', body: o.body as string };
     if (o.syncTo !== undefined) out.syncTo = o.syncTo as string;
     return out;

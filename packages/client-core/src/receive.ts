@@ -242,6 +242,9 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
   }
 
+  // profile_key and contact_state are not handled yet.
+  if (content.kind !== 'text') return drop('unsupported');
+
   const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;
   let contact: ContactRecord;
