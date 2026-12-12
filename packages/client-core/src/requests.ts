@@ -111,6 +111,7 @@ export async function deleteRequest(core: Core, username: string): Promise<void>
   const ops: StoreOp[] = [del(keys.contact(username)), ...(await wipeOps(core, username, false))];
   await queueContactState(core, account, username, contact.identityKey, 'deleted', false, ops);
   await core.store.batch(ops);
+  core.events.emit('requestChanged', { username });
 }
 
 /**
@@ -149,6 +150,7 @@ export async function blockContact(core: Core, username: string): Promise<void> 
   const next = backupChanges(contact, blocked) ? withBackupDirty(core, account) : account;
   ops.push(put(keys.account, startRotation(next)));
   await core.store.batch(ops);
+  if (contact?.state === 'request') core.events.emit('requestChanged', { username });
   await finishRotation(core);
 }
 

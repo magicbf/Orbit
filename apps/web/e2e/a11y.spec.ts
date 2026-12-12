@@ -292,6 +292,54 @@ test.describe('signed-in screens', () => {
   });
 });
 
+test('axe: the Requests list, a request, the block dialog and the safety code sheet have no violations in all looks', async ({ browser, world }) => {
+  const make = async (prefix: string) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const account = await signUpThroughUi(page, world, uniqueName(prefix));
+    return { context, page, account };
+  };
+  const alice = await make('axa');
+  const bob = await make('axb');
+  const page = bob.page;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await sendThroughUi(alice.page, bob.account.username, 'hello from a stranger');
+
+  const row = page.getByRole('list', { name: 'Message requests' }).getByRole('link', { name: new RegExp(`^${alice.account.username}\\b`) });
+  await expect(row).toBeVisible();
+  await expectClean(page, 'requests section above the chat list');
+
+  await row.click();
+  await expect(page.getByRole('button', { name: 'Accept' })).toBeVisible();
+  await expectClean(page, 'request view');
+
+  await page.getByRole('button', { name: 'Block', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: `Block ${alice.account.username}?` })).toBeVisible();
+  await expectClean(page, 'block dialog');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // The phone's Requests tab.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/requests');
+  await expect(page.getByRole('heading', { name: 'Requests', exact: true })).toBeVisible();
+  await expectClean(page, 'requests tab');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.goto(`/requests/${alice.account.username}`);
+  await page.getByRole('button', { name: 'Accept' }).click();
+  await sendThroughUi(page, alice.account.username, 'hi, accepted');
+  await page.getByRole('link', { name: 'Chats' }).first().click();
+  await page.getByRole('link', { name: new RegExp(`^${alice.account.username}\\b`) }).click();
+  await page.getByRole('complementary', { name: 'Contact details' }).getByRole('button', { name: 'Verify safety code' }).click();
+  await expect(page.getByRole('dialog', { name: `Safety code with ${alice.account.username}` }).getByRole('img', { name: 'QR code of the safety code' })).toBeVisible();
+  await expectClean(page, 'safety code sheet');
+  await page.keyboard.press('Escape');
+
+  await alice.context.close();
+  await bob.context.close();
+});
+
 test('prefers-reduced-motion stops the star animations; Star effects off hides the stars', async ({ browser, world }) => {
   const context = await browser.newContext({ reducedMotion: 'no-preference' });
   const page = await context.newPage();

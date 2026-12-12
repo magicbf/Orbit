@@ -159,7 +159,10 @@ describe('requests: delete', () => {
     const { a, b } = await requested('dl');
     const received: ClientEvents['requestReceived'][] = [];
     a.client.on('requestReceived', (e) => received.push(e));
+    const changed: ClientEvents['requestChanged'][] = [];
+    a.client.on('requestChanged', (e) => changed.push(e));
     await a.client.requests.delete(b.username);
+    expect(changed).toEqual([{ username: b.username }]);
     expect(await contactOf(a, b.username)).toBeUndefined();
     expect(await a.client.requests.list()).toEqual([]);
     expect(await a.client.messages(b.username)).toEqual([]);
@@ -177,7 +180,10 @@ describe('contacts: block', () => {
   it('blocks a request: keeps only the pin, drops later messages silently, and unblock forgets the name', async () => {
     const { a, b } = await requested('bq');
     const pin = (await contactOf(a, b.username))!.identityKey;
+    const changed: ClientEvents['requestChanged'][] = [];
+    a.client.on('requestChanged', (e) => changed.push(e));
     await a.client.contacts.block(b.username);
+    expect(changed).toEqual([{ username: b.username }]);
     expect(await a.client.contacts.blocked()).toEqual([b.username]);
     const record = (await contactOf(a, b.username))!;
     expect(record).toMatchObject({ state: 'blocked', identityKey: pin, lastMessage: null, heldCount: 0 });
