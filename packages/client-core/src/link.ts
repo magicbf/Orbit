@@ -30,6 +30,8 @@ export interface LinkPayload {
   identityPrivateKey: string;
   backupKey: string | null;
   ownListVersion: number;
+  /** The approver's backup version mark. */
+  backupVersion: number;
   contacts: BackupContact[];
 }
 
@@ -55,14 +57,17 @@ function decodePayload(plain: Uint8Array): LinkPayload {
     throw new OrbitError('bad_response');
   }
   if (!isRecord(json) || json['v'] !== 1) throw new OrbitError('bad_response');
-  const { username, identityPrivateKey, backupKey, ownListVersion } = json;
+  const { username, identityPrivateKey, backupKey, ownListVersion, backupVersion } = json;
   if (typeof username !== 'string' || !keyOfLength(identityPrivateKey, 64)) throw new OrbitError('bad_response');
   if (backupKey !== null && !keyOfLength(backupKey, 32)) throw new OrbitError('bad_response');
   if (typeof ownListVersion !== 'number' || !Number.isSafeInteger(ownListVersion) || ownListVersion < 0) {
     throw new OrbitError('bad_response');
   }
+  if (typeof backupVersion !== 'number' || !Number.isSafeInteger(backupVersion) || backupVersion < 0) {
+    throw new OrbitError('bad_response');
+  }
   const contacts = parseBackupContacts(json['contacts']);
-  return { username, identityPrivateKey, backupKey, ownListVersion, contacts };
+  return { username, identityPrivateKey, backupKey, ownListVersion, backupVersion, contacts };
 }
 
 /** The link payload as the new device decodes it (`decodePayload` is its inverse). */
@@ -127,7 +132,7 @@ export class LinkSession {
     await storeRestoredAccount(core, awaiting, {
       identityPrivateKey: payload.identityPrivateKey,
       backupKey: payload.backupKey,
-      backupVersion: 0,
+      backupVersion: payload.backupVersion,
       ownListVersion: list.version,
       contacts: payload.contacts,
     });

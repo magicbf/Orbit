@@ -137,8 +137,10 @@ export async function approveLink(core: Core, code: unknown): Promise<{ deviceId
   const plaintext = encodePayload({
     username: account.username,
     identityPrivateKey: account.identityPrivateKey,
-    backupKey: account.backupKey ?? null,
+    // A key this device knows to be outdated is not handed on.
+    backupKey: account.backupKeyOutdated === true ? null : (account.backupKey ?? null),
     ownListVersion: account.ownListVersion ?? 0,
+    backupVersion: account.backupVersion,
     contacts,
   });
   await core.api.putLinkBundle(match.deviceId, sealLinkBundle(fromBase64Url(match.publicKey), normalized, plaintext));

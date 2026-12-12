@@ -24,7 +24,7 @@ function contact(username: string, identityKey: string | null, updatedAt = 5): C
 }
 
 function content(over: Partial<BackupContent> = {}): BackupContent {
-  return { v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, ...over };
+  return { v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: 1, ...over };
 }
 
 async function code(p: Promise<unknown>): Promise<string | undefined> {
@@ -61,7 +61,7 @@ describe('codec', () => {
 
   it('decodes v1 with no contacts', () => {
     const plain = utf8(JSON.stringify({ v: 1, identityPrivateKey: IDENTITY }));
-    expect(decodeBackup(plain)).toEqual({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0 });
+    expect(decodeBackup(plain)).toEqual({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: null });
   });
 
   it.each([
@@ -70,6 +70,8 @@ describe('codec', () => {
     ['unknown version', utf8(JSON.stringify({ v: 3, identityPrivateKey: IDENTITY }))],
     ['no identity', utf8(JSON.stringify({ v: 2, contacts: [], ownListVersion: 0 }))],
     ['short identity', utf8(JSON.stringify({ v: 2, identityPrivateKey: key(), contacts: [], ownListVersion: 0 }))],
+    ['no seq', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0 }))],
+    ['bad seq', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: -1 }))],
     ['bad mark', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: -1 }))],
     ['bad contact key', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [{ username: 'bob_1', identityKey: 'x', updatedAt: 1 }], ownListVersion: 0 }))],
     ['bad username', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [{ username: 'Bob!', identityKey: key(), updatedAt: 1 }], ownListVersion: 0 }))],
@@ -119,7 +121,7 @@ describe('against the server', () => {
     expect(a.backupKey).toBe(toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey));
     const got = await c.core.api.getBackup();
     const decoded = decodeBackup(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup));
-    expect(decoded).toEqual({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 1 });
+    expect(decoded).toEqual({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 });
   });
 
   it('uploads this device\'s contacts and clears the dirty mark', async () => {
@@ -181,6 +183,73 @@ describe('against the server', () => {
     await c.store.batch([put(keys.account, { ...a, backupVersion: 9, backupDirty: true })]);
     expect(await code(c.core.queue.run(() => uploadBackup(c.core)))).toBe('bad_response');
     expect((await c.core.api.getBackup()).version).toBe(1);
+  });
+
+  it('a server replaying an older ciphertext under a current version label is bad_response and uploads nothing', async () => {
+    const c = world.newClient('rpl');
+    await world.signUp(c);
+    const stale = (await c.core.api.getBackup()).backup;
+    await pin(c, 'ivy_1', key());
+    expect(await c.core.queue.run(() => uploadBackup(c.core))).toBe('uploaded');
+    await pin(c, 'jon_1', key());
+    c.core.api.getBackup = async () => ({ backup: stale, version: 2 });
+    let puts = 0;
+    const real = c.core.api.putBackup.bind(c.core.api);
+    c.core.api.putBackup = (b, base) => {
+      puts++;
+      return real(b, base);
+    };
+    expect(await code(c.core.queue.run(() => uploadBackup(c.core)))).toBe('bad_response');
+    expect(puts).toBe(0);
+    expect(await account(c)).toMatchObject({ backupDirty: true, backupVersion: 2 });
+  });
+
+  it('writes the version the server stores as seq', async () => {
+    const c = world.newClient('seq');
+    await world.signUp(c);
+    expect((await serverBackup(c)).content.seq).toBe(1);
+    await pin(c, 'kay_1', key());
+    await c.core.queue.run(() => uploadBackup(c.core));
+    const got = await serverBackup(c);
+    expect(got).toMatchObject({ version: 2, content: { seq: 2 } });
+  });
+
+  it('a version_conflict re-reads and retries; three conflicts in a row throw', async () => {
+    const c = world.newClient('vc');
+    await world.signUp(c);
+    await pin(c, 'lee_1', key());
+    const real = c.core.api.putBackup.bind(c.core.api);
+    let calls = 0;
+    c.core.api.putBackup = async (b, base) => {
+      calls++;
+      if (calls === 1) throw new OrbitError('version_conflict');
+      return real(b, base);
+    };
+    expect(await c.core.queue.run(() => uploadBackup(c.core))).toBe('uploaded');
+    expect(calls).toBe(2);
+    await pin(c, 'mia_1', key());
+    c.core.api.putBackup = async () => {
+      calls++;
+      throw new OrbitError('version_conflict');
+    };
+    calls = 0;
+    expect(await code(c.core.queue.run(() => uploadBackup(c.core)))).toBe('version_conflict');
+    expect(calls).toBe(3);
+  });
+
+  it('a backup with a higher own-list mark raises this device\'s mark', async () => {
+    const c = world.newClient('mk');
+    await world.signUp(c);
+    const a = await account(c);
+    const box = encryptBackup(
+      fromBase64Url(a.backupKey!),
+      encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 9, seq: 2 }),
+    );
+    await c.core.api.putBackup(box, 1);
+    await c.store.batch([put(keys.account, { ...a, backupDirty: true })]);
+    expect(await c.core.queue.run(() => uploadBackup(c.core))).toBe('uploaded');
+    expect((await account(c)).ownListVersion).toBe(9);
+    expect((await serverBackup(c)).content.ownListVersion).toBe(9);
   });
 
   it('without a backup key nothing is uploaded', async () => {

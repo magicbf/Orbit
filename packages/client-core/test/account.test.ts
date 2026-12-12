@@ -119,6 +119,19 @@ describe('sign-up', () => {
     for (const s of secrets) expect(snapshotContains(snap, s)).toBe(false);
   });
 
+  it('signUpBegin is invalid_state while an awaiting identity record exists', async () => {
+    const base = world.newClient();
+    await world.signUp(base);
+    const c = world.newClient();
+    c.username = base.username;
+    c.password = base.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(base.totpSecret!) });
+    expect((await c.client.account.status()).state).toBe('awaiting_identity');
+    const before = await c.store.snapshot();
+    await expect(c.client.account.signUpBegin({ username: 'other_name_1', password: c.password })).rejects.toMatchObject({ code: 'invalid_state' });
+    expect(await c.store.snapshot()).toEqual(before);
+  });
+
   it('begin, reload, confirm', async () => {
     const c = world.newClient();
     const { totp } = await c.client.account.signUpBegin({ username: c.username, password: c.password });

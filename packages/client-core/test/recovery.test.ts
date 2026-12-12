@@ -2,7 +2,7 @@ import { decryptBackup, encryptBackup, generateRecoveryCode, fromBase64Url, gene
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { uploadBackup, encodeBackup } from '../src/backup';
 import { OrbitError } from '../src/errors';
-import { keys, listJson, loadAccount, put, readJson, type ContactRecord } from '../src/state';
+import { del, keys, listJson, loadAccount, put, readJson, type ContactRecord } from '../src/state';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
 const WAIT = { timeout: 15_000, interval: 20 };
@@ -139,7 +139,7 @@ describe('recovery R1', () => {
     const got = await old.core.api.getBackup();
     const box = encryptBackup(
       deriveRecoveryKeys(recoveryCode).backupKey,
-      encodeBackup({ v: 2, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1 }),
+      encodeBackup({ v: 2, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1, seq: got.version + 1 }),
     );
     await old.core.api.putBackup(box, got.version);
     const fresh = await awaiting(old);
@@ -153,7 +153,7 @@ describe('recovery R1', () => {
     const got = await old.core.api.getBackup();
     const box = encryptBackup(
       deriveRecoveryKeys(recoveryCode).backupKey,
-      encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99 }),
+      encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 }),
     );
     await old.core.api.putBackup(box, got.version);
     const fresh = await awaiting(old);
@@ -350,7 +350,7 @@ describe('recovery R2', () => {
     const a = (await loadAccount(old.store))!;
     const got = await old.core.api.getBackup();
     await old.core.api.putBackup(
-      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99 })),
+      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 })),
       got.version,
     );
     const c = await fresh(old);
@@ -409,5 +409,130 @@ describe('recovery R2', () => {
     const second = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
     await c.client.account.recoverFinish({ password: 'pw-bb', code: world.nextTotp(second.totp.secret) });
     expect((await c.client.account.status()).state).toBe('signed_in');
+  });
+});
+
+describe('a hostile server replaying an older backup under a current version label', () => {
+  /** An account whose backup is at version 2; returns the version-1 ciphertext a hostile server would replay. */
+  async function replayed(name: string): Promise<{ old: TestClient; recoveryCode: string; stale: Uint8Array }> {
+    const old = world.newClient(name);
+    const { recoveryCode } = await world.signUp(old);
+    const stale = (await old.core.api.getBackup()).backup;
+    const a = (await loadAccount(old.store))!;
+    await old.store.batch([put(keys.contact('carol_peer'), contact('carol_peer', peerKey)), put(keys.account, { ...a, backupDirty: true })]);
+    expect(await old.core.queue.run(() => uploadBackup(old.core))).toBe('uploaded');
+    expect((await old.core.api.getBackup()).version).toBe(2);
+    return { old, recoveryCode, stale };
+  }
+
+  it('restore is bad_response and stores nothing', async () => {
+    const { old, recoveryCode, stale } = await replayed('rpr');
+    const fresh = await awaiting(old);
+    fresh.core.api.getBackup = async () => ({ backup: stale, version: 2 });
+    expect(await code(fresh.client.account.restore({ recoveryCode }))).toBe('bad_response');
+    expect(Object.keys(await fresh.store.snapshot())).toEqual([keys.awaitingIdentity]);
+  });
+
+  it('enableBackup is bad_response and keeps the old state', async () => {
+    const { old, recoveryCode, stale } = await replayed('rpe');
+    const a = (await loadAccount(old.store))!;
+    const { backupKey: _k, ...legacy } = a;
+    await old.store.batch([put(keys.account, legacy)]);
+    old.core.api.getBackup = async () => ({ backup: stale, version: 2 });
+    expect(await code(old.client.account.enableBackup({ recoveryCode }))).toBe('bad_response');
+    expect((await loadAccount(old.store))!.backupKey).toBeUndefined();
+  });
+
+  it('newRecoveryCode is bad_response and posts nothing', async () => {
+    const { old, stale } = await replayed('rpn');
+    old.core.api.getBackup = async () => ({ backup: stale, version: 2 });
+    let posted = 0;
+    const real = old.core.api.putRecovery.bind(old.core.api);
+    old.core.api.putRecovery = (r) => {
+      posted++;
+      return real(r);
+    };
+    expect(await code(old.client.account.newRecoveryCode({ password: old.password }))).toBe('bad_response');
+    expect(posted).toBe(0);
+  });
+
+  it('recoverBegin (R2) is bad_response and keeps nothing', async () => {
+    const { old, recoveryCode, stale } = await replayed('rp2');
+    const c = world.newClient();
+    c.username = old.username;
+    const real = c.core.api.recoveryStart.bind(c.core.api);
+    c.core.api.recoveryStart = async (r) => ({ ...(await real(r)), backup: toBase64Url(stale) });
+    expect(await code(c.client.account.recoverBegin({ username: old.username, recoveryCode }))).toBe('bad_response');
+    expect(await code(c.client.account.recoverFinish({ password: 'pw-xx', code: '000000' }))).toBe('invalid_state');
+    expect(Object.keys(await c.store.snapshot())).toEqual([]);
+  });
+
+  it('checkBackup is bad_response', async () => {
+    const { old, stale } = await replayed('rpc');
+    old.core.api.getBackup = async () => ({ backup: stale, version: 2 });
+    expect(await code(old.client.account.checkBackup())).toBe('bad_response');
+  });
+});
+
+describe('checkBackup', () => {
+  it('learns that the stored key is outdated, and clears it again when the key opens the backup', async () => {
+    const { old, recoveryCode } = await oldDevice('cb');
+    expect(await old.client.account.checkBackup()).toEqual({ state: 'on' });
+    expect((await loadAccount(old.store))!.backupKeyOutdated).toBeUndefined();
+
+    // Another device re-keyed the backup: the stored key no longer opens it, with no upload attempt on this device.
+    const other = await world.addDevice(old);
+    await other.client.account.newRecoveryCode({ password: other.password });
+    expect(await old.client.account.backupState()).toEqual({ state: 'on' });
+    expect(await old.client.account.checkBackup()).toEqual({ state: 'off', reason: 'key_outdated' });
+    expect(await old.client.account.backupState()).toEqual({ state: 'off', reason: 'key_outdated' });
+
+    // The old code no longer opens it either; the current key (as `enableBackup` would store) does.
+    const a = (await loadAccount(other.store))!;
+    await old.store.batch([put(keys.account, { ...(await loadAccount(old.store))!, backupKey: a.backupKey! })]);
+    expect(await old.client.account.checkBackup()).toEqual({ state: 'on' });
+    expect((await loadAccount(old.store))!.backupKeyOutdated).toBeUndefined();
+    expect(recoveryCode).toBeTruthy();
+  });
+
+  it('falls back to the stored state when the server cannot be reached; no key is no_key', async () => {
+    const { old } = await oldDevice('cbo');
+    old.core.api.getBackup = async () => {
+      throw new OrbitError('network');
+    };
+    expect(await old.client.account.checkBackup()).toEqual({ state: 'on' });
+    const a = (await loadAccount(old.store))!;
+    await old.store.batch([put(keys.account, { ...a, backupKeyOutdated: true })]);
+    expect(await old.client.account.checkBackup()).toEqual({ state: 'off', reason: 'key_outdated' });
+    const { backupKey: _k, ...legacy } = (await loadAccount(old.store))!;
+    await old.store.batch([put(keys.account, legacy)]);
+    expect(await old.client.account.checkBackup()).toEqual({ state: 'off', reason: 'no_key' });
+    expect(await code(world.newClient().client.account.checkBackup())).toBe('not_signed_in');
+  });
+});
+
+describe('recoverBegin against a signed-out local account (M5)', () => {
+  it('a backup version below the local mark is bad_response', async () => {
+    const { old, recoveryCode } = await oldDevice('m5');
+    const a = (await loadAccount(old.store))!;
+    await old.client.account.logout();
+    await old.store.batch([put(keys.account, { ...(await loadAccount(old.store))!, backupVersion: a.backupVersion + 5 })]);
+    expect(await code(old.client.account.recoverBegin({ username: old.username, recoveryCode }))).toBe('bad_response');
+  });
+});
+
+describe('newRecoveryCode with an outdated stored key (T12)', () => {
+  it('builds the new backup from local contacts only', async () => {
+    const { old, recoveryCode: oldCode } = await oldDevice('t12');
+    const a = (await loadAccount(old.store))!;
+    // Contacts held only in the old server copy are not known here; the stored key no longer opens it.
+    await old.store.batch([put(keys.account, { ...a, backupKey: toBase64Url(deriveRecoveryKeys(generateRecoveryCode()).backupKey) })]);
+    await old.store.batch([del(keys.contact('carol_peer')), put(keys.contact('dina_peer'), contact('dina_peer', peerKey))]);
+    const { recoveryCode } = await old.client.account.newRecoveryCode({ password: old.password });
+    const got = await old.core.api.getBackup();
+    const text = new TextDecoder().decode(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup));
+    expect(text).toContain('dina_peer');
+    expect(text).not.toContain('carol_peer');
+    expect(oldCode).toBeTruthy();
   });
 });

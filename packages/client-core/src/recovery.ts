@@ -14,7 +14,7 @@ import {
 import { LIMITS, normalizeUsername } from '@orbit/protocol';
 import { authKeyFor, completeSetup, verifiedList } from './account';
 import { backupKeyEntryOp } from './outbox';
-import { decodeBackup, encodeBackup, mergeBackup, mergeWithLocal, restoredContacts, type BackupContact, type BackupContent } from './backup';
+import { checkBackupSeq, decodeBackup, encodeBackup, mergeBackup, mergeWithLocal, restoredContacts, type BackupContact, type BackupContent } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { generateDeviceKeys } from './prekeys';
@@ -75,7 +75,7 @@ export async function storeRestoredAccount(
     put(keys.account, account),
     put(keys.signedPreKey(gen.signed.id), gen.signed),
     ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
-    ...restoredContacts({ v: 2, identityPrivateKey: r.identityPrivateKey, contacts: r.contacts, ownListVersion: r.ownListVersion }, now).map((c) =>
+    ...restoredContacts({ v: 2, identityPrivateKey: r.identityPrivateKey, contacts: r.contacts, ownListVersion: r.ownListVersion, seq: null }, now).map((c) =>
       put(keys.contact(c.username), c),
     ),
     del(keys.awaitingIdentity),
@@ -96,6 +96,7 @@ export async function restore(core: Core, a: { recoveryCode: string }): Promise<
     throw new OrbitError('invalid_recovery_code');
   }
   const content = decodeBackup(plain);
+  checkBackupSeq(content, got.version, null);
   if (content.contacts.some((c) => c.username === awaiting.username)) throw new OrbitError('bad_response');
   let identity;
   try {
@@ -119,15 +120,19 @@ export async function restore(core: Core, a: { recoveryCode: string }): Promise<
 
 /** Inside the queue. Signed in only: checks the code against the current backup, then keeps its key and marks dirty. */
 export async function enableBackup(core: Core, a: { recoveryCode: string }): Promise<void> {
-  await requireSignedIn(core.store);
+  const first = await requireSignedIn(core.store);
   const backupKey = backupKeyOf(a.recoveryCode);
   const got = await core.api.getBackup();
+  // A server must not replay an older backup.
+  if (got.version < first.backupVersion) throw new OrbitError('bad_response');
+  let remote: BackupContent;
   try {
-    decodeBackup(decryptBackup(backupKey, got.backup));
+    remote = decodeBackup(decryptBackup(backupKey, got.backup));
   } catch (e) {
     if (e instanceof OrbitError && e.code === 'bad_response') throw e;
     throw new OrbitError('invalid_recovery_code');
   }
+  checkBackupSeq(remote, got.version, first.backupVersion);
   const latest = await requireSignedIn(core.store);
   const { backupKeyOutdated: _cleared, ...rest } = latest;
   await core.store.batch([
@@ -135,6 +140,7 @@ export async function enableBackup(core: Core, a: { recoveryCode: string }): Pro
       ...rest,
       backupKey: toBase64Url(backupKey),
       backupVersion: Math.max(latest.backupVersion, got.version),
+      ownListVersion: Math.max(latest.ownListVersion ?? 0, remote.ownListVersion),
       backupDirty: true,
     } satisfies AccountRecord),
   ]);
@@ -150,6 +156,10 @@ const NEW_CODE_ATTEMPTS = 3;
  * re-keyed under the new code, which the server takes together with the new recovery verifier. The new key is stored
  * with a `backup_key` outbox entry for the own other devices in the same batch. The code is returned once, never kept.
  * The caller wakes the outbox. A wrong password is `invalid_credentials`.
+ *
+ * When the stored backup key no longer opens the server's backup (`key_outdated`), the new backup is built from this
+ * device's contacts alone: contacts held only in the old server copy are lost. Other own devices merge theirs back
+ * once they receive the new key.
  */
 export async function newRecoveryCode(core: Core, a: { password: string }): Promise<{ recoveryCode: string }> {
   const first = await requireSignedIn(core.store);
@@ -162,7 +172,7 @@ export async function newRecoveryCode(core: Core, a: { password: string }): Prom
     // A server must not replay an older backup.
     if (got.version < account.backupVersion) throw new OrbitError('bad_response');
 
-    let remote: BackupContent = { v: 2, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0 };
+    let remote: BackupContent = { v: 2, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
     if (account.backupKey !== undefined) {
       try {
         remote = decodeBackup(decryptBackup(fromBase64Url(account.backupKey), got.backup));
@@ -170,8 +180,9 @@ export async function newRecoveryCode(core: Core, a: { password: string }): Prom
         // A bad plaintext is the server's fault; a box that does not open (an outdated key) leaves this device's state.
         if (e instanceof OrbitError) throw e;
       }
+      checkBackupSeq(remote, got.version, account.backupVersion);
     }
-    const content = await mergeWithLocal(core, account, remote);
+    const content = await mergeWithLocal(core, account, remote, got.version + 1);
 
     const recoveryCode = generateRecoveryCode();
     const next = deriveRecoveryKeys(recoveryCode);
@@ -200,12 +211,46 @@ export async function newRecoveryCode(core: Core, a: { password: string }): Prom
   }
 }
 
+/** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup. */
 export async function backupState(core: Core): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }> {
   const account = await loadAccount(core.store);
   if (account === undefined) throw new OrbitError('not_signed_in');
   if (account.backupKey === undefined) return { state: 'off', reason: 'no_key' };
   if (account.backupKeyOutdated === true) return { state: 'off', reason: 'key_outdated' };
   return { state: 'on' };
+}
+
+/**
+ * Inside the queue. Like `backupState`, but asks the server: reads the backup and tries the stored key on it, then sets
+ * or clears `backupKeyOutdated` to match (a replayed older backup is `bad_response`). Any other failure (offline, a
+ * server error) falls back to the stored state.
+ */
+export async function checkBackup(core: Core): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }> {
+  const account = await loadAccount(core.store);
+  if (account === undefined) throw new OrbitError('not_signed_in');
+  if (account.backupKey === undefined || account.token === null) return backupState(core);
+  let got;
+  try {
+    got = await core.api.getBackup();
+  } catch (e) {
+    if (e instanceof OrbitError && e.code === 'bad_response') throw e;
+    return backupState(core);
+  }
+  if (got.version < account.backupVersion) throw new OrbitError('bad_response');
+  let outdated = false;
+  try {
+    const remote = decodeBackup(decryptBackup(fromBase64Url(account.backupKey), got.backup));
+    checkBackupSeq(remote, got.version, account.backupVersion);
+  } catch (e) {
+    if (e instanceof OrbitError) throw e;
+    outdated = true;
+  }
+  if (outdated !== (account.backupKeyOutdated === true)) {
+    const latest = (await loadAccount(core.store)) as AccountRecord;
+    const { backupKeyOutdated: _cleared, ...rest } = latest;
+    await core.store.batch([put(keys.account, outdated ? { ...rest, backupKeyOutdated: true } : rest)]);
+  }
+  return backupState(core);
 }
 
 // ---- Recovery R2: password or authenticator lost (spec §5.3) --------------------------------------------------------
@@ -253,6 +298,8 @@ export async function recoverBegin(
     if (e instanceof OrbitError && e.code === 'invalid_credentials') throw new OrbitError('invalid_recovery_code');
     throw e;
   }
+  // A server must not answer below the backup mark a signed-out local account holds.
+  if (account !== undefined && res.backupVersion < account.backupVersion) throw new OrbitError('bad_response');
   let backup: BackupContent;
   try {
     backup = decodeBackup(decryptBackup(recovery.backupKey, fromBase64Url(res.backup)));
@@ -260,6 +307,7 @@ export async function recoverBegin(
     if (e instanceof OrbitError) throw e;
     throw new OrbitError('invalid_recovery_code');
   }
+  checkBackupSeq(backup, res.backupVersion, account?.backupVersion ?? null);
   let identity;
   try {
     identity = identityFromPrivateKey(fromBase64Url(backup.identityPrivateKey));
@@ -310,6 +358,8 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
   const local = (await listJson<ContactRecord>(core.store, keys.contactPrefix)).map((e) => e.value).filter((c) => c.username !== r.username);
   const merged = mergeBackup({ contacts: local, ownListVersion: Math.max(account?.ownListVersion ?? 0, listVersion) }, r.backup);
   merged.content.identityPrivateKey = r.backup.identityPrivateKey;
+  // The version the server stores this backup under.
+  merged.content.seq = r.backupVersion + 1;
   const backup = toBase64Url(encryptBackup(r.backupKey, encodeBackup(merged.content)));
 
   // From the post on, the server may have reset and consumed the authenticator code. Only a refused code (a typo)

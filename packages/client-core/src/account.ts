@@ -189,6 +189,8 @@ export async function signUpBegin(
   checkPassword(a.password);
   // An identity already held here (signed in or out) is never replaced by a sign-up; `logout({wipe: true})` first.
   if ((await loadAccount(core.store)) !== undefined) throw new OrbitError('invalid_state');
+  // ... nor over a browser that is waiting to be linked or restored.
+  if ((await core.store.get(keys.awaitingIdentity)) !== undefined) throw new OrbitError('invalid_state');
 
   const salt = randomBytes(LIMITS.saltBytes);
   const recoveryCode = generateRecoveryCode();
@@ -196,7 +198,7 @@ export async function signUpBegin(
   const identity = generateIdentityKeyPair();
   const identityPrivateKey = toBase64Url(identity.signing.privateKey);
   const authKey = authKeyFor(a.password, salt);
-  const backup = toBase64Url(encryptBackup(backupKey, encodeBackup({ v: 2, identityPrivateKey, contacts: [], ownListVersion: 1 })));
+  const backup = toBase64Url(encryptBackup(backupKey, encodeBackup({ v: 2, identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 })));
 
   const challenge = await core.api.challenge();
   let nonce: number;

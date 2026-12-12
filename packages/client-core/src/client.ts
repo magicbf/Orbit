@@ -11,7 +11,7 @@ import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
-import { backupState, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
+import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -61,14 +61,22 @@ export interface OrbitClient {
     recoverFinish(a: { password: string; code: string }): Promise<void>;
     /** Signed in only: keeps the backup key of `recoveryCode` (`invalid_recovery_code` if it does not open the backup) and marks the backup pending. */
     enableBackup(a: { recoveryCode: string }): Promise<void>;
-    /** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup. */
     /**
      * Signed in only: replaces the recovery code. Re-keys the backup under a new code and sends the new backup key to
      * the account's other devices (never shown as a message). The old code stops working. Returns the new code once;
-     * it is not stored. A wrong password is `invalid_credentials`.
+     * it is not stored. A wrong password is `invalid_credentials`. When this device's stored backup key no longer
+     * opens the server's backup, the new backup is built from this device's contacts alone: contacts held only in the
+     * old server copy are lost (other own devices merge theirs back once they receive the new key).
      */
     newRecoveryCode(a: { password: string }): Promise<{ recoveryCode: string }>;
+    /** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup (as last learned; no network). */
     backupState(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
+    /**
+     * Like `backupState`, but reads the server's backup and tries the stored key on it, so a key outdated by another
+     * device's new recovery code shows at once. A server failure (offline) falls back to the stored state; a replayed
+     * older backup is `bad_response`.
+     */
+    checkBackup(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
     /**
      * Stops, removes this device from the account and signs out locally (`wipe` also empties the store). Always signs
      * out locally. `server` is true when the device is gone on the server (the DELETE succeeded or met 401) and any
@@ -362,6 +370,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       recoverFinish: (a) => accountCall(() => serial(() => recoverFinish(core, a))),
       enableBackup: (a) => serial(() => enableBackup(core, a)),
       backupState: () => serial(() => backupState(core)),
+      checkBackup: () => serial(() => checkBackup(core)),
       // A wrong password is a `401 invalid_credentials`, which must not be taken for a revoked token (`accountCall`).
       newRecoveryCode: async (a) => {
         const r = await accountCall(() => serial(() => newRecoveryCode(core, a)));

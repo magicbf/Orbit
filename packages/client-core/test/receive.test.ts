@@ -407,7 +407,9 @@ describe('receive', () => {
   });
 
   it('backup_key from an own device is kept silently; from anyone else it is dropped', async () => {
-    const own = await RawPeer.ownDevice(c.store, 6);
+    // A listed own device (a real second login): its id is on the signed own list.
+    const second = await world.addDevice(c);
+    const own = await RawPeer.ownDevice(c.store, (await loadAccount(second.store))!.deviceId!);
     const key = toBase64Url(randomBytes(32));
     const id = newMessageId();
     ev.clear();
@@ -434,6 +436,15 @@ describe('receive', () => {
     expect(await receive(c, foreign)).toBe('dropped');
     expect(await c.store.snapshot()).toEqual(snapshot);
     expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
+    // A device that holds the identity but is not on the own list is dropped as well.
+    const unlisted = await RawPeer.ownDevice(c.store, 9);
+    const dropped = unlisted.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
+      bundle: await unlisted.bundleOf(c.store),
+    });
+    expect(await receive(c, dropped)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }, { reason: 'unsupported' }]);
+    ev.clear();
     const forger = new RawPeer(c.username, 7);
     const forged = forger.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
       bundle: await forger.bundleOf(c.store),

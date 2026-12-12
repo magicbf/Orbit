@@ -8,7 +8,7 @@ import {
 } from '@orbit/crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
-import { keys, loadAccount, readJson, type ContactRecord } from '../src/state';
+import { keys, loadAccount, put, readJson, type ContactRecord } from '../src/state';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
 let world: World;
@@ -48,6 +48,7 @@ interface Payload {
   identityPrivateKey: string;
   backupKey: string | null;
   ownListVersion: number;
+  backupVersion: number;
   contacts: { username: string; identityKey: string; updatedAt: number }[];
 }
 
@@ -61,6 +62,7 @@ async function goodPayload(): Promise<Payload> {
     identityPrivateKey: a.identityPrivateKey,
     backupKey: a.backupKey ?? null,
     ownListVersion: a.ownListVersion ?? 1,
+    backupVersion: a.backupVersion,
     contacts: [{ username: 'carol_peer', identityKey: peerKey, updatedAt: 5 }],
   };
 }
@@ -101,6 +103,8 @@ describe('link, new-device side', () => {
     expect(acct.setup).toBe('complete');
     expect(acct.identityPrivateKey).toBe(payload.identityPrivateKey);
     expect(acct.backupKey).toBe(payload.backupKey);
+    // The approver's backup mark travels with the payload.
+    expect(acct.backupVersion).toBe(payload.backupVersion);
     expect((await c.client.devices.list()).list?.deviceIds).toContain(id);
     const carol = (await readJson<ContactRecord>(c.store, keys.contact('carol_peer')))!;
     expect(carol.state).toBe('trusted');
@@ -158,6 +162,20 @@ describe('link, new-device side', () => {
     const c = await awaitingDevice();
     const { code } = await c.client.link.request();
     await postBundle(c, null, code, { ...(await goodPayload()), contacts: 'nope' });
+    await rejectsWith(c.client.link.poll(), 'bad_response');
+    expect(Object.keys(await c.store.snapshot())).toEqual([keys.awaitingIdentity]);
+    await c.client.account.logout({ wipe: true });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['a string', '1'],
+  ])('a payload whose backupVersion is %s is bad_response', async (_n, backupVersion) => {
+    const c = await awaitingDevice();
+    const { code } = await c.client.link.request();
+    await postBundle(c, null, code, { ...(await goodPayload()), backupVersion });
     await rejectsWith(c.client.link.poll(), 'bad_response');
     expect(Object.keys(await c.store.snapshot())).toEqual([keys.awaitingIdentity]);
     await c.client.account.logout({ wipe: true });
@@ -223,6 +241,24 @@ describe('link, approver side', () => {
     expect((await readJson<ContactRecord>(c.store, keys.contact('pinned_peer')))!.identityKey).toBe(peerKey);
     // The approver published nothing and stores nothing of the link.
     expect(JSON.stringify(await approver.store.snapshot())).not.toContain(normalizeLinkCode(code));
+    await c.client.account.logout();
+  });
+
+  it('an approver whose backup key is known to be outdated sends no key, and its backup mark', async () => {
+    const approver = world.newClient('apo');
+    await world.signUp(approver);
+    const a = (await loadAccount(approver.store))!;
+    await approver.store.batch([put(keys.account, { ...a, backupKeyOutdated: true, backupVersion: 7 })]);
+    const c = world.newClient();
+    c.username = approver.username;
+    c.password = approver.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(approver.totpSecret!) });
+    const { code } = await c.client.link.request();
+    await approver.client.devices.approveLink(code);
+    expect(await c.client.link.poll()).toBe('linked');
+    const linked = (await loadAccount(c.store))!;
+    expect(linked.backupKey).toBeUndefined();
+    expect(linked.backupVersion).toBe(7);
     await c.client.account.logout();
   });
 

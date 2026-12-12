@@ -15,6 +15,7 @@ import {
   type Session,
 } from '@orbit/crypto';
 import { decodeContent, normalizeUsername } from '@orbit/protocol';
+import { verifiedList } from './account';
 import { backupDirtyOps } from './backup';
 import { TIMING } from './constants';
 import type { Core } from './core';
@@ -229,6 +230,15 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     // Only another device of this account may hand over the backup key (the sealed sender holds the account identity).
     if (!own) return drop('unsupported');
     if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    // And it must be one of the account's listed devices (the own list, verified with our key).
+    let listed: number[];
+    try {
+      listed = verifiedList(account.username, ours, await core.api.devices(), account.ownListVersion ?? 0).ids;
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'bad_response') return drop('unsupported');
+      throw e;
+    }
+    if (!listed.includes(deviceId)) return drop('unsupported');
     return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
   }
 
