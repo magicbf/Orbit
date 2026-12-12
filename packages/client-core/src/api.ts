@@ -44,7 +44,8 @@ export type SendOutcome =
 /** A sealed send's outcomes: those of a send, plus the answer to a wrong, missing or unknown delivery token. */
 export type SealedSendOutcome = SendOutcome | { kind: 'bad_delivery_token' };
 
-export type SealedBundleResult = BundleResponse | { kind: 'bad_delivery_token' };
+/** A sealed call has no session, so another `401` is a refusal (`rejected`), never `unauthorized`. */
+export type SealedBundleResult = BundleResponse | { kind: 'bad_delivery_token' } | { kind: 'rejected'; status: number };
 
 // ---- strict shape checks: no coercion, no trust ------------------------------------------
 
@@ -339,14 +340,16 @@ export class Api {
         false,
         parseBundle,
         (res) =>
-          res.status === 401 && serverCode(res.body) === 'bad_delivery_token'
-            ? new OrbitError('bad_delivery_token')
+          res.status === 401
+            ? new OrbitError(serverCode(res.body) === 'bad_delivery_token' ? 'bad_delivery_token' : 'invalid_credentials')
             : res.status === 404
               ? new OrbitError('unknown_recipient')
               : undefined,
       );
     } catch (e) {
       if (e instanceof OrbitError && e.code === 'bad_delivery_token') return { kind: 'bad_delivery_token' };
+      // The mapping above is the only source of `invalid_credentials` here: sealed calls send no session.
+      if (e instanceof OrbitError && e.code === 'invalid_credentials') return { kind: 'rejected', status: 401 };
       throw e;
     }
   }
@@ -429,7 +432,7 @@ export class Api {
     } catch {
       return { kind: 'network' };
     }
-    if (res.status === 401 && serverCode(res.body) === 'bad_delivery_token') return { kind: 'bad_delivery_token' };
+    if (res.status === 401) return serverCode(res.body) === 'bad_delivery_token' ? { kind: 'bad_delivery_token' } : { kind: 'rejected', status: 401 };
     return sendOutcome(res);
   }
 
