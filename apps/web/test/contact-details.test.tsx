@@ -18,7 +18,6 @@ describe('contact details', () => {
     const fp = document.querySelector('.fp__value')!.textContent!;
     expect(fp).toMatch(GROUPS);
     expect(fp).toBe(fingerprint(fakeIdentityKey(7)));
-    expect(screen.getByText('Safety codes come later')).toBeInTheDocument();
   });
 
   it('unpinned shows "No key yet"', async () => {

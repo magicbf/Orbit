@@ -10,6 +10,7 @@ import { Composer } from '../ui/Composer';
 import { ConnectionStatus } from '../ui/ConnectionStatus';
 import { DateSeparator } from '../ui/DateSeparator';
 import { IconInfo, IconLock } from '../ui/icons';
+import { Pill } from '../ui/Pill';
 import { KeyChangedBanner } from '../ui/KeyChangedBanner';
 import { MessageBubble } from '../ui/MessageBubble';
 import { KeyChangedSheet } from './KeyChangedSheet';
@@ -163,6 +164,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
           </Title>
           <ConnectionStatus className="conv__status" />
         </div>
+        {identity?.verified === true ? <Pill tone="success">Verified</Pill> : null}
         {onToggleDetails === undefined ? null : (
           <Button variant="ghost" icon aria-label="Contact details" aria-expanded={detailsOpen} onClick={onToggleDetails}>
             <IconInfo />
@@ -170,7 +172,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
         )}
       </header>
 
-      {identity?.state === 'changed' ? <KeyChangedBanner username={username} reviewRef={reviewButton} onReview={() => setReviewing(true)} /> : null}
+      {identity?.state === 'changed' ? <KeyChangedBanner username={username} wasVerified={identity.wasVerified} reviewRef={reviewButton} onReview={() => setReviewing(true)} /> : null}
       <KeyChangedSheet
         username={username}
         open={reviewing}

@@ -43,6 +43,16 @@ export function useUnreadTotal(): number {
   return useSyncExternalStore(session?.subscribe ?? noSubscribe, () => session?.getSnapshot().unreadTotal ?? 0);
 }
 
+const verificationListeners = new Set<(username: string) => void>();
+
+/**
+ * Tells every `useIdentity` of `username` to read again. client-core emits no event for `verify` and `unverify`, so
+ * the screen that called them says so: the pill in the details and in the conversation header then agree.
+ */
+export function notifyVerificationChanged(username: string): void {
+  for (const listener of verificationListeners) listener(username);
+}
+
 export interface IdentityView {
   /** null until the first read. */
   status: IdentityStatus | null;
@@ -78,9 +88,14 @@ export function useIdentity(username: string): IdentityView {
     const off = session.client.on('identityChanged', (e) => {
       if (e.username === username) void refresh();
     });
+    const onVerification = (name: string): void => {
+      if (name === username) void refresh();
+    };
+    verificationListeners.add(onVerification);
     return () => {
       alive.current = false;
       off();
+      verificationListeners.delete(onVerification);
     };
   }, [session, username, refresh]);
 

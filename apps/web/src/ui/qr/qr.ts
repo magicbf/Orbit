@@ -353,13 +353,13 @@ class QrSymbol {
 }
 
 /**
- * The modules of the QR code of `text` (row by row, `true` = dark), without the quiet zone: byte mode with the text's
+ * The modules of the QR code of `text` (or of raw bytes) (row by row, `true` = dark), without the quiet zone: byte mode with the text's
  * UTF-8 bytes, the smallest version from 1 to 10 that holds it at the level (default 'M'), the best of the 8 masks.
  * Throws `RangeError` when the text does not fit in version 10.
  */
-export function qrMatrix(text: string, opts?: { ecc?: QrEcc }): boolean[][] {
+export function qrMatrix(text: string | Uint8Array, opts?: { ecc?: QrEcc }): boolean[][] {
   const ecc = opts?.ecc ?? 'M';
-  const bytes = new TextEncoder().encode(text);
+  const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text;
   let version = 0;
   for (let v = MIN_VERSION; v <= MAX_VERSION; v++) {
     if (fits(bytes.length, v, ecc)) {

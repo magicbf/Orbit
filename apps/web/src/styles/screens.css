@@ -1084,14 +1084,43 @@ html[data-hidden] .splash__mark {
   overflow-wrap: anywhere;
 }
 
-.contact__state,
-.contact__beta {
+.contact__state {
   margin: 0;
 }
 
-.contact__beta {
-  color: var(--text-2);
-  font-size: 0.875rem;
+.key-sheet__verified {
+  margin: 0 0 var(--space-3);
+  font-weight: 600;
+}
+
+.safety {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.safety > p {
+  margin: 0;
+}
+
+.safety__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.125rem;
+  letter-spacing: 0.05em;
+  color: var(--text);
+}
+
+.safety__error {
+  margin: 0;
+  color: var(--danger);
+  font-weight: 600;
 }
 
 /* ---- link this browser ----------------------------------------------------------------------- */

@@ -1,8 +1,11 @@
-import type { JSX } from 'react';
+import { useState, type JSX } from 'react';
 import { useIdentity } from '../app/hooks';
 import { Avatar } from '../ui/Avatar';
 import { Fingerprint } from '../ui/Fingerprint';
+import { Pill } from '../ui/Pill';
 import { Sheet } from '../ui/Sheet';
+import { SafetyCodeSheet } from './SafetyCodeSheet';
+import { Button } from '../ui/Button';
 
 export interface ContactDetailsProps {
   username: string;
@@ -29,6 +32,7 @@ export function ContactDetails({ username, onClose }: ContactDetailsProps): JSX.
 
 function Body({ username }: { username: string }): JSX.Element {
   const { status } = useIdentity(username);
+  const [codeOpen, setCodeOpen] = useState(false);
   const state =
     status === null ? '' : status.state === 'changed' ? 'Key changed' : status.state === 'trusted' ? 'Key pinned on first message' : 'No key yet';
   return (
@@ -39,7 +43,13 @@ function Body({ username }: { username: string }): JSX.Element {
       </p>
       <p className="contact__state">{state}</p>
       {status?.identityKey === undefined ? null : <Fingerprint label="Pinned key" identityKey={status.identityKey} />}
-      <p className="contact__beta">Safety codes come later</p>
+      {status?.verified === true ? <Pill tone="success">Verified</Pill> : null}
+      {status?.state === 'trusted' ? (
+        <Button variant="secondary" onClick={() => setCodeOpen(true)}>
+          {status.verified ? 'Safety code' : 'Verify safety code'}
+        </Button>
+      ) : null}
+      <SafetyCodeSheet username={username} open={codeOpen} onClose={() => setCodeOpen(false)} />
     </div>
   );
 }

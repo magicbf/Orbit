@@ -47,6 +47,9 @@ export type FakeMethod =
   | 'identity.status'
   | 'identity.accept'
   | 'identity.reject'
+  | 'contacts.safetyCode'
+  | 'contacts.verify'
+  | 'contacts.unverify'
   | 'requests.list'
   | 'requests.accept'
   | 'requests.delete'
@@ -96,6 +99,24 @@ interface Contact {
   state: 'trusted' | 'changed';
   changedKey: string | null;
   held: Held[];
+  /** The pinned key that was verified (verify.ts `verifiedKey`); only counts while it is still the pinned key. */
+  verifiedKey?: string | null;
+}
+
+/** verify.ts `isVerified`. */
+function isVerifiedContact(c: Contact): boolean {
+  return c.verifiedKey != null && c.verifiedKey === c.identityKey;
+}
+
+/** A deterministic 60-digit safety number for a name (groups of five, 12 groups). */
+function fakeSafetyDigits(username: string): string {
+  let h = 7;
+  let out = '';
+  for (let i = 0; out.length < 60; i += 1) {
+    h = (h * 31 + (username.charCodeAt(i % username.length) || 1) + i) % 1000003;
+    out += String(h % 100000).padStart(5, '0');
+  }
+  return out.slice(0, 60);
 }
 
 interface Account {
@@ -388,6 +409,7 @@ export class FakeClient implements OrbitClient {
     contact.state = status.state === 'changed' ? 'changed' : 'trusted';
     contact.changedKey = status.state === 'changed' ? (status.newIdentityKey ?? this.newKey()) : null;
     const from = contact.changedKey ?? contact.identityKey ?? this.newKey();
+    contact.verifiedKey = status.verified === true || status.wasVerified === true ? contact.identityKey : null;
     contact.held = Array.from({ length: status.held }, (_, i) => ({ id: this.newId(), key: from, body: `held ${i + 1}` }));
   }
 
@@ -700,7 +722,14 @@ export class FakeClient implements OrbitClient {
       const u = nameOrInvalid(username);
       const c = this.known.get(u);
       if (c === undefined || c.identityKey === null) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
-      const status: IdentityStatus = { state: c.state, identityKey: c.identityKey, held: c.held.length, verified: false, wasVerified: false };
+      const changed = c.state === 'changed';
+      const status: IdentityStatus = {
+        state: c.state,
+        identityKey: c.identityKey,
+        held: c.held.length,
+        verified: !changed && isVerifiedContact(c),
+        wasVerified: changed && isVerifiedContact(c),
+      };
       if (c.state === 'changed' && c.changedKey !== null) status.newIdentityKey = c.changedKey;
       return status;
     },
@@ -719,6 +748,7 @@ export class FakeClient implements OrbitClient {
       }
       if (c.state === 'changed' && c.changedKey !== null) {
         c.identityKey = c.changedKey;
+        c.verifiedKey = null;
         c.state = 'trusted';
         c.changedKey = null;
         // Queued messages waiting on the user go again (`sent` queued without a reason); failed ones stay failed.
@@ -845,14 +875,22 @@ export class FakeClient implements OrbitClient {
       this.call('contacts.blocked', []);
       return [...this.blockedNames].sort();
     },
-    safetyCode: async () => {
-      throw new OrbitError('invalid_state');
+    safetyCode: async (username) => {
+      this.call('contacts.safetyCode', [username]);
+      const u = nameOrInvalid(username);
+      this.requireSignedIn();
+      if (this.known.get(u)?.identityKey == null) throw new OrbitError('invalid_state');
+      const digits = fakeSafetyDigits(u);
+      const formatted = digits.match(/.{5}/g)!.join(' ');
+      return { digits, formatted, qr: new TextEncoder().encode(`fake-safety-${u}`) };
     },
-    verify: async () => {
-      throw new OrbitError('invalid_state');
+    verify: async (username) => {
+      this.call('contacts.verify', [username]);
+      this.setVerifiedFlag(username, true);
     },
-    unverify: async () => {
-      throw new OrbitError('invalid_state');
+    unverify: async (username) => {
+      this.call('contacts.unverify', [username]);
+      this.setVerifiedFlag(username, false);
     },
   };
 
@@ -950,6 +988,15 @@ export class FakeClient implements OrbitClient {
   private newId(): string {
     this.seq += 1;
     return `m${String(this.seq).padStart(6, '0')}`;
+  }
+
+  /** verify.ts `setVerified`: only a trusted contact with a pinned key; no event (client-core emits none). */
+  private setVerifiedFlag(username: string, verified: boolean): void {
+    const u = nameOrInvalid(username);
+    this.requireSignedIn();
+    const c = this.known.get(u);
+    if (c === undefined || c.identityKey === null || c.state !== 'trusted') throw new OrbitError('invalid_state');
+    c.verifiedKey = verified ? c.identityKey : null;
   }
 
   private newKey(): string {
