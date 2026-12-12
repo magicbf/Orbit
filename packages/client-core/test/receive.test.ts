@@ -29,7 +29,7 @@ import {
 } from '../src/state';
 import type { ClientEvents, Message, StoreOp } from '../src/types';
 import { newMessageId, padJson, RawPeer } from './helpers/raw-peer';
-import { createWorld, receive, type TestClient, type World } from './helpers/world';
+import { createWorld, knowName, receive, type TestClient, type World } from './helpers/world';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -213,6 +213,7 @@ describe('receive', () => {
     ev.clear();
     const peer = new RawPeer(peerName());
     const { envelope } = peer.first(await peer.bundleOf(c.store), 'retry me');
+    await knowName(c, peer.username, false);
     const snapshot = await c.store.snapshot();
     c.store.failBatch((ops) => ops.some((op) => op.key.startsWith(keys.messagePrefix(peer.username))));
 
@@ -331,7 +332,7 @@ describe('receive', () => {
       ev.clear();
       const snapshot = await c.store.snapshot();
       const batches = c.store.batches.length;
-      expect(await receive(c, envelope), k.name).toBe('dropped');
+      expect(await receive(c, envelope, { stranger: true }), k.name).toBe('dropped');
       expect(ev.undecryptable, k.name).toEqual([{ reason: k.reason }]);
       expect(ev.message, k.name).toEqual([]);
       expect(ev.identityChanged, k.name).toEqual([]);
@@ -433,7 +434,7 @@ describe('receive', () => {
     const foreign = stranger.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
       bundle: await stranger.bundleOf(c.store),
     });
-    expect(await receive(c, foreign)).toBe('dropped');
+    expect(await receive(c, foreign, { stranger: true })).toBe('dropped');
     expect(await c.store.snapshot()).toEqual(snapshot);
     expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
     // A device that holds the identity but is not on the own list is dropped as well.

@@ -72,6 +72,8 @@ export interface ClientEvents {
   sent: { id: string; conversation: string; status: 'queued' | 'sent' | 'failed'; reason?: string };
   connection: { state: 'connecting' | 'online' | 'offline' };
   identityChanged: { username: string };
+  requestReceived: { username: string };
+  requestChanged: { username: string };
   undecryptable: { reason: 'unreadable' | 'unsupported' };
   signedOut: Record<string, never>;
   replaced: Record<string, never>;

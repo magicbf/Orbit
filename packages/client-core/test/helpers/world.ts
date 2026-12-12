@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { fromBase64Url, toBase64Url, type PreKeyBundle } from '@orbit/crypto';
+import { fromBase64Url, openSealedSender, toBase64Url, type PreKeyBundle } from '@orbit/crypto';
+import { normalizeUsername } from '@orbit/protocol';
 import { Writable } from 'node:stream';
 import { buildApp } from '@orbit/server/app';
 import { createInlineHasher } from '@orbit/server/hasher';
@@ -16,6 +17,7 @@ import { keys, loadAccount, newContact, put, readJson, type AccountRecord, type 
 import { ControlledTransport } from './controlled-transport';
 import { CrashStore } from './crash-store';
 import { FakeClock } from './fake-clock';
+import { storedIdentity } from '../../src/prekeys';
 import type { RawPeer, SendOptions } from './raw-peer';
 import { totpCode } from './totp';
 
@@ -229,6 +231,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
             : { oneTimePreKeyId: device.oneTimePreKey.id, oneTimePreKey: fromBase64Url(device.oneTimePreKey.publicKey) }),
         };
       }
+      await knowName(to, peer.username, peer.stranger);
       const built = needsSession ? peer.first(bundle!, text, o) : peer.next(text, o);
       const res = await from.transport.request({
         method: 'POST',
@@ -261,7 +264,27 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
   return world;
 }
 
-/** Runs `processEnvelope` for `c` inside its queue, as the connection manager does. */
-export function receive(c: TestClient, envelope: Uint8Array, opts?: { heldKey?: string }): Promise<ReceiveOutcome> {
-  return c.core.queue.run(() => processEnvelope(c.core, envelope, opts));
+/** Records `name` as a known (trusted, unpinned) contact of `c` unless it has a record or is a real stranger. */
+export async function knowName(c: TestClient, name: string, stranger: boolean): Promise<void> {
+  if (stranger || name === c.username) return;
+  if ((await readJson<ContactRecord>(c.store, keys.contact(name))) !== undefined) return;
+  await c.store.seed(keys.contact(name), JSON.stringify(newContact(name)));
+}
+
+/**
+ * Runs `processEnvelope` for `c` inside its queue, as the connection manager does. A hand-driven `RawPeer` that is not
+ * `stranger` is a known contact: its name is recorded first, so that the request check does not apply to it.
+ */
+export async function receive(c: TestClient, envelope: Uint8Array, opts?: { heldKey?: string; stranger?: boolean }): Promise<ReceiveOutcome> {
+  const { stranger = false, ...rest } = opts ?? {};
+  const account = await loadAccount(c.store);
+  if (account !== undefined && !stranger) {
+    try {
+      const name = normalizeUsername(openSealedSender(storedIdentity(account.identityPrivateKey), envelope).senderUsername);
+      if (name !== null) await knowName(c, name, false);
+    } catch {
+      // unreadable: the receive path drops it
+    }
+  }
+  return c.core.queue.run(() => processEnvelope(c.core, envelope, rest));
 }

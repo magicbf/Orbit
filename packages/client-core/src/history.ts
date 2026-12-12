@@ -19,11 +19,14 @@ export interface Conversation {
   identity: 'trusted' | 'changed';
 }
 
-/** Contacts with at least one message, newest last message first. */
+/** Contacts with at least one message (requests and blocked contacts are not conversations), newest last message first. */
 export async function conversationsOf(store: Store): Promise<Conversation[]> {
   const contacts = (await listJson<ContactRecord>(store, keys.contactPrefix))
     .map((e) => e.value)
-    .filter((c): c is ContactRecord & { lastMessage: { at: number; id: string } } => c.lastMessage !== null);
+    .filter(
+      (c): c is ContactRecord & { lastMessage: { at: number; id: string } } =>
+        c.lastMessage !== null && c.state !== 'request' && c.state !== 'blocked',
+    );
   contacts.sort((a, b) => b.lastMessage.at - a.lastMessage.at || (a.username < b.username ? -1 : 1));
   const out: Conversation[] = [];
   for (const c of contacts) {

@@ -180,7 +180,7 @@ describe('outbox states', () => {
     }
     await expect.poll(() => statusOf(a, b.username, id), WAIT).toBe('sent');
     await expect.poll(() => outbox(a), WAIT).toEqual([]);
-    expect(await bodies(b, a.username)).toEqual(['patience']);
+    await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['patience']);
     // One event for the first failure (the reason never changed afterwards), one for success.
     expect(ra.sent).toEqual([
       { id, conversation: b.username, status: 'queued', reason: 'network' },

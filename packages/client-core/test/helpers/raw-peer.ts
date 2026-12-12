@@ -84,16 +84,24 @@ export class RawPeer {
   constructor(
     readonly username: string,
     readonly deviceId = 1,
-    o: { identity?: IdentityKeyPair } = {},
+    o: { identity?: IdentityKeyPair; stranger?: boolean } = {},
   ) {
     this.identity = o.identity ?? generateIdentityKeyPair();
+    this.stranger = o.stranger === true;
   }
+
+  /**
+   * Whether the request check applies to this peer. By default a peer is a stand-in for a contact the recipient already
+   * knows (the test world records its name before delivery, as a conversation partner); `stranger: true` leaves the
+   * name unknown, so that the check runs against the real server (tests of the request path use real accounts).
+   */
+  readonly stranger: boolean;
 
   /** A peer that shares the identity stored in `store`'s account (another device of that account). */
   static async ownDevice(store: Store, deviceId: number): Promise<RawPeer> {
     const a = await loadAccount(store);
     if (a === undefined) throw new Error('no account');
-    return new RawPeer(a.username, deviceId, { identity: identityFromPrivateKey(fromBase64Url(a.identityPrivateKey)) });
+    return new RawPeer(a.username, deviceId, { identity: identityFromPrivateKey(fromBase64Url(a.identityPrivateKey)), stranger: true });
   }
 
   /**

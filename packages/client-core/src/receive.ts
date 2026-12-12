@@ -22,6 +22,7 @@ import type { Core } from './core';
 import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { storedIdentity } from './prekeys';
+import { lookupStranger, type StrangerVerdict } from './requests';
 import {
   del,
   keys,
@@ -45,7 +46,8 @@ import {
 } from './state';
 import type { StoreOp } from './types';
 
-export type ReceiveOutcome = 'stored' | 'duplicate' | 'dropped' | 'held';
+/** `retry`: the request check could not be made; nothing was written and the envelope must NOT be acknowledged. */
+export type ReceiveOutcome = 'stored' | 'duplicate' | 'dropped' | 'held' | 'retry';
 
 type DropReason = 'unreadable' | 'unsupported';
 
@@ -58,6 +60,8 @@ interface Plan {
   after(core: Core): void;
   /** The key of an existing held record that already holds this envelope (it stays). */
   keepsHeld?: string;
+  /** With outcome `retry`: the claimed name whose check failed. */
+  unchecked?: string;
 }
 
 const SEEN_PRUNE_INTERVAL_MS = 3_600_000;
@@ -74,6 +78,11 @@ function drop(reason: DropReason): Plan {
   return { outcome: 'dropped', ops: [], contacts: [], after: (core) => core.events.emit('undecryptable', { reason }) };
 }
 
+/** Acknowledged and dropped without a trace (a blocked name, a forgery, a full request list). */
+function silentDrop(ops: StoreOp[] = []): Plan {
+  return { outcome: 'dropped', ops, contacts: [], after: nothing };
+}
+
 function duplicate(ops: StoreOp[] = []): Plan {
   return { outcome: 'duplicate', ops, contacts: [], after: nothing };
 }
@@ -83,15 +92,22 @@ function duplicate(ops: StoreOp[] = []): Plan {
  * safe to acknowledge; rejects only when the store fails (then nothing was written and the envelope must NOT be
  * acknowledged). Everything an envelope changes is written in one batch; events fire only after it resolved.
  *
+ * `opts.skipNames` is the connection's set of claimed names whose request check failed: an envelope claiming one is
+ * left unchecked at once (`retry`), and a `retry` adds its name.
+ *
  * `opts.heldKey` names the held record this envelope was replayed from: every outcome deletes it (and counts it off
  * the contact's `heldCount`) in the same batch, except a re-hold, which keeps that record as it is.
  */
-export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldKey?: string } = {}): Promise<ReceiveOutcome> {
+export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldKey?: string; skipNames?: Set<string> } = {}): Promise<ReceiveOutcome> {
   const account = await requireSignedIn(core.store);
   const ours = storedIdentity(account.identityPrivateKey);
   const now = core.clock.now();
 
-  const plan = await planEnvelope(core, account, ours, envelope, now);
+  const plan = await planEnvelope(core, account, ours, envelope, now, opts.skipNames);
+  if (plan.outcome === 'retry') {
+    if (plan.unchecked !== undefined) opts.skipNames?.add(plan.unchecked);
+    return 'retry';
+  }
   const ops = [...plan.ops];
   let contacts = plan.contacts;
   if (opts.heldKey !== undefined && plan.keepsHeld !== opts.heldKey) {
@@ -108,7 +124,8 @@ export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldK
   // A new pin (never a state change: the backup keeps the old pin of a `changed` contact) makes the backup pending.
   for (const c of contacts) {
     const before = await readJson<ContactRecord>(core.store, keys.contact(c.username));
-    if (c.identityKey !== null && before?.identityKey !== c.identityKey) {
+    // Requests are never backed up.
+    if (c.state !== 'request' && c.identityKey !== null && before?.identityKey !== c.identityKey) {
       ops.push(...(await backupDirtyOps(core)));
       break;
     }
@@ -194,7 +211,14 @@ function nextSessions(retained: Session[], used: number, session: Session): Devi
   return { current: session, previous: others.slice(0, MAX_PREVIOUS_SESSIONS) };
 }
 
-async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKeyPair, envelope: Bytes, now: number): Promise<Plan> {
+async function planEnvelope(
+  core: Core,
+  account: AccountRecord,
+  ours: IdentityKeyPair,
+  envelope: Bytes,
+  now: number,
+  skipNames: Set<string> | undefined,
+): Promise<Plan> {
   const { store } = core;
 
   let sealed: SealedSenderContent;
@@ -211,6 +235,14 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
   const own = sender === account.username;
   // This device never sends to itself.
   if (own && deviceId === account.deviceId) return drop('unreadable');
+
+  // A blocked name, or one whose request check already failed on this connection, is settled before any decryption.
+  let existing: ContactRecord | undefined;
+  if (!own) {
+    if (skipNames?.has(sender) === true) return { outcome: 'retry', ops: [], contacts: [], after: nothing, unchecked: sender };
+    existing = await readJson<ContactRecord>(store, keys.contact(sender));
+    if (existing?.state === 'blocked') return silentDrop();
+  }
 
   // Store reads happen outside the crypto calls, so a store failure rejects instead of dropping the envelope.
   const stored = await loadSessions(store, sender, deviceId);
@@ -242,11 +274,36 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
   }
 
-  if (content.kind === 'profile_key') {
-    return profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now);
-  }
   // contact_state is not handled yet.
-  if (content.kind !== 'text') return drop('unsupported');
+  if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
+  if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');
+
+  // A name with no record is a stranger: the server's signed record of the name must vouch for this device and key.
+  let stranger: Extract<StrangerVerdict, { verdict: 'ok' }> | undefined;
+  if (!own && existing === undefined) {
+    const openRequests = (await listJson<ContactRecord>(store, keys.contactPrefix)).filter((e) => e.value.state === 'request').length;
+    if (openRequests >= TIMING.maxOpenRequests) return silentDrop();
+    const verdict = await lookupStranger(core, sender, deviceId, d.remoteKey);
+    if (verdict.verdict === 'retry') return { outcome: 'retry', ops: [], contacts: [], after: nothing, unchecked: sender };
+    if (verdict.verdict === 'forged') return silentDrop();
+    stranger = verdict;
+  }
+  const strangerRecord = (): ContactRecord | undefined =>
+    stranger === undefined
+      ? existing
+      : {
+          ...newContact(sender),
+          state: 'request',
+          identityKey: toBase64Url(d.remoteKey),
+          listVersion: stranger.listVersion,
+          deviceIds: stranger.deviceIds,
+          requestCount: 0,
+          updatedAt: now,
+        };
+
+  if (content.kind === 'profile_key') {
+    return profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
+  }
 
   const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;
@@ -258,9 +315,8 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     conversation = content.syncTo;
     contact = (await readJson<ContactRecord>(store, keys.contact(conversation))) ?? newContact(conversation);
   } else {
-    if (content.syncTo !== undefined) return drop('unsupported');
     conversation = sender;
-    contact = (await readJson<ContactRecord>(store, keys.contact(sender))) ?? newContact(sender);
+    contact = strangerRecord() ?? newContact(sender);
     if (contact.identityKey !== null && contact.identityKey !== remoteKeyText) {
       return hold(core, contact, remoteKeyText, envelope, now);
     }
@@ -274,6 +330,10 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     // Shown already: keep the session it came on (and spend its one-time prekey), store no second copy.
     return duplicate(sessionOps);
   }
+  const isRequest = !own && contact.state === 'request';
+  const heldBefore = contact.requestCount ?? 0;
+  // A request keeps a bounded number of messages; the rest are acknowledged and dropped (the ratchet still advances).
+  if (isRequest && heldBefore >= TIMING.maxRequestMessages) return silentDrop(sessionOps);
 
   const at = nextMessageAt(contact, now);
   const record: MessageRecord = {
@@ -287,6 +347,7 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     reason: null,
   };
   const updated: ContactRecord = { ...contact, lastMessage: { at, id: content.id } };
+  if (isRequest) updated.requestCount = heldBefore + 1;
   // A sync copy never touches the pin of the conversation's contact.
   if (!own && updated.identityKey === null) {
     updated.identityKey = remoteKeyText;
@@ -298,7 +359,10 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     outcome: 'stored',
     ops: [...sessionOps, put(keys.message(conversation, at, content.id), record), put(seenKey, { t: now } satisfies SeenRecord)],
     contacts: [updated],
-    after: (c) => c.events.emit('message', { message }),
+    after: (c) => {
+      c.events.emit('message', { message });
+      if (isRequest) c.events.emit(heldBefore === 0 ? 'requestReceived' : 'requestChanged', { username: sender });
+    },
   };
 }
 
@@ -319,6 +383,7 @@ async function profileKeyPlan(
   retained: Session[],
   envelope: Bytes,
   now: number,
+  known: ContactRecord | undefined,
 ): Promise<Plan> {
   const { store } = core;
   const remoteKeyText = toBase64Url(d.remoteKey);
@@ -326,7 +391,7 @@ async function profileKeyPlan(
   if (own) {
     if (!equal(d.remoteKey, storedIdentity(account.identityPrivateKey).signing.publicKey)) return drop('unreadable');
   } else {
-    contact = (await readJson<ContactRecord>(store, keys.contact(sender))) ?? newContact(sender);
+    contact = known ?? newContact(sender);
     if (contact.identityKey !== null && contact.identityKey !== remoteKeyText) return hold(core, contact, remoteKeyText, envelope, now);
   }
   const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];

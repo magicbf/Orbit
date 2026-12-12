@@ -92,6 +92,10 @@ interface Socket {
   pending: number;
   /** Ids safe to acknowledge, not yet sent. */
   acks: number[];
+  /** Claimed names whose request check failed on this connection: their envelopes stay unacknowledged (redelivered on reconnect). */
+  unchecked: Set<string>;
+  /** An envelope was left unacknowledged: the socket is dropped (with backoff) once its queue has caught up. */
+  retrying: boolean;
   upkeepScheduled: boolean;
   cancelReady: (() => void) | null;
   /** The periodic upkeep timer, armed while the socket is ready. */
@@ -114,7 +118,9 @@ export interface ConnectionHooks {
  * Acknowledgement: an id is acknowledged only after `processEnvelope` resolved for it (stored, duplicate, dropped or
  * held), only on the socket it arrived on, in frames of at most `LIMITS.maxAckIds` ids. Ids that become ready while
  * more envelopes of the same socket wait in the queue are collected and sent together once the queue has caught up
- * (or 100 are collected). A store failure acknowledges nothing for that id and drops the socket; the server
+ * (or 100 are collected). An envelope whose sender could not be checked (`processEnvelope` answered `retry`) is not
+ * acknowledged and later envelopes claiming that name on this socket are skipped the same way; when the queue has
+ * caught up the socket is dropped and reconnects with backoff, and the server redelivers them. A store failure acknowledges nothing for that id and drops the socket; the server
  * redelivers on the next connection.
  */
 export class Connection {
@@ -214,6 +220,8 @@ export class Connection {
       received: new Set(),
       pending: 0,
       acks: [],
+      unchecked: new Set(),
+      retrying: false,
       upkeepScheduled: false,
       cancelReady: null,
       cancelUpkeep: null,
@@ -339,15 +347,24 @@ export class Connection {
           this.core.events.emit('undecryptable', { reason: 'unreadable' });
           return true;
         }
-        await processEnvelope(this.core, bytes);
-        return true;
+        // `retry`: the stranger could not be checked (offline, 5xx, 429). Not acknowledged, not stored, not shown.
+        return (await processEnvelope(this.core, bytes, { skipNames: s.unchecked })) !== 'retry';
       })
       .then(
         (handled) => {
           s.pending -= 1;
-          if (handled && this.live(s)) {
+          if (!this.live(s)) return;
+          if (handled) {
             s.acks.push(id);
             if (s.pending === 0 || s.acks.length >= LIMITS.maxAckIds) this.flush(s);
+          } else {
+            s.retrying = true;
+          }
+          // Once the queue has caught up, an unchecked envelope is fetched again on a fresh connection (the server
+          // redelivers what is unacknowledged); the reconnect backoff keeps a failing lookup from looping.
+          if (s.retrying && s.pending === 0) {
+            this.flush(s);
+            this.down(s, true);
           }
         },
         () => {
