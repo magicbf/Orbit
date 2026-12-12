@@ -30,6 +30,9 @@ describe('loadConfig', () => {
       sendRecipientsPerAccountPerHour: 50,
       linkPerAccountPerHour: 30,
       deliveryTokenPerAccountPerHour: 10,
+      sealedSendsPerIpPerHour: 600,
+      sealedBundlesPerIpPerHour: 120,
+      sealedSendsPerRecipientPerHour: 1000,
     });
     expect(c.queueMaxPerDevice).toBe(5000);
     expect(c.ws).toEqual({ ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: 30000 });

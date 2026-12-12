@@ -48,6 +48,9 @@ beforeAll(async () => {
       sendRecipientsPerAccountPerHour: unlimited,
       linkPerAccountPerHour: unlimited,
       deliveryTokenPerAccountPerHour: unlimited,
+      sealedSendsPerIpPerHour: unlimited,
+      sealedBundlesPerIpPerHour: unlimited,
+      sealedSendsPerRecipientPerHour: unlimited,
     },
     ws: base.ws,
   });

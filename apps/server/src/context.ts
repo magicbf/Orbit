@@ -29,6 +29,9 @@ export interface AppContext {
   sendRecipients: SlidingWindowCounter;
   linkAccountLimiter: SlidingWindowCounter;
   deliveryTokenLimiter: SlidingWindowCounter;
+  sealedSendIpLimiter: SlidingWindowCounter;
+  sealedBundleIpLimiter: SlidingWindowCounter;
+  sealedRecipientLimiter: SlidingWindowCounter;
   notifier: DeliveryNotifier;
 }
 
@@ -99,6 +102,9 @@ export function createContext(deps: AppDeps): AppContext {
     sendRecipients: counter(limits.sendRecipientsPerAccountPerHour, HOUR_MS),
     linkAccountLimiter: counter(limits.linkPerAccountPerHour, HOUR_MS),
     deliveryTokenLimiter: counter(limits.deliveryTokenPerAccountPerHour, HOUR_MS),
+    sealedSendIpLimiter: counter(limits.sealedSendsPerIpPerHour, HOUR_MS),
+    sealedBundleIpLimiter: counter(limits.sealedBundlesPerIpPerHour, HOUR_MS),
+    sealedRecipientLimiter: counter(limits.sealedSendsPerRecipientPerHour, HOUR_MS),
     notifier: deps.notifier ?? new InProcessNotifier(),
   };
 }
