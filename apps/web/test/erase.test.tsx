@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState, type JSX } from 'react';
 import { MemoryStore } from '@orbit/client-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EraseBlockedError, eraseBrowser, LOGOUT_TIMEOUT_MS } from '../src/app/erase';
+import { EraseBlockedError, eraseBrowser, LOGOUT_TIMEOUT_MS, ServerUnreachableError } from '../src/app/erase';
 import { createLastReadStore } from '../src/app/last-read';
 import { createSession, type Session } from '../src/app/session';
 import { eraseDatabase, IdbStore } from '../src/storage/idb-store';
@@ -179,7 +179,7 @@ describe('eraseBrowser', () => {
     await eraseDatabase();
   });
 
-  it('logs out with wipe, erases the database, keeps the appearance prefs and reloads', async () => {
+  it('logs out, wipes, erases the database, keeps the appearance prefs and reloads', async () => {
     const store = await seededStore();
     const client = new FakeClient({ username: 'alice' });
     const session = signedInSession(client);
@@ -192,7 +192,10 @@ describe('eraseBrowser', () => {
 
     await eraseBrowser({ session, closeStore: () => store.close(), reload });
 
-    expect(client.calls.filter((c) => c.method === 'account.logout')).toEqual([{ method: 'account.logout', args: [{ wipe: true }] }]);
+    expect(client.calls.filter((c) => c.method === 'account.logout')).toEqual([
+      { method: 'account.logout', args: [] },
+      { method: 'account.logout', args: [{ wipe: true }] },
+    ]);
     expect(await storeIsEmpty()).toBe(true);
     expect(localStorage.getItem('orbit.theme')).toBe('dark');
     expect(localStorage.getItem('orbit.amoled')).toBe('0');
@@ -276,5 +279,94 @@ describe('eraseBrowser', () => {
       vi.restoreAllMocks();
     }
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('eraseBrowser: the server could not be reached', () => {
+  afterEach(async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    await eraseDatabase();
+  });
+
+  it('rejects with the warning before wiping; proceed then erases', async () => {
+    const store = await seededStore();
+    const client = new FakeClient({ username: 'alice' });
+    client.scriptLogoutServer(false);
+    const reload = vi.fn();
+    const err: unknown = await eraseBrowser({ session: signedInSession(client), closeStore: () => store.close(), reload }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServerUnreachableError);
+    // Signed out locally, nothing wiped yet.
+    expect(client.calls.filter((c) => c.method === 'account.logout')).toEqual([{ method: 'account.logout', args: [] }]);
+    expect(reload).not.toHaveBeenCalled();
+    expect(await storeIsEmpty()).toBe(false);
+    await (err as ServerUnreachableError).proceed();
+    expect(client.calls.filter((c) => c.method === 'account.logout').at(-1)).toEqual({ method: 'account.logout', args: [{ wipe: true }] });
+    expect(await storeIsEmpty()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+function ThrowingHarness({ erase }: { erase: () => Promise<void> }): JSX.Element {
+  return <EraseDialog open onCancel={() => {}} onErase={erase} />;
+}
+
+describe('erase dialog: the server could not be reached', () => {
+  const warn = (proceed = vi.fn(() => Promise.resolve()), cancel = vi.fn(() => Promise.resolve())) => ({
+    proceed,
+    cancel,
+    erase: vi.fn(() => Promise.reject(new ServerUnreachableError(proceed, cancel))),
+  });
+
+  async function confirmErase(erase: () => Promise<void>) {
+    const user = userEvent.setup();
+    render(<ThrowingHarness erase={erase} />);
+    await user.type(screen.getByLabelText('Type erase to confirm'), 'erase');
+    await user.click(screen.getByRole('button', { name: 'Erase this browser' }));
+    return user;
+  }
+
+  it('shows the warning with "Erase anyway" and "Cancel"; Erase anyway proceeds', async () => {
+    const w = warn();
+    const user = await confirmErase(w.erase);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(
+      "Orbit couldn't reach the server. This browser will stay in your device list until you remove it from another device.",
+    );
+    expect(screen.queryByLabelText('Type erase to confirm')).toBeNull();
+    expect(w.proceed).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Erase anyway' }));
+    expect(w.proceed).toHaveBeenCalledTimes(1);
+    expect(w.cancel).not.toHaveBeenCalled();
+  });
+
+  it('Cancel runs the cancel path and closes the dialog', async () => {
+    const onCancel = vi.fn();
+    const w = warn();
+    const user = userEvent.setup();
+    render(<EraseDialog open onCancel={onCancel} onErase={w.erase} />);
+    await user.type(screen.getByLabelText('Type erase to confirm'), 'erase');
+    await user.click(screen.getByRole('button', { name: 'Erase this browser' }));
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(w.cancel).toHaveBeenCalledTimes(1);
+    expect(w.proceed).not.toHaveBeenCalled();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed Erase anyway is shown and can be tried again', async () => {
+    const proceed = vi.fn().mockRejectedValueOnce(new EraseBlockedError()).mockResolvedValue(undefined);
+    const w = warn(proceed);
+    const user = await confirmErase(w.erase);
+    await user.click(await screen.findByRole('button', { name: 'Erase anyway' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Close the other Orbit tabs/);
+    await user.click(screen.getByRole('button', { name: 'Erase anyway' }));
+    expect(proceed).toHaveBeenCalledTimes(2);
+  });
+
+  it('with the server reached there is no warning', async () => {
+    const erase = vi.fn(() => Promise.resolve());
+    await confirmErase(erase);
+    expect(erase).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Erase anyway' })).toBeNull();
   });
 });

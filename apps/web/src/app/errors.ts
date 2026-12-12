@@ -57,6 +57,11 @@ function isOrbitErrorLike(e: unknown): e is { code: unknown; retryAfterSeconds?:
   return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'OrbitError' && 'code' in e;
 }
 
+/** The code of an `OrbitError`, or null for anything else. */
+export function errorCode(e: unknown): string | null {
+  return isOrbitErrorLike(e) && typeof e.code === 'string' ? e.code : null;
+}
+
 function waitText(seconds: number): string {
   if (seconds < 90) {
     const s = Math.max(1, Math.ceil(seconds));

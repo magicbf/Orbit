@@ -463,20 +463,12 @@ html[data-hidden] .splash__mark {
   min-width: 0;
 }
 
-.create__beta,
 .create__notice {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-m);
   background: var(--surface-2);
   color: var(--text);
   font-size: 0.875rem;
-}
-
-.create__beta {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  border-left: 3px solid var(--accent);
 }
 
 .create__start-over {

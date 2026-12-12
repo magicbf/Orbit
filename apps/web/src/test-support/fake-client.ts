@@ -348,12 +348,17 @@ export class FakeClient implements OrbitClient {
     contact.held = Array.from({ length: status.held }, (_, i) => ({ id: this.newId(), key: from, body: `held ${i + 1}` }));
   }
 
-  /** Adds another device of this account on the "server" and in its list; returns its id. */
-  addDevice(o: { createdAt?: number } = {}): number {
+  /** Adds another device of this account on the "server" (and in its list unless `listed: false`); returns its id. */
+  addDevice(o: { createdAt?: number; listed?: boolean } = {}): number {
     const id = Math.max(0, ...this.devicesOnServer.map((d) => d.id)) + 1;
     this.devicesOnServer.push({ id, createdAt: o.createdAt ?? this.now() });
-    this.deviceList = { version: (this.deviceList?.version ?? 0) + 1, deviceIds: [...(this.deviceList?.deviceIds ?? []), id] };
+    if (o.listed !== false) this.listDevice(id);
     return id;
+  }
+
+  /** Names a device of the account in its signed list (the new browser publishing the list after a link). */
+  listDevice(id: number): void {
+    this.deviceList = { version: (this.deviceList?.version ?? 0) + 1, deviceIds: [...(this.deviceList?.deviceIds ?? []), id] };
   }
 
   /** The server revoked this device: local sign-out, stop, then `signedOut` (client.ts `signedOut`). */

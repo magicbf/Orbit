@@ -1,6 +1,6 @@
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_TEXTS } from '../src/app/errors';
 import { Devices } from '../src/screens/Devices';
 import { FakeClient } from '../src/test-support/fake-client';
@@ -37,7 +37,8 @@ describe('devices', () => {
     expect(within(other).queryByText('This device')).toBeNull();
     expect(other).toHaveTextContent(/June.*2026|2026.*June|2026/);
     expect(within(other).getByRole('button', { name: /remove device 2/i })).toBeInTheDocument();
-    expect(screen.getByText(/linking another device/i)).toBeInTheDocument();
+    expect(screen.queryByText(/coming later/i)).toBeNull();
+    expect(screen.queryByText('Waiting to link')).toBeNull();
   });
 
   it('Remove asks to confirm, calls devices.remove, and the row disappears', async () => {
@@ -98,5 +99,114 @@ describe('devices', () => {
     await act(settle);
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
     expect(w.client.calls.filter((c) => c.method === 'devices.list')).toHaveLength(2);
+  });
+});
+
+describe('devices: waiting and linking', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a device the signed list does not name reads "Waiting to link"; a listed one does not', async () => {
+    await show((c) => {
+      c.addDevice();
+      c.addDevice({ listed: false });
+    });
+    const items = screen.getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    expect(within(items[1] as HTMLElement).queryByText('Waiting to link')).toBeNull();
+    expect(within(items[2] as HTMLElement).getByText('Waiting to link')).toBeInTheDocument();
+  });
+
+  it('the code field is for typing a code: autocomplete off, characters capitalised', async () => {
+    await show();
+    const field = screen.getByLabelText('Code from the new browser');
+    expect(field).toHaveAttribute('autocomplete', 'off');
+    expect(field).toHaveAttribute('autocapitalize', 'characters');
+  });
+
+  it('Link sends the code, clears the field and says Sent', async () => {
+    const user = userEvent.setup();
+    const w = await show((c) => {
+      c.addDevice({ listed: false });
+      c.scriptApproveLink({ deviceId: 2 });
+    });
+    await user.type(screen.getByLabelText('Code from the new browser'), 'abcd-efgh-jkmn');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    expect(w.client.calls.filter((c) => c.method === 'devices.approveLink')).toEqual([{ method: 'devices.approveLink', args: ['abcd-efgh-jkmn'] }]);
+    expect(screen.getByRole('status')).toHaveTextContent('Sent. The new browser finishes on its own.');
+    expect(screen.getByLabelText('Code from the new browser')).toHaveValue('');
+  });
+
+  it('re-reads the list every 2.5 s and says Linked once the new device is listed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const w = await show((c) => {
+      c.addDevice({ listed: false });
+      c.scriptApproveLink({ deviceId: 2 });
+    });
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    const lists = (): number => w.client.calls.filter((c) => c.method === 'devices.list').length;
+    const before = lists();
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(lists()).toBe(before + 1);
+    expect(screen.queryByText('Linked')).toBeNull();
+    expect(screen.getByText('Waiting to link')).toBeInTheDocument();
+    w.client.listDevice(2);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.getByText('Linked')).toBeInTheDocument();
+    expect(screen.queryByText('Waiting to link')).toBeNull();
+    const after = lists();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(lists()).toBe(after);
+  });
+
+  it('gives up after 60 s', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const w = await show((c) => {
+      c.addDevice({ listed: false });
+      c.scriptApproveLink({ deviceId: 2 });
+    });
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    const before = w.client.calls.filter((c) => c.method === 'devices.list').length;
+    await act(() => vi.advanceTimersByTimeAsync(70_000));
+    expect(w.client.calls.filter((c) => c.method === 'devices.list').length - before).toBe(24);
+    expect(screen.queryByText('Linked')).toBeNull();
+  });
+
+  it('link_not_found shows the calm message and keeps the code to correct', async () => {
+    const user = userEvent.setup();
+    await show();
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    expect(screen.getByRole('alert')).toHaveTextContent('No device is waiting with that code. Check it and try again.');
+    expect(screen.getByLabelText('Code from the new browser')).toHaveValue('ABCD-EFGH-JKMN');
+  });
+
+  it('another failure uses the generic error text', async () => {
+    const user = userEvent.setup();
+    const w = await show();
+    w.client.failNext('devices.approveLink', 'network');
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    expect(screen.getByRole('alert')).toHaveTextContent(ERROR_TEXTS.network);
+  });
+
+  it('never puts the code in storage or the address', async () => {
+    const user = userEvent.setup();
+    await show((c) => c.scriptApproveLink({ deviceId: 2 }));
+    await user.type(screen.getByLabelText('Code from the new browser'), 'ABCD-EFGH-JKMN');
+    await user.click(screen.getByRole('button', { name: 'Link' }));
+    await act(settle);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('JKMN');
+    expect(location.href).not.toContain('JKMN');
   });
 });

@@ -1,4 +1,5 @@
 import { eraseDatabase } from '../storage/idb-store';
+import { StorageUnreadableError } from '../storage/errors';
 import type { Session } from './session';
 
 /** The appearance preferences survive an erase (spec §4.3: they are not account data). */
@@ -12,6 +13,24 @@ export class EraseBlockedError extends Error {
   constructor() {
     super('Close the other Orbit tabs in this browser, then try again.');
     this.name = 'EraseBlockedError';
+  }
+}
+
+/**
+ * The server could not be reached when this device signed out, so it stays in the account's device list until it is
+ * removed from another device. Thrown by `eraseBrowser` after the local sign-out and before anything is wiped; the
+ * caller asks the user, then calls exactly one of the two:
+ * - `proceed`: erase anyway (wipes the store, deletes the database and reloads, as `eraseBrowser` does);
+ * - `cancel`: keep the data; this device is already signed out locally, so the app returns to the sign-in screen with
+ *   the store intact (the device that is still listed is removed the next time this browser signs in).
+ */
+export class ServerUnreachableError extends Error {
+  constructor(
+    readonly proceed: () => Promise<void>,
+    readonly cancel: () => Promise<void>,
+  ) {
+    super('The server could not be reached.');
+    this.name = 'ServerUnreachableError';
   }
 }
 
@@ -48,11 +67,22 @@ function webStorage(name: 'localStorage' | 'sessionStorage'): Storage | undefine
   }
 }
 
+/** Wipes the client's store; a failure, or a client that cannot answer, stops it instead (the database goes anyway). */
+async function wipeClient(session: Session): Promise<void> {
+  try {
+    await session.client.account.logout({ wipe: true });
+  } catch {
+    await session.client.stop().catch(() => {});
+  }
+}
+
 /**
- * "Erase this browser" (spec §4.4): `logout({ wipe: true })` when a client exists (it removes this device on the
- * server; a failure, such as being offline, or no answer within `LOGOUT_TIMEOUT_MS`, does not stop the local erase:
- * the client is stopped and the erase goes on), closes the open store, deletes the
- * database, clears web storage except the appearance preferences, then reloads.
+ * "Erase this browser" (spec §4.4): `logout()` when a client exists (it removes this device on the server and signs
+ * it out here; a failure, such as being offline, or no answer within `LOGOUT_TIMEOUT_MS`, does not stop the local
+ * erase: the client is stopped and the erase goes on). When the report says the server was not reached (`server:
+ * false`) it rejects with `ServerUnreachableError` before wiping anything, so the caller can warn first. Then the
+ * client's store is wiped, the open store is closed, the database deleted, web storage cleared except the appearance
+ * preferences, and the page reloaded.
  *
  * Rejects with `EraseBlockedError` when another connection keeps the database open; the deletion still waits for it,
  * and once that connection closes the page reloads. Any other failure rejects and does not reload.
@@ -66,8 +96,9 @@ export async function eraseBrowser(opts: EraseOptions = {}): Promise<void> {
     const timedOut = new Promise<never>((_resolve, reject) => {
       cancel = setTimer(() => reject(new Error('sign-out timed out')), LOGOUT_TIMEOUT_MS);
     });
+    let report: { server: boolean } | null = null;
     try {
-      await Promise.race([session.client.account.logout({ wipe: true }), timedOut]);
+      report = await Promise.race([session.client.account.logout(), timedOut]);
     } catch {
       // Offline, too slow, or the store is unreadable: the local erase below still removes everything. The client
       // may still be running (a refused logout does not stop it): stop it before its store goes.
@@ -75,8 +106,29 @@ export async function eraseBrowser(opts: EraseOptions = {}): Promise<void> {
     } finally {
       cancel();
     }
+    if (report !== null && !report.server) {
+      throw new ServerUnreachableError(
+        async () => {
+          await wipeClient(session);
+          session.dispose();
+          await removeEverything(opts, reload);
+        },
+        async () => {
+          try {
+            await session.boot();
+          } catch (e) {
+            session.setPhase('storage_unreadable', { unreadableReason: e instanceof StorageUnreadableError ? e.reason : 'unavailable' });
+          }
+        },
+      );
+    }
+    if (report !== null) await wipeClient(session);
     session.dispose();
   }
+  await removeEverything(opts, reload);
+}
+
+async function removeEverything(opts: EraseOptions, reload: () => void): Promise<void> {
   opts.closeStore?.();
 
   let blocked = false;

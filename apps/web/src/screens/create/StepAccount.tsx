@@ -43,7 +43,6 @@ function errorCode(err: unknown): string | null {
 export function StepAccount({ onBegun }: { onBegun(b: Begun): void }): JSX.Element {
   const session = useSession();
   const titleId = `${useId()}-title`;
-  const betaId = `${useId()}-beta`;
   const [username, setUsername] = useState('');
   const [errors, setErrors] = useState<Errors>(NO_ERRORS);
   const [failure, setFailure] = useState<string | null>(null);
@@ -102,12 +101,7 @@ export function StepAccount({ onBegun }: { onBegun(b: Begun): void }): JSX.Eleme
       </h1>
       <p className="create__lead">Pick a username and a password. No phone number or email needed.</p>
 
-      <div className="create__beta" role="note" aria-labelledby={betaId}>
-        <p>
-          <strong id={betaId}>Orbit is in beta.</strong>
-        </p>
-        <p>There is no account recovery yet: if this browser&apos;s data is lost or erased, the account is lost with it.</p>
-      </div>
+      <p className="create__notice">If this browser&apos;s data is lost, your recovery code brings back your account and contacts.</p>
 
       <form className="create__form" noValidate onSubmit={(e) => void onSubmit(e)}>
         <TextField
