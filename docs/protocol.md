@@ -746,7 +746,7 @@ Other stored values:
 | Limiter memory | Each limiter holds at most 10 000 keys (§8.9 on eviction) |
 | Password hashing | Pool of `worker_threads` (default the available parallelism capped at 4, at least 1), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
 | Pending account lifetime | 3 600 000 ms |
-| Link requests | 600 000 ms lifetime; at most 5 open per account (replacing a device's own request does not count) and 30 posted per rolling hour per account (`ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR`), both `429 rate_limited` with `Retry-After`. Bundle at most 1 048 576 bytes. |
+| Link requests | 600 000 ms lifetime; at most 5 open per account (replacing a device's own request does not count, nor does the request of a device the signed list already names, which is also left out of `GET /v1/link/requests`) and 30 posted per rolling hour per account (`ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR`), both `429 rate_limited` with `Retry-After`. Bundle at most 1 048 576 bytes. |
 | Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
 
 ### 8.8 Device list semantics
@@ -1388,26 +1388,29 @@ happened: `server` is `true` when the device is gone on the server (the `DELETE`
 publish it needed succeeded or met `401`, and `false` when either call failed for another reason (offline, `5xx`, a
 refused list); the local sign-out or wipe happens in both cases, and a caller that ignores the result is unaffected.
 A device with nothing to remove (already signed out) reports `true`. A signed-out device whose `DELETE` failed is
-removed by the next login (`leftoverDeviceId`) or, if unlisted, by the server's sweep (60 minutes, §9.4).
+removed by the next login (`leftoverDeviceId`) or, if unlisted, by the server's sweep (60 minutes, §8.8).
 
 **Login without the identity** (a new browser, plan 06). With an empty store (or none of this username), `login` runs
 the salt and login calls as usual, stores only an `awaiting-identity` record (username, device id, token) and signs
 the client in as `awaiting_identity`: no keys are generated, no list is published and no device is claimed in the
-list (the server's sweep removes the unlisted device 60 minutes after creation, §9.4). In this state `start()` and a
+list (the server's sweep removes the unlisted device 60 minutes after creation, §8.8). In this state `start()` and a
 second `login` are `invalid_state`; only `link.*`, `account.restore`, `logout` and `status` work. `logout` removes the
 device (a failed `DELETE` is not retried and reports `server: false`) and empties the store. `restore` and `link`
-turn the record into a full account (below); a `401` on any request there ends the awaiting state.
+turn the record into a full account (below); a `401` on any request there ends the awaiting state (the web client then says the browser was not linked in time, not that another device signed it out).
 
 **Linking** (spec §5.2). *New device:* `link.request()` makes an X25519 pair and a link code of 12 characters of the
 recovery alphabet (shown `XXXX-XXXX-XXXX`), posts the public key with a MAC under the code (`/v1/link/requests`,
 `Orbit_LinkRequest_v1`) and returns the code. The code and the private key stay in memory only (one `LinkSession` per
 client); a second `request` replaces them, `cancel`, `logout` and a restart forget them. `link.poll()` reads
 `/v1/link/bundle` (`waiting` while there is none), opens the bundle (`Orbit_LinkBundle_v1`, at most 1 MiB), checks the
-payload (`{v:1, username, identityPrivateKey, backupKey|null, ownListVersion, contacts}`; the username must be this
+payload (`{v:1, username, identityPrivateKey, backupKey|null, ownListVersion, backupVersion, contacts}`, `backupVersion` being the approver's backup mark, a safe integer >= 0, which the new device stores in place of 0; the username must be this
 account's, the identity key must verify the server's list) and, only then, stores the account and contacts in one
-batch and finishes setup (prekeys, own list). A failure leaves the awaiting record as it was: `bad_response` for a bundle, payload or list that does not check,
-a server code or `network` from the calls it makes, and `invalid_state` when a `cancel` or a newer `request` raced
-the poll. *Approver:* `devices.approveLink(code)` lists `GET /v1/link/requests` (at most 5 open requests, 10 minutes each),
+batch and finishes setup (prekeys, own list). Up to the batch, a failure leaves the awaiting record as it was:
+`bad_response` for a bundle, payload or list that does not check, a server code or `network` from the calls it
+makes, and `invalid_state` when a `cancel` or a newer `request` raced the poll. A failure of the setup that follows
+the batch (`completeSetup`) leaves the stored account, and `start()` resumes it. A request lives 10 minutes and the
+poll cannot tell an expired one from a waiting one, so a screen that shows the code asks for a fresh one before then
+(the web client at nine tenths of the lifetime); a browser that nobody approves is swept after 60 minutes. *Approver:* `devices.approveLink(code)` lists `GET /v1/link/requests` (at most 5 open requests, 10 minutes each),
 keeps the single request whose MAC matches the code for this account, device id and public key (none or several are
 `link_not_found`), requires a completed setup (`invalid_state` otherwise), and posts the sealed identity, backup key and trusted pins to it. It publishes no list: the new
 device adds itself, as any device holding the identity key may.
@@ -1432,15 +1435,25 @@ recovery and the next attempt starts at `recoverBegin`. Neither call needs the o
 stored.
 
 **Backup upkeep (v2).** The backup plaintext is `{v:2, identityPrivateKey, contacts:[{username, identityKey, updatedAt}],
-ownListVersion}` inside the unchanged box (§7); `{v:1}` still decodes. A device that holds the `backupKey` marks the
+ownListVersion, seq}` inside the unchanged box (§7); `{v:1}` still decodes (to no contacts, mark 0 and no `seq`).
+`seq` is required and equals the version the server stores the box under (the base version + 1: 1 at sign-up). The
+box is sealed under a fixed associated datum, so the version label of `GET /v1/backup` is the server's word; `seq`
+is inside the seal. Every read (upload, restore, `enableBackup`, new recovery code, R2 start, `checkBackup`)
+requires `seq` to equal the label and not to be below the stored `backupVersion`, else `bad_response`; a v2 box
+without `seq` is malformed (`bad_response`), and a v1 box, which has none, is accepted (trust once, as item 21).
+A hostile server therefore cannot serve an old box under a current label to make a device merge without newer
+contacts and upload the result. A device that holds the `backupKey` marks the
 backup dirty (`backupDirty`) when a pin or the own-list mark changes, in the same batch as the change, and uploads it
 2000 ms later (`backupDebounceMs`) while the client runs; `start()` flushes what is pending. An upload reads the server's
 backup, opens it with the stored key, merges, and `PUT`s with the version read as base (`version_conflict` re-reads, 3
 attempts). **Merge:** this device's pinned contact wins; a pin only the backup has is added; a contact without a pin
-counts as absent; the own-list mark is the maximum; a pin is never chosen by timestamp. A box the stored key does not open
-sets `backupKeyOutdated` and uploads nothing (`backupState()` reports `off`/`key_outdated`); `enableBackup({ recoveryCode })`
+counts as absent; the own-list mark is the maximum; a pin is never chosen by timestamp. A merge also raises the own-list mark to the backup's when that is higher. A box the stored key does not open
+sets `backupKeyOutdated` and uploads nothing (`backupState()` reports `off`/`key_outdated`); that flag is otherwise
+only learnt by an upload attempt, so `account.checkBackup()` reads the backup, tries the stored key (with the same
+`seq` checks) and sets or clears the flag, falling back to the stored state when the server cannot be reached (Settings
+calls it on mount); `enableBackup({ recoveryCode })`
 checks a code against the current backup, stores its key and marks the backup dirty. A backup older than `backupVersion`
-(the high-water mark) is `bad_response`.
+(the high-water mark) is `bad_response`, and so is an R2 start below the mark of a signed-out local account.
 
 **New recovery code.** `account.newRecoveryCode({ password })` (signed in) reads the backup, merges it with this
 device's contacts, re-keys it under a new recovery code and `PUT`s `/v1/recovery` with the current password key and the new
@@ -1448,7 +1461,13 @@ recovery verifier (a wrong password is `invalid_credentials`; `version_conflict`
 returned once and not stored; the new backup key is stored in the same batch as an outbox entry of kind `backup_key` that
 sends it to the account's other devices as a sealed own-device message. A receiver accepts it only from a device holding
 the account identity key (`drop`: `unsupported` from a contact, `unreadable` from another key), never shows it as a
-message, and replaces its `backupKey`.
+message, and replaces its `backupKey`. The sending device must also be on the own list the receiver reads (verified
+with the account identity key); a device that holds the key but is not listed is dropped as `unsupported`. A device
+whose `backupKeyOutdated` is set does not hand its key on when it approves a link (`backupKey: null`).
+
+If this device's stored key no longer opens the server's backup when the code is replaced, the new backup is built from
+this device's contacts alone: contacts held only in the old server copy are lost, and the other own devices merge
+theirs back once they receive the new key. The web Settings says so before the password is asked.
 
 **Device list operations** (the primitives linking builds on). Every list read is verified with the account's identity
 key (`bad_response` otherwise).
@@ -1557,7 +1576,7 @@ stored content.
     (`getBackup`, `recoveryStart`) above `maxBackupBytes` (4 MiB) and a `linkRequests` list above 5 entries are
     `bad_response`.
 21. **The own-list mark is trusted once when it is missing.** An account record without `ownListVersion` (made before
-    plan 06, or a link payload or backup that carries none) accepts the first own list that verifies and records its
+    plan 06; a link payload always carries a mark, and so does a v2 backup, but a v1 backup has none) accepts the first own list that verifies and records its
     version; a hostile server can pick that first list. The window is: an account record made before plan 06, or a
     restore or link from a payload or backup whose mark is 0 (a link payload always carries a mark, 0 allowed, and a v1
     backup decodes to 0); otherwise the record has a mark from the start. After it the mark only rises.
