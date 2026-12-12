@@ -170,12 +170,12 @@ describe('request check on receive', () => {
     const { envelope } = peer.first(bundle, 'patience');
     for (const fault of ['fail-before', { respond: { status: 503, body: {} } }, { respond: { status: 429, body: { error: 'rate_limited' } } }] as const) {
       c.transport.onRequest(isIdentityOf(s.username), fault);
-      const writes = c.store.batches?.length;
+      const writes = c.store.batches.length;
       expect(await receive(c, envelope)).toBe('retry');
       expect(await contactOf(c, s.username)).toBeUndefined();
       expect(await loadSessions(c.store, s.username, 1)).toBeUndefined();
       expect((await listJson(c.store, keys.oneTimePreKeyPrefix)).length).toBe(oneTimeBefore);
-      if (writes !== undefined) expect(c.store.batches?.length).toBe(writes);
+      expect(c.store.batches.length).toBe(writes);
     }
     expect(await receive(c, envelope)).toBe('stored');
     expect((await contactOf(c, s.username))?.state).toBe('request');
@@ -194,6 +194,74 @@ describe('request check on receive', () => {
     expect(await receive(c, peer.next('m22').envelope)).toBe('dropped');
     expect((await contactOf(c, s.username))?.requestCount).toBe(TIMING.maxRequestMessages);
     expect(await c.client.messages(s.username, { limit: 500 })).toHaveLength(TIMING.maxRequestMessages);
+  });
+
+  it('the 20-message cap also holds for a request that began with a profile_key', async () => {
+    const s = await signedUp('st8', true);
+    const peer = await asStranger(s);
+    const pk = peer.raw(profileKeyContent(), { bundle: await peer.bundleOf(c.store) });
+    expect(await receive(c, pk)).toBe('stored');
+    expect((await contactOf(c, s.username))?.requestCount).toBe(0);
+    for (let i = 1; i <= TIMING.maxRequestMessages; i++) expect(await receive(c, peer.next(`p${i}`).envelope)).toBe('stored');
+    expect((await contactOf(c, s.username))?.requestCount).toBe(TIMING.maxRequestMessages);
+    expect(await receive(c, peer.next('p21').envelope)).toBe('dropped');
+    expect((await contactOf(c, s.username))?.requestCount).toBe(TIMING.maxRequestMessages);
+    expect(await c.client.messages(s.username, { limit: 500 })).toHaveLength(TIMING.maxRequestMessages);
+  });
+
+  it('an open request under a key the server does not list is dropped and stays as it was', async () => {
+    const s = await signedUp('st9');
+    const peer = await asStranger(s);
+    expect(await receive(c, peer.first(await peer.bundleOf(c.store), 'real one').envelope)).toBe('stored');
+    const before = await contactOf(c, s.username);
+    const reqs = ev.received.length;
+    const mallory = new RawPeer(s.username, 1, { stranger: true });
+    expect(await receive(c, mallory.first(await mallory.bundleOf(c.store), 'impostor').envelope)).toBe('dropped');
+    const m2 = new RawPeer(s.username, 1, { stranger: true });
+    expect(await receive(c, m2.raw(profileKeyContent(), { bundle: await m2.bundleOf(c.store) }))).toBe('dropped');
+    expect(await contactOf(c, s.username)).toEqual(before);
+    expect(before?.state).toBe('request');
+    expect(await listJson(c.store, keys.heldPrefix(s.username))).toEqual([]);
+    expect((await c.client.messages(s.username)).map((m) => m.body)).toEqual(['real one']);
+    expect(ev.received).toHaveLength(reqs);
+    expect((await c.client.conversations()).map((x) => x.username)).not.toContain(s.username);
+    // The genuine stranger still reaches the request.
+    expect(await receive(c, peer.next('still me').envelope)).toBe('stored');
+  });
+
+  it('a stranger the server now lists under a new key replaces the open request, which stays a request', async () => {
+    const s = await signedUp('st10');
+    const peer = await asStranger(s);
+    expect(await receive(c, peer.first(await peer.bundleOf(c.store), 'old key 1').envelope)).toBe('stored');
+    expect(await receive(c, peer.next('old key 2').envelope)).toBe('stored');
+    // The account is deleted and the name taken again under a new identity.
+    await world.db.pool.query('DELETE FROM accounts WHERE username = $1', [s.username]);
+    const s2 = world.newClient('st10b');
+    s2.username = s.username;
+    await world.signUp(s2);
+    const peer2 = await asStranger(s2);
+    expect(toBase64Url(peer2.identity.signing.publicKey)).not.toBe(toBase64Url(peer.identity.signing.publicKey));
+    const reqs = ev.received.length;
+    expect(await receive(c, peer2.first(await peer2.bundleOf(c.store), 'new key').envelope)).toBe('stored');
+    const rec = await contactOf(c, s.username);
+    expect(rec).toMatchObject({ state: 'request', requestCount: 1, identityKey: toBase64Url(peer2.identity.signing.publicKey), heldCount: 0 });
+    expect(rec?.changedKey).toBeNull();
+    expect((await c.client.messages(s.username)).map((m) => m.body)).toEqual(['new key']);
+    expect((await listJson(c.store, keys.sessionPrefix(s.username))).length).toBe(1);
+    expect(ev.received.slice(reqs)).toEqual([{ username: s.username }]);
+    expect((await c.client.conversations()).map((x) => x.username)).not.toContain(s.username);
+    expect(await receive(c, peer2.next('and more').envelope)).toBe('stored');
+    // Through a profile_key too: the next re-key restarts at count 0 and reports a change.
+    await world.db.pool.query('DELETE FROM accounts WHERE username = $1', [s.username]);
+    const s3 = world.newClient('st10c');
+    s3.username = s.username;
+    await world.signUp(s3);
+    const peer3 = await asStranger(s3);
+    const changed = ev.changed.length;
+    expect(await receive(c, peer3.raw(profileKeyContent(), { bundle: await peer3.bundleOf(c.store) }))).toBe('stored');
+    expect(await contactOf(c, s.username)).toMatchObject({ state: 'request', requestCount: 0, identityKey: toBase64Url(peer3.identity.signing.publicKey) });
+    expect(await c.client.messages(s.username)).toEqual([]);
+    expect(ev.changed.slice(changed)).toEqual([{ username: s.username }]);
   });
 
   it('the 51st request is dropped', async () => {

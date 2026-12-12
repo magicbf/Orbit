@@ -278,11 +278,17 @@ async function planEnvelope(
   if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
   if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');
 
-  // A name with no record is a stranger: the server's signed record of the name must vouch for this device and key.
+  // A name with no record is a stranger, and so is an open request seen under another key: the server's signed record
+  // of the name must vouch for this device and key. (A request never turns into `changed`: only a contact the user
+  // accepted can have a key change to decide on.)
+  const remoteKeyText0 = toBase64Url(d.remoteKey);
+  const rekey = !own && existing?.state === 'request' && existing.identityKey !== remoteKeyText0;
   let stranger: Extract<StrangerVerdict, { verdict: 'ok' }> | undefined;
-  if (!own && existing === undefined) {
-    const openRequests = (await listJson<ContactRecord>(store, keys.contactPrefix)).filter((e) => e.value.state === 'request').length;
-    if (openRequests >= TIMING.maxOpenRequests) return silentDrop();
+  if (!own && (existing === undefined || rekey)) {
+    if (existing === undefined) {
+      const openRequests = (await listJson<ContactRecord>(store, keys.contactPrefix)).filter((e) => e.value.state === 'request').length;
+      if (openRequests >= TIMING.maxOpenRequests) return silentDrop();
+    }
     const verdict = await lookupStranger(core, sender, deviceId, d.remoteKey);
     if (verdict.verdict === 'retry') return { outcome: 'retry', ops: [], contacts: [], after: nothing, unchecked: sender };
     if (verdict.verdict === 'forged') return silentDrop();
@@ -294,17 +300,61 @@ async function planEnvelope(
       : {
           ...newContact(sender),
           state: 'request',
-          identityKey: toBase64Url(d.remoteKey),
+          identityKey: remoteKeyText0,
           listVersion: stranger.listVersion,
           deviceIds: stranger.deviceIds,
           requestCount: 0,
           updatedAt: now,
         };
 
+  if (rekey) {
+    // The re-keyed request replaces the old one in one batch: nothing of the old key (sessions, held envelopes,
+    // messages, seen markers) survives, and the new session starts from scratch.
+    const fresh = { ...d, used: -1 };
+    const plan =
+      content.kind === 'profile_key'
+        ? await profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, fresh, [], envelope, now, strangerRecord())
+        : await textPlan(core, account, ours, content, sender, deviceId, own, fresh, [], envelope, now, strangerRecord());
+    if (plan.outcome !== 'stored') return plan;
+    const wipe: StoreOp[] = [];
+    for (const prefix of [keys.sessionPrefix(sender), keys.heldPrefix(sender), keys.messagePrefix(sender), `${keys.seenPrefix}${sender}/`]) {
+      for (const { key } of await store.list(prefix)) wipe.push(del(key));
+    }
+    const after = plan.after;
+    return {
+      ...plan,
+      ops: [...wipe, ...plan.ops],
+      after: (c) => {
+        after(c);
+        if (content.kind === 'profile_key') c.events.emit('requestChanged', { username: sender });
+      },
+    };
+  }
+
   if (content.kind === 'profile_key') {
     return profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
   }
+  return textPlan(core, account, ours, content, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
+}
 
+type TextContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'text' }>;
+
+/** A text from a contact, a request or an own device (a sync copy). */
+async function textPlan(
+  core: Core,
+  account: AccountRecord,
+  ours: IdentityKeyPair,
+  content: TextContent,
+  sender: string,
+  deviceId: number,
+  own: boolean,
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  retained: Session[],
+  envelope: Bytes,
+  now: number,
+  known: ContactRecord | undefined,
+): Promise<Plan> {
+  const { store } = core;
   const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;
   let contact: ContactRecord;
@@ -316,7 +366,7 @@ async function planEnvelope(
     contact = (await readJson<ContactRecord>(store, keys.contact(conversation))) ?? newContact(conversation);
   } else {
     conversation = sender;
-    contact = strangerRecord() ?? newContact(sender);
+    contact = known ?? newContact(sender);
     if (contact.identityKey !== null && contact.identityKey !== remoteKeyText) {
       return hold(core, contact, remoteKeyText, envelope, now);
     }
