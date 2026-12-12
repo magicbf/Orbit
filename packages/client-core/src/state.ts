@@ -171,6 +171,8 @@ export interface OutboxRecord {
   to: string;
   /** Absent for a text message. A `backup_key` entry has no message and only own-device sync legs. */
   kind?: 'text' | 'backup_key' | 'profile_key' | 'contact_state';
+  /** Only a `contact_state` entry: the decision it hands to the own devices (nothing secret). */
+  contactState?: { username: string; identityKey: string; state: 'trusted' | 'blocked' | 'deleted'; verified: boolean };
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;

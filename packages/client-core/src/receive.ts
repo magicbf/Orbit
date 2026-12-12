@@ -22,7 +22,7 @@ import type { Core } from './core';
 import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { storedIdentity } from './prekeys';
-import { lookupStranger, type StrangerVerdict } from './requests';
+import { acceptedRecord, lookupStranger, wipeOps, type StrangerVerdict } from './requests';
 import {
   del,
   keys,
@@ -45,6 +45,7 @@ import {
   type SignedPreKeyRecord,
 } from './state';
 import type { StoreOp } from './types';
+import { repinOps } from './verify';
 
 /** `retry`: the request check could not be made; nothing was written and the envelope must NOT be acknowledged. */
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'dropped' | 'held' | 'retry';
@@ -62,6 +63,8 @@ interface Plan {
   keepsHeld?: string;
   /** With outcome `retry`: the claimed name whose check failed. */
   unchecked?: string;
+  /** The contact whose held envelopes go through the receive path once this plan is written (a synced accept). */
+  replayFor?: string;
 }
 
 const SEEN_PRUNE_INTERVAL_MS = 3_600_000;
@@ -135,7 +138,22 @@ export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldK
   if (ops.length > 0) await core.store.batch(ops);
   if (prune.scanned) lastSeenPrune.set(core, now);
   plan.after(core);
+  if (plan.replayFor !== undefined) await replayHeld(core, plan.replayFor);
   return plan.outcome;
+}
+
+/** Each held envelope of `username` through the receive path, oldest first; each outcome removes its record. */
+export async function replayHeld(core: Core, username: string): Promise<void> {
+  for (const { key, value } of await listJson<HeldRecord>(core.store, keys.heldPrefix(username))) {
+    let envelope: Bytes;
+    try {
+      envelope = fromBase64Url(value.envelope);
+    } catch {
+      // A damaged record is dropped like an unreadable envelope.
+      envelope = new Uint8Array(0);
+    }
+    await processEnvelope(core, envelope, { heldKey: key });
+  }
 }
 
 /** The username of a `held/<u>/<n>` key. */
@@ -267,7 +285,13 @@ async function planEnvelope(
     return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
   }
 
-  // contact_state is not handled yet.
+  if (content.kind === 'contact_state') {
+    // Only a listed device of this account hands over a decision, exactly as for the backup key.
+    if (!own) return drop('unsupported');
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
+    return contactStatePlan(core, account, content, sender, deviceId, retained, d, now);
+  }
   if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
   if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');
 
@@ -504,6 +528,102 @@ async function backupKeyPlan(
     contacts: [],
     after: (c) => c.backupChanged?.(),
   };
+}
+
+type ContactStateContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'contact_state' }>;
+
+/**
+ * A decision about one contact from another own device (spec 6.6): it mirrors the local operation's effects but queues
+ * nothing (no echo) and never rotates the profile key (the deciding device did and shares the new key). It applies when
+ * its `identityKey` is the local pin (or the new key of a `changed` contact, for an accept) or there is no local record
+ * (then the record is created in that state, with the pin); a decision for any other key changes nothing.
+ */
+async function contactStatePlan(
+  core: Core,
+  account: AccountRecord,
+  content: ContactStateContent,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const { store } = core;
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  const seenKey = keys.seen(sender, content.id);
+  if ((await store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  const seen = put(seenKey, { t: now } satisfies SeenRecord);
+  const settled = (ops: StoreOp[] = [], contacts: ContactRecord[] = [], after: Plan['after'] = nothing, replayFor?: string): Plan => ({
+    outcome: 'stored',
+    ops: [...sessionOps, seen, ...ops],
+    contacts,
+    after,
+    ...(replayFor === undefined ? {} : { replayFor }),
+  });
+
+  const name = normalizeUsername(content.username);
+  if (name === null || name === account.username) return drop('unsupported');
+  const key = content.identityKey;
+  const local = await readJson<ContactRecord>(store, keys.contact(name));
+  const verifiedFields = content.verified ? { verified: true, verifiedKey: key } : {};
+  const clearVerified = (c: ContactRecord): ContactRecord => {
+    const { verified: _v, verifiedKey: _k, ...rest } = c;
+    return rest;
+  };
+
+  if (local === undefined) {
+    // A name this device never heard of: recorded in the state it was decided in, with the pin.
+    if (content.state === 'deleted') return settled();
+    const record: ContactRecord = {
+      ...newContact(name),
+      identityKey: key,
+      state: content.state === 'blocked' ? 'blocked' : 'trusted',
+      updatedAt: now,
+      ...(content.state === 'trusted' ? verifiedFields : {}),
+    };
+    return settled([], [record]);
+  }
+  if (content.state === 'trusted' && local.state === 'changed' && local.changedKey === key && local.identityKey !== key) {
+    // The other device accepted the new key: re-pin it here too and let the held envelopes in.
+    const { ops, events } = await repinOps(core, local as ContactRecord & { changedKey: string }, content.verified);
+    const backup = await backupDirtyOps(core);
+    return settled([...ops, ...backup], [], (c) => {
+      for (const e of events) c.events.emit('sent', e);
+    }, name);
+  }
+  if (local.identityKey !== key) return settled();
+
+  const wasRequest = local.state === 'request';
+  const requestEvent: Plan['after'] = wasRequest ? (c) => c.events.emit('requestChanged', { username: name }) : nothing;
+  if (content.state === 'trusted') {
+    if (local.state === 'request') {
+      // The deciding device queued our profile key; this one only adopts the decision.
+      return settled([], [{ ...clearVerified(acceptedRecord(local, now)), profileKeySent: true, ...verifiedFields }], requestEvent);
+    }
+    if (local.state === 'blocked') return settled();
+    return settled([], [{ ...clearVerified(local), ...verifiedFields }]);
+  }
+  if (content.state === 'blocked') {
+    if (local.state === 'blocked') return settled();
+    const ops = await wipeOps(core, name, true);
+    for (const { key: outboxKey, value } of await listJson<{ to: string }>(store, keys.outboxPrefix)) {
+      if (value.to === name) ops.push(del(outboxKey));
+    }
+    // A trusted or changed contact leaves the backup; a request was never in it.
+    if (!wasRequest) ops.push(...(await backupDirtyOps(core)));
+    const blocked: ContactRecord = {
+      ...newContact(name),
+      identityKey: key,
+      state: 'blocked',
+      updatedAt: now,
+    };
+    return settled(ops, [blocked], requestEvent);
+  }
+  // deleted: a request or a blocked name goes; a contact is not deleted this way.
+  if (local.state !== 'request' && local.state !== 'blocked') return settled();
+  const ops: StoreOp[] = [del(keys.contact(name)), ...(await wipeOps(core, name, false))];
+  return settled(ops, [], requestEvent);
 }
 
 /** Keeps the envelope of a contact whose key changed until the user decides; nothing is decrypted into the store. */

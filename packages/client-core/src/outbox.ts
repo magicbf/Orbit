@@ -22,6 +22,7 @@ import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
 import { queueProfileKey } from './profile';
 import { acceptedRecord } from './requests';
+import { queueContactState } from './verify';
 import {
   del,
   keys,
@@ -102,7 +103,10 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
   // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5).
   if (contact.profileKeySent !== true) queueProfileKey(core, to, ops, at - 1);
   ops.push(put(keys.contact(to), { ...contact, lastMessage: { at, id }, ...(contact.profileKeySent === true ? {} : { profileKeySent: true }) } satisfies ContactRecord));
-  if (accepting) ops.push(...(await backupDirtyOps(core)));
+  if (accepting) {
+    ops.push(...(await backupDirtyOps(core)));
+    await queueContactState(core, account, to, contact.identityKey, 'trusted', false, ops);
+  }
   await store.batch(ops);
   if (accepting) core.events.emit('requestChanged', { username: to });
   return { id };
@@ -560,6 +564,7 @@ export class Outbox {
     // No key to send (it was cleared since the entry was queued): nothing goes anywhere.
     if (entry.kind === 'backup_key' && account.backupKey === undefined) return this.dropLeg(key, entry, index);
     if (entry.kind === 'profile_key' && account.profileKey === undefined) return this.dropLeg(key, entry, index);
+    if (entry.kind === 'contact_state' && entry.contactState === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
@@ -639,13 +644,15 @@ export class Outbox {
           ? encodeContent({ id: entry.id, t: entry.at, kind: 'backup_key', key: account.backupKey as string })
           : entry.kind === 'profile_key'
             ? encodeContent({ id: entry.id, t: entry.at, kind: 'profile_key', key: account.profileKey as string })
-            : encodeContent({
-              id: entry.id,
-              t: entry.at,
-              kind: 'text',
-              body: (message as MessageRecord).body,
-              ...(sync ? { syncTo: leg.syncTo } : {}),
-            });
+            : entry.kind === 'contact_state'
+              ? encodeContent({ id: entry.id, t: entry.at, kind: 'contact_state', ...(entry.contactState as NonNullable<OutboxRecord['contactState']>) })
+              : encodeContent({
+                id: entry.id,
+                t: entry.at,
+                kind: 'text',
+                body: (message as MessageRecord).body,
+                ...(sync ? { syncTo: leg.syncTo } : {}),
+              });
       for (const id of need) {
         const s = sessions.get(id) as DeviceSessions;
         const r = sessionEncrypt(s.current, plaintext);

@@ -9,6 +9,7 @@ import { OrbitError } from './errors';
 import { Emitter } from './emitter';
 import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
+import { safetyCodeOf, setVerified } from './verify';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
 import { acceptRequest, blockContact, blockedNames, deleteRequest, listRequests, unblockContact } from './requests';
@@ -162,11 +163,21 @@ export interface OrbitClient {
    *   blocked name cannot keep sending sealed. Blocked names are dropped on receive. `invalid_request` for the own name.
    * - `unblock`: deletes the record of a blocked name (`invalid_state` for any other).
    * - `blocked`: the blocked usernames.
+   * - `safetyCode`: the 60-digit safety number of this account and `username` for the pinned key (`digits`, the same on
+   *   both sides), its form in 12 groups of 5 (`formatted`) and the QR payload from this side (`qr`); `invalid_state`
+   *   without a pin.
+   * - `verify` / `unverify`: the user compared safety codes (or no longer says so) with a trusted contact; anything
+   *   else is `invalid_state`. Accepting a changed key clears the verification.
+   * Every accept, delete, block, unblock, verify and unverify is also sent to this account's other devices, which
+   * apply it when it names the key they hold (or hold nothing of that name). All reject with `invalid_request` for a bad name.
    */
   contacts: {
     block(username: string): Promise<void>;
     unblock(username: string): Promise<void>;
     blocked(): Promise<string[]>;
+    safetyCode(username: string): Promise<{ digits: string; formatted: string; qr: Uint8Array }>;
+    verify(username: string): Promise<void>;
+    unverify(username: string): Promise<void>;
   };
   /**
    * The account's own device list (the low-level operations plan 06 builds on). Every list read is verified with the
@@ -457,7 +468,11 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       },
       delete: async (username) => {
         const u = identityName(username);
-        await serial(() => deleteRequest(core, u));
+        try {
+          await serial(() => deleteRequest(core, u));
+        } finally {
+          outbox.wake();
+        }
       },
     },
     contacts: {
@@ -471,9 +486,34 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       },
       unblock: async (username) => {
         const u = identityName(username);
-        await serial(() => unblockContact(core, u));
+        try {
+          await serial(() => unblockContact(core, u));
+        } finally {
+          outbox.wake();
+        }
       },
       blocked: () => serial(() => blockedNames(core)),
+      safetyCode: async (username) => {
+        const u = identityName(username);
+        await initCrypto();
+        return serial(() => safetyCodeOf(core, u));
+      },
+      verify: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => setVerified(core, u, true));
+        } finally {
+          outbox.wake();
+        }
+      },
+      unverify: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => setVerified(core, u, false));
+        } finally {
+          outbox.wake();
+        }
+      },
     },
     devices: {
       list: async () => {

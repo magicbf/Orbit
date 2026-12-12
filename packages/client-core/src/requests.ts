@@ -5,6 +5,7 @@ import { OrbitError } from './errors';
 import { finishRotation, queueProfileKey, startRotation } from './profile';
 import { del, keys, listJson, put, readJson, requireSignedIn, toMessage, type ContactRecord, type MessageRecord } from './state';
 import type { Message, StoreOp } from './types';
+import { queueContactState } from './verify';
 
 /**
  * The verdict of the request check on a stranger's first decryptable envelope (spec §6.6): `ok` (the server's signed
@@ -77,11 +78,12 @@ async function requestOf(core: Core, username: string): Promise<ContactRecord> {
 
 /** Inside the queue. `request` becomes `trusted`; our profile key is queued to them. The caller wakes the outbox. */
 export async function acceptRequest(core: Core, username: string): Promise<void> {
-  await requireSignedIn(core.store);
+  const account = await requireSignedIn(core.store);
   const contact = await requestOf(core, username);
   const now = core.clock.now();
   const ops: StoreOp[] = [put(keys.contact(username), { ...acceptedRecord(contact, now), profileKeySent: true } satisfies ContactRecord)];
   queueProfileKey(core, username, ops, now);
+  await queueContactState(core, account, username, contact.identityKey, 'trusted', false, ops);
   ops.push(...(await backupDirtyOps(core)));
   await core.store.batch(ops);
   core.events.emit('requestChanged', { username });
@@ -92,7 +94,7 @@ export async function acceptRequest(core: Core, username: string): Promise<void>
  * `sessions`, the sessions. A deleted request keeps its sessions, so that the sender's next message still decrypts and
  * is checked as a new request; a block drops them.
  */
-async function wipeOps(core: Core, username: string, sessions: boolean): Promise<StoreOp[]> {
+export async function wipeOps(core: Core, username: string, sessions: boolean): Promise<StoreOp[]> {
   const ops: StoreOp[] = [];
   const prefixes = [keys.messagePrefix(username), keys.heldPrefix(username), `${keys.seenPrefix}${username}/`];
   if (sessions) prefixes.push(keys.sessionPrefix(username));
@@ -104,9 +106,11 @@ async function wipeOps(core: Core, username: string, sessions: boolean): Promise
 
 /** Inside the queue. One batch deletes the request, its messages, held envelopes and seen markers (its sessions stay); a later message is a new request. */
 export async function deleteRequest(core: Core, username: string): Promise<void> {
-  await requireSignedIn(core.store);
-  await requestOf(core, username);
-  await core.store.batch([del(keys.contact(username)), ...(await wipeOps(core, username, false))]);
+  const account = await requireSignedIn(core.store);
+  const contact = await requestOf(core, username);
+  const ops: StoreOp[] = [del(keys.contact(username)), ...(await wipeOps(core, username, false))];
+  await queueContactState(core, account, username, contact.identityKey, 'deleted', false, ops);
+  await core.store.batch(ops);
 }
 
 /**
@@ -138,6 +142,7 @@ export async function blockContact(core: Core, username: string): Promise<void> 
     updatedAt: core.clock.now(),
   };
   ops.push(put(keys.contact(username), blocked));
+  await queueContactState(core, account, username, blocked.identityKey, 'blocked', false, ops);
   // A request was never backed up; a trusted or changed contact leaves the backup. The one account write also starts
   // the rotation, in the same batch as the block.
   let next = account;
@@ -152,10 +157,12 @@ export async function blockContact(core: Core, username: string): Promise<void> 
 
 /** Inside the queue. Deletes the record of a blocked name; anything else is `invalid_state`. */
 export async function unblockContact(core: Core, username: string): Promise<void> {
-  await requireSignedIn(core.store);
+  const account = await requireSignedIn(core.store);
   const contact = await readJson<ContactRecord>(core.store, keys.contact(username));
   if (contact === undefined || contact.state !== 'blocked') throw new OrbitError('invalid_state');
-  await core.store.batch([del(keys.contact(username))]);
+  const ops: StoreOp[] = [del(keys.contact(username))];
+  await queueContactState(core, account, username, contact.identityKey, 'deleted', false, ops);
+  await core.store.batch(ops);
 }
 
 export async function blockedNames(core: Core): Promise<string[]> {

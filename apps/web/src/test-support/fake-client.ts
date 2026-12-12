@@ -346,7 +346,7 @@ export class FakeClient implements OrbitClient {
   }
 
   /** Sets a contact's pin as `identity.status` will report it; emits nothing (tests emit what they need). */
-  setIdentity(username: string, status: IdentityStatus): void {
+  setIdentity(username: string, status: Omit<IdentityStatus, 'verified' | 'wasVerified'> & Partial<Pick<IdentityStatus, 'verified' | 'wasVerified'>>): void {
     const u = normalizeUsername(username);
     if (u === null) throw new Error(`FakeClient.setIdentity: invalid username ${username}`);
     const contact = this.contact(u);
@@ -663,8 +663,8 @@ export class FakeClient implements OrbitClient {
       // identity.ts `identityStatus`.
       const u = nameOrInvalid(username);
       const c = this.known.get(u);
-      if (c === undefined || c.identityKey === null) return { state: 'unpinned', held: 0 };
-      const status: IdentityStatus = { state: c.state, identityKey: c.identityKey, held: c.held.length };
+      if (c === undefined || c.identityKey === null) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
+      const status: IdentityStatus = { state: c.state, identityKey: c.identityKey, held: c.held.length, verified: false, wasVerified: false };
       if (c.state === 'changed' && c.changedKey !== null) status.newIdentityKey = c.changedKey;
       return status;
     },
@@ -780,6 +780,15 @@ export class FakeClient implements OrbitClient {
       throw new OrbitError('invalid_state');
     },
     blocked: async () => [],
+    safetyCode: async () => {
+      throw new OrbitError('invalid_state');
+    },
+    verify: async () => {
+      throw new OrbitError('invalid_state');
+    },
+    unverify: async () => {
+      throw new OrbitError('invalid_state');
+    },
   };
 
   /** The new-device side of linking (client-core `link.ts`): scripted with `scriptLinkCode` and `scriptLinkPoll`. */
