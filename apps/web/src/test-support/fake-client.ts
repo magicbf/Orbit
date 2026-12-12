@@ -47,6 +47,12 @@ export type FakeMethod =
   | 'identity.status'
   | 'identity.accept'
   | 'identity.reject'
+  | 'requests.list'
+  | 'requests.accept'
+  | 'requests.delete'
+  | 'contacts.block'
+  | 'contacts.unblock'
+  | 'contacts.blocked'
   | 'devices.list'
   | 'devices.publishList'
   | 'devices.remove'
@@ -179,6 +185,9 @@ export class FakeClient implements OrbitClient {
   private deviceList: { version: number; deviceIds: number[] } | null = null;
 
   private known = new Map<string, Contact>();
+  /** Open message requests: per name, the messages waiting for a decision, ascending by cursor (not in `history`). */
+  private requestBox = new Map<string, Message[]>();
+  private blockedNames = new Set<string>();
   /** Per conversation, ascending by cursor. */
   private history = new Map<string, Message[]>();
   private seen = new Set<string>();
@@ -327,6 +336,31 @@ export class FakeClient implements OrbitClient {
     if (u === null) throw new Error(`FakeClient.receive: invalid username ${username}`);
     const id = o.id ?? this.newId();
     return this.incoming(u, text, o.key, id);
+  }
+
+  /**
+   * A first (or further) message from a stranger `username`: it waits in the request box, not in a conversation, and
+   * `requestReceived` (first message of that name) or `requestChanged` fires after the `message` event (receive.ts).
+   * Messages from a blocked name are dropped. Returns the stored message, or null when dropped.
+   */
+  receiveRequest(username: string, text: string): Message | null {
+    const u = normalizeUsername(username);
+    if (u === null) throw new Error(`FakeClient.receiveRequest: invalid username ${username}`);
+    if (this.blockedNames.has(u)) return null;
+    const list = this.requestBox.get(u) ?? [];
+    const id = this.newId();
+    const at = Math.max(this.now(), (list.at(-1)?.at ?? -1) + 1);
+    const m: Message = { id, conversation: u, direction: 'in', body: text, at, cursor: cursorOf(at, id), status: 'received' };
+    this.requestBox.set(u, [...list, m]);
+    this.seen.add(id);
+    this.emit('message', { message: m });
+    this.emit(list.length === 0 ? 'requestReceived' : 'requestChanged', { username: u });
+    return m;
+  }
+
+  /** Names blocked by `contacts.block` or seeded here (test control; emits nothing). */
+  seedBlocked(...usernames: string[]): void {
+    for (const name of usernames) this.blockedNames.add(nameOrInvalid(name));
   }
 
   /**
@@ -584,6 +618,7 @@ export class FakeClient implements OrbitClient {
     this.call('send', [username, text]);
     // outbox.ts `validateSend`, then `enqueueMessage`: validation, then the account, then not to oneself.
     const to = nameOrInvalid(username);
+    if (this.blockedNames.has(to)) throw new OrbitError('invalid_state');
     if (typeof text !== 'string' || text.length < 1 || text.length > TIMING.maxTextUnits || !isWellFormed(text)) {
       throw new OrbitError('invalid_request');
     }
@@ -652,7 +687,8 @@ export class FakeClient implements OrbitClient {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new OrbitError('invalid_request');
     const before = o?.before;
     if (before !== undefined && typeof before !== 'string') throw new OrbitError('invalid_request');
-    let list = this.history.get(u) ?? [];
+    // A request's messages are readable too (client.ts `messages`).
+    let list = this.requestBox.get(u) ?? this.history.get(u) ?? [];
     if (before !== undefined) list = list.filter((m) => m.cursor < before);
     return list.slice(-limit);
   }
@@ -761,25 +797,54 @@ export class FakeClient implements OrbitClient {
     },
   };
 
-  /** Message requests and blocking: no scripted behaviour yet (the web screens for them come with their own tasks). */
+  /** Message requests (client-core `requests.ts`): an in-memory box driven by `receiveRequest`. */
   readonly requests: OrbitClient['requests'] = {
-    list: async () => [],
-    accept: async () => {
-      throw new OrbitError('invalid_state');
+    list: async () => {
+      this.call('requests.list', []);
+      const out = [...this.requestBox].map(([username, list]) => ({ username, count: list.length, last: list.at(-1) ?? null }));
+      out.sort((a, b) => b.last!.at - a.last!.at || (a.username < b.username ? -1 : 1));
+      return out;
     },
-    delete: async () => {
-      throw new OrbitError('invalid_state');
+    accept: async (username) => {
+      this.call('requests.accept', [username]);
+      const u = nameOrInvalid(username);
+      const list = this.requestBox.get(u);
+      if (list === undefined) throw new OrbitError('invalid_state');
+      // The sender becomes a trusted contact and its messages a conversation.
+      this.requestBox.delete(u);
+      const c = this.contact(u);
+      if (c.identityKey === null) c.identityKey = this.newKey();
+      this.history.set(u, [...(this.history.get(u) ?? []), ...list].sort((a, b) => (a.cursor < b.cursor ? -1 : 1)));
+      this.emit('requestChanged', { username: u });
+    },
+    delete: async (username) => {
+      this.call('requests.delete', [username]);
+      const u = nameOrInvalid(username);
+      if (!this.requestBox.delete(u)) throw new OrbitError('invalid_state');
+      this.emit('requestChanged', { username: u });
     },
   };
 
   readonly contacts: OrbitClient['contacts'] = {
-    block: async () => {
-      throw new OrbitError('invalid_state');
+    block: async (username) => {
+      this.call('contacts.block', [username]);
+      const u = nameOrInvalid(username);
+      if (u === this.stored?.username) throw new OrbitError('invalid_request');
+      this.requestBox.delete(u);
+      this.history.delete(u);
+      this.known.delete(u);
+      this.blockedNames.add(u);
+      this.emit('requestChanged', { username: u });
     },
-    unblock: async () => {
-      throw new OrbitError('invalid_state');
+    unblock: async (username) => {
+      this.call('contacts.unblock', [username]);
+      const u = nameOrInvalid(username);
+      if (!this.blockedNames.delete(u)) throw new OrbitError('invalid_state');
     },
-    blocked: async () => [],
+    blocked: async () => {
+      this.call('contacts.blocked', []);
+      return [...this.blockedNames].sort();
+    },
     safetyCode: async () => {
       throw new OrbitError('invalid_state');
     },

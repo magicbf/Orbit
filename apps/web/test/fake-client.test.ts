@@ -97,7 +97,7 @@ describe('FakeClient', () => {
     const c = new FakeClient({ username: 'alice' });
     const r = recorder(c);
     await c.start();
-    expect(await c.identity.status('bob')).toEqual({ state: 'unpinned', held: 0 });
+    expect(await c.identity.status('bob')).toEqual({ state: 'unpinned', held: 0, verified: false, wasVerified: false });
     const first = c.receive('bob', 'hello')!;
     const pinned = (await c.identity.status('bob')).identityKey!;
     expect(r.message).toEqual([{ message: first }]);
@@ -107,7 +107,7 @@ describe('FakeClient', () => {
     const k2 = fakeIdentityKey(2);
     const k3 = fakeIdentityKey(3);
     expect(c.receive('bob', 'k2', { key: k2 })).toBeNull();
-    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: pinned, newIdentityKey: k2, held: 1 });
+    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: pinned, newIdentityKey: k2, held: 1, verified: false, wasVerified: false });
     expect(r.identityChanged).toEqual([{ username: 'bob' }]);
     const queued = await c.send('bob', 'waits');
     await settle();
@@ -118,12 +118,12 @@ describe('FakeClient', () => {
     c.receive('bob', 'k3 again', { key: k3 });
     expect(r.identityChanged).toHaveLength(2);
     expect(await code(c.identity.accept('bob', { expectedKey: k2 }))).toBe('invalid_state');
-    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: pinned, newIdentityKey: k3, held: 3 });
+    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: pinned, newIdentityKey: k3, held: 3, verified: false, wasVerified: false });
 
     // Accept k3: the k3 messages are stored, the k2 one is held again under the new pin and reported.
     await c.identity.accept('bob', { expectedKey: k3 });
     expect((await c.messages('bob')).filter((m) => m.direction === 'in').map((m) => m.body)).toEqual(['hello', 'k3', 'k3 again']);
-    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: k3, newIdentityKey: k2, held: 1 });
+    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: k3, newIdentityKey: k2, held: 1, verified: false, wasVerified: false });
     expect(r.identityChanged).toHaveLength(3);
     expect(r.sent.at(-1)).toEqual({ id: queued.id, conversation: 'bob', status: 'queued' });
 
@@ -131,7 +131,7 @@ describe('FakeClient', () => {
     const another = await c.send('bob', 'also waits');
     await settle();
     await c.identity.reject('bob');
-    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: k3, newIdentityKey: k2, held: 0 });
+    expect(await c.identity.status('bob')).toEqual({ state: 'changed', identityKey: k3, newIdentityKey: k2, held: 0, verified: false, wasVerified: false });
     const failedIds = r.sent.filter((e) => e.status === 'failed').map((e) => [e.id, e.reason]);
     expect(failedIds).toEqual([
       [queued.id, 'identity_changed'],

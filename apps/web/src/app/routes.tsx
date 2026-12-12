@@ -9,6 +9,8 @@ import { Devices } from '../screens/Devices';
 import { LinkThisBrowser } from '../screens/LinkThisBrowser';
 import { NotFound } from '../screens/NotFound';
 import { Recover } from '../screens/Recover';
+import { RequestView } from '../screens/RequestView';
+import { Requests } from '../screens/Requests';
 import { Settings } from '../screens/Settings';
 import { SignIn } from '../screens/SignIn';
 import { AppFrame } from '../ui/layout/AppFrame';
@@ -16,7 +18,7 @@ import { useLayout } from '../ui/layout/useLayout';
 import { useSessionState } from './hooks';
 
 /** A page of the signed-in app that a signed-out visit to it may come back to after sign-in. */
-const REMEMBERABLE = /^\/(?:chats\/[A-Za-z0-9_]{3,32}|devices|settings)$/;
+const REMEMBERABLE = /^\/(?:chats\/[A-Za-z0-9_]{3,32}|requests(?:\/[A-Za-z0-9_]{3,32})?|devices|settings)$/;
 
 /**
  * Where a signed-out visit came from (`state.from` of the redirect to sign-in), if it names a page of the app. Only a
@@ -40,6 +42,16 @@ function ConversationRoute(): JSX.Element {
   return <Conversation {...(onToggleDetails === undefined ? {} : { onToggleDetails })} detailsOpen={detailsOpen} titleLevel={titleLevel} />;
 }
 
+function RequestsRoute(): JSX.Element {
+  const { titleLevel } = useOutletContext<FrameContext>();
+  return <Requests titleLevel={titleLevel} />;
+}
+
+function RequestRoute(): JSX.Element {
+  const { titleLevel } = useOutletContext<FrameContext>();
+  return <RequestView titleLevel={titleLevel} />;
+}
+
 /**
  * The signed-in app inside the responsive frame (spec §4.6): the chat list, and beside it (or instead of it, on a phone)
  * the conversation, Devices or Settings; the contact details beside a conversation (a column on a desktop, a panel on a
@@ -57,14 +69,16 @@ function SignedInFrame(): JSX.Element {
   const [openFor, setOpenFor] = useState<string | null>(null);
   const detailsOpen = contact !== null && openFor === contact;
 
-  const onPage = pathname === '/devices' || pathname === '/settings';
+  const requestMatch = useMatch('/requests/:username');
+  // `/requests` is a page of a phone (the Requests tab); wider layouts list requests above the chats instead.
+  const onPage = pathname === '/devices' || pathname === '/settings' || (phone && pathname === '/requests');
   const context: FrameContext = {
     onToggleDetails: contact === null || layout === 'desktop' ? undefined : () => setOpenFor(detailsOpen ? null : contact),
     detailsOpen,
     titleLevel: phone ? 1 : 2,
   };
   const outlet = <Outlet context={context} />;
-  const hasMain = onPage || chatMatch !== null;
+  const hasMain = onPage || chatMatch !== null || requestMatch !== null;
 
   return (
     <>
@@ -73,6 +87,7 @@ function SignedInFrame(): JSX.Element {
         list={onPage && phone ? outlet : <ChatList titleLevel={onPage ? 2 : 1} />}
         main={hasMain && !(onPage && phone) ? outlet : null}
         {...(contact !== null && !phone ? { details: <ContactDetails username={contact} /> } : {})}
+        {...(requestMatch !== null ? { backTo: '/requests' } : {})}
         detailsOpen={!phone && detailsOpen}
         onCloseDetails={() => setOpenFor(null)}
       />
@@ -98,7 +113,7 @@ function FrameGate(): JSX.Element {
 
 /**
  * The URL table (spec §4.1): `/` (sign-in when signed out, the chat list when signed in), `/create`, `/recover`,
- * `/chats/:username`, `/devices`, `/settings`, anything else NotFound. Rendered for the phases `signed_out`,
+ * `/chats/:username`, `/requests`, `/requests/:username`, `/devices`, `/settings`, anything else NotFound. Rendered for the phases `signed_out`,
  * `pending_signup`, `awaiting_identity` (every URL shows "Link this browser") and `signed_in`; the shell shows the other phases' screens itself.
  */
 export function AppRoutes(): JSX.Element {
@@ -110,6 +125,8 @@ export function AppRoutes(): JSX.Element {
       <Route element={<FrameGate />}>
         <Route index element={null} />
         <Route path="/chats/:username" element={<ConversationRoute />} />
+        <Route path="/requests" element={<RequestsRoute />} />
+        <Route path="/requests/:username" element={<RequestRoute />} />
         <Route path="/devices" element={<Devices />} />
         <Route path="/settings" element={<Settings />} />
       </Route>

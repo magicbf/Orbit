@@ -41,6 +41,15 @@ export function IconChats(props: IconProps): JSX.Element {
   );
 }
 
+export function IconRequests(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <path d="M4.5 6.5h15v11h-15z" />
+      <path d="M4.5 7l7.5 6 7.5-6" />
+    </Icon>
+  );
+}
+
 export function IconDevices(props: IconProps): JSX.Element {
   return (
     <Icon {...props}>

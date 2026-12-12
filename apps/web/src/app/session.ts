@@ -480,6 +480,8 @@ export function createSession(deps: SessionDeps): Session {
       }
       scheduleRefresh();
     }),
+    // A request accepted, deleted or blocked (here or on another device) changes the chats.
+    client.on('requestChanged', () => scheduleRefresh()),
     client.on('signedOut', () => {
       // client-core has already removed the session and stopped; stop() makes sure nothing runs on (idempotent).
       stopRetrying();

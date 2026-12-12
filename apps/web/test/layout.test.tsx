@@ -157,7 +157,7 @@ describe('<AppFrame />', () => {
     expect(screen.queryByRole('main')).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'About maya' })).not.toBeInTheDocument();
     // The bottom tab bar, no rail.
-    expect(navNames(screen.getByRole('navigation', { name: 'Main' }))).toEqual(['Chats', 'Devices', 'Settings']);
+    expect(navNames(screen.getByRole('navigation', { name: 'Main' }))).toEqual(['Chats', 'Requests', 'Devices', 'Settings']);
 
     rerender(frame('/chats/maya', <AppFrame list={<List />} main={<Conversation />} details={<Details />} />));
     expect(screen.queryByRole('heading', { name: 'All chats' })).not.toBeInTheDocument();
@@ -231,11 +231,11 @@ describe('<AppFrame />', () => {
     expect(mounts).toBe(1);
   });
 
-  it('the rail and the tab bar expose Chats, Devices, Settings with aria-current', () => {
+  it('the tab bar exposes Chats, Requests, Devices, Settings and the rail all but Requests with aria-current', () => {
     const vp = mockViewport(PHONE);
     const { unmount } = render(frame('/devices', <AppFrame list={<List />} main={null} />));
     const tabs = screen.getByRole('navigation', { name: 'Main' });
-    expect(navNames(tabs)).toEqual(['Chats', 'Devices', 'Settings']);
+    expect(navNames(tabs)).toEqual(['Chats', 'Requests', 'Devices', 'Settings']);
     expect(within(tabs).getByRole('link', { name: 'Devices' })).toHaveAttribute('aria-current', 'page');
     expect(within(tabs).getByRole('link', { name: 'Chats' })).not.toHaveAttribute('aria-current');
     unmount();
