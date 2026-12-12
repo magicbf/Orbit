@@ -78,19 +78,25 @@ export async function ensureProfileKey(core: Core): Promise<void> {
 export async function rotateProfileKey(core: Core): Promise<void> {
   await initCrypto();
   const account = await requireSignedIn(core.store);
-  if (account.rotationPending !== true) {
-    await core.store.batch([
-      put(keys.account, { ...account, profileKey: toBase64Url(generateProfileKey()), rotationPending: true, deliveryTokenRegistered: false } satisfies AccountRecord),
-    ]);
-  }
+  if (account.rotationPending !== true) await core.store.batch([put(keys.account, startRotation(account))]);
   await finishRotation(core);
+}
+
+/**
+ * The account record of a rotation's first step: a new key with `rotationPending` and no registration. A pending
+ * rotation keeps its key. A block writes this in the same batch as the block itself, so that no crash can leave a
+ * blocked name with the old token still valid.
+ */
+export function startRotation(account: AccountRecord): AccountRecord {
+  if (account.rotationPending === true) return account;
+  return { ...account, profileKey: toBase64Url(generateProfileKey()), rotationPending: true, deliveryTokenRegistered: false };
 }
 
 /**
  * Registers the pending key's token and, in one batch, clears the flag and queues one `profile_key` per trusted contact
  * with a pin plus one for the account's other devices (the sync leg; they replace their key without registering).
  */
-async function finishRotation(core: Core): Promise<void> {
+export async function finishRotation(core: Core): Promise<void> {
   const account = await requireSignedIn(core.store);
   if (account.rotationPending !== true || account.profileKey === undefined) return;
   try {

@@ -263,14 +263,7 @@ async function planEnvelope(
     if (!own) return drop('unsupported');
     if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
     // And it must be one of the account's listed devices (the own list, verified with our key).
-    let listed: number[];
-    try {
-      listed = verifiedList(account.username, ours, await core.api.devices(), account.ownListVersion ?? 0).ids;
-    } catch (e) {
-      if (e instanceof OrbitError && e.code === 'bad_response') return drop('unsupported');
-      throw e;
-    }
-    if (!listed.includes(deviceId)) return drop('unsupported');
+    if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
     return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
   }
 
@@ -335,6 +328,16 @@ async function planEnvelope(
     return profileKeyPlan(core, account, content.id, content.key, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
   }
   return textPlan(core, account, ours, content, sender, deviceId, own, d, retained, envelope, now, strangerRecord());
+}
+
+/** Whether `deviceId` is on the account's own device list as the server holds it (verified with our key). A bad list is `false`. */
+async function ownDeviceListed(core: Core, account: AccountRecord, ours: IdentityKeyPair, deviceId: number): Promise<boolean> {
+  try {
+    return verifiedList(account.username, ours, await core.api.devices(), account.ownListVersion ?? 0).ids.includes(deviceId);
+  } catch (e) {
+    if (e instanceof OrbitError && e.code === 'bad_response') return false;
+    throw e;
+  }
 }
 
 type TextContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'text' }>;
@@ -439,7 +442,10 @@ async function profileKeyPlan(
   const remoteKeyText = toBase64Url(d.remoteKey);
   let contact: ContactRecord | undefined;
   if (own) {
-    if (!equal(d.remoteKey, storedIdentity(account.identityPrivateKey).signing.publicKey)) return drop('unreadable');
+    const ours = storedIdentity(account.identityPrivateKey);
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    // The key replaces the account's: only a listed device may hand it over (a removed one still holds the identity).
+    if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
   } else {
     contact = known ?? newContact(sender);
     if (contact.identityKey !== null && contact.identityKey !== remoteKeyText) return hold(core, contact, remoteKeyText, envelope, now);

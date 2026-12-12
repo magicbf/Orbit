@@ -455,6 +455,28 @@ describe('receive', () => {
     expect((await loadAccount(c.store))!.backupKey).toBe(key);
   });
 
+  it('profile_key from an own device replaces the account key only when that device is listed', async () => {
+    const before = (await loadAccount(c.store))!;
+    // A device that holds the identity but is not on the own list changes nothing.
+    const unlisted = await RawPeer.ownDevice(c.store, 9);
+    ev.clear();
+    const dropped = unlisted.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'profile_key', key: toBase64Url(randomBytes(32)) }), {
+      bundle: await unlisted.bundleOf(c.store),
+    });
+    const snapshot = await c.store.snapshot();
+    expect(await receive(c, dropped)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
+    expect((await loadAccount(c.store))!.profileKey).toBe(before.profileKey);
+
+    const second = await world.addDevice(c);
+    const own = await RawPeer.ownDevice(c.store, (await loadAccount(second.store))!.deviceId!);
+    const key = toBase64Url(randomBytes(32));
+    const listed = own.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'profile_key', key }), { bundle: await own.bundleOf(c.store) });
+    expect(await receive(c, listed)).toBe('stored');
+    expect(await loadAccount(c.store)).toMatchObject({ profileKey: key, deliveryTokenRegistered: true, profileKeyShared: true });
+  });
+
   it('identity change is held', async () => {
     const peer = new RawPeer(peerName());
     expect(await receive(c, peer.first(await peer.bundleOf(c.store), 'genuine').envelope)).toBe('stored');

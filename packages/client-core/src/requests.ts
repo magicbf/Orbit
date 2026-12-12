@@ -2,7 +2,7 @@ import { fromBase64Url, equal, verifyDeviceList, type Bytes } from '@orbit/crypt
 import { backupDirtyOps } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
-import { queueProfileKey, rotateProfileKey } from './profile';
+import { finishRotation, queueProfileKey, startRotation } from './profile';
 import { del, keys, listJson, put, readJson, requireSignedIn, toMessage, type ContactRecord, type MessageRecord } from './state';
 import type { Message, StoreOp } from './types';
 
@@ -87,20 +87,26 @@ export async function acceptRequest(core: Core, username: string): Promise<void>
   core.events.emit('requestChanged', { username });
 }
 
-/** Every record of a conversation partner but the contact record itself: sessions, messages, held envelopes, seen markers, outbox entries. */
-async function wipeOps(core: Core, username: string): Promise<StoreOp[]> {
+/**
+ * What of a conversation partner goes besides its contact record: messages, held envelopes, seen markers and, with
+ * `sessions`, the sessions. A deleted request keeps its sessions, so that the sender's next message still decrypts and
+ * is checked as a new request; a block drops them.
+ */
+async function wipeOps(core: Core, username: string, sessions: boolean): Promise<StoreOp[]> {
   const ops: StoreOp[] = [];
-  for (const prefix of [keys.sessionPrefix(username), keys.messagePrefix(username), keys.heldPrefix(username), `${keys.seenPrefix}${username}/`]) {
+  const prefixes = [keys.messagePrefix(username), keys.heldPrefix(username), `${keys.seenPrefix}${username}/`];
+  if (sessions) prefixes.push(keys.sessionPrefix(username));
+  for (const prefix of prefixes) {
     for (const { key } of await core.store.list(prefix)) ops.push(del(key));
   }
   return ops;
 }
 
-/** Inside the queue. One batch deletes the request, its sessions and its messages; a later message is a new request. */
+/** Inside the queue. One batch deletes the request, its messages, held envelopes and seen markers (its sessions stay); a later message is a new request. */
 export async function deleteRequest(core: Core, username: string): Promise<void> {
   await requireSignedIn(core.store);
   await requestOf(core, username);
-  await core.store.batch([del(keys.contact(username)), ...(await wipeOps(core, username))]);
+  await core.store.batch([del(keys.contact(username)), ...(await wipeOps(core, username, false))]);
 }
 
 /**
@@ -114,7 +120,7 @@ export async function blockContact(core: Core, username: string): Promise<void> 
   if (username === account.username) throw new OrbitError('invalid_request');
   const contact = await readJson<ContactRecord>(core.store, keys.contact(username));
   if (contact?.state === 'blocked') return;
-  const ops = await wipeOps(core, username);
+  const ops = await wipeOps(core, username, true);
   for (const { key, value } of await listJson<{ to: string }>(core.store, keys.outboxPrefix)) {
     if (value.to === username) ops.push(del(key));
   }
@@ -132,10 +138,16 @@ export async function blockContact(core: Core, username: string): Promise<void> 
     updatedAt: core.clock.now(),
   };
   ops.push(put(keys.contact(username), blocked));
-  // A request was never backed up; a trusted or changed contact leaves the backup.
-  if (contact !== undefined && contact.state !== 'request') ops.push(...(await backupDirtyOps(core)));
+  // A request was never backed up; a trusted or changed contact leaves the backup. The one account write also starts
+  // the rotation, in the same batch as the block.
+  let next = account;
+  if (contact !== undefined && contact.state !== 'request' && account.backupKey !== undefined) {
+    core.backupChanged?.();
+    next = { ...next, backupDirty: true };
+  }
+  ops.push(put(keys.account, startRotation(next)));
   await core.store.batch(ops);
-  await rotateProfileKey(core);
+  await finishRotation(core);
 }
 
 /** Inside the queue. Deletes the record of a blocked name; anything else is `invalid_state`. */

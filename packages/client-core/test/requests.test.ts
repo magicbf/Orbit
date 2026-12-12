@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
 import { keys, listJson, loadAccount, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
 import type { ClientEvents } from '../src/types';
-import { RawPeer } from './helpers/raw-peer';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
 const WAIT = { timeout: 15_000, interval: 20 };
@@ -98,7 +97,7 @@ describe('requests: list', () => {
     a.clock.advance(10);
     await c.client.send(a.username, 'two');
     await c.client.send(a.username, 'three');
-    await expect.poll(async () => (await a.client.requests.list()).map((r) => r.username), WAIT).toEqual([c.username, b.username]);
+    await expect.poll(async () => (await a.client.requests.list()).map((r) => `${r.username}:${r.count}`), WAIT).toEqual([`${c.username}:2`, `${b.username}:1`]);
     const list = await a.client.requests.list();
     expect(list.map((r) => r.count)).toEqual([2, 1]);
     expect(list[0]!.last?.body).toBe('three');
@@ -164,11 +163,11 @@ describe('requests: delete', () => {
     expect(await contactOf(a, b.username)).toBeUndefined();
     expect(await a.client.requests.list()).toEqual([]);
     expect(await a.client.messages(b.username)).toEqual([]);
-    expect((await a.store.list(`session/${b.username}/`)).length).toBe(0);
     expect((await a.store.list(`seen/${b.username}/`)).length).toBe(0);
 
-    // bob's old session is gone on alice's side: what reaches her now is a fresh first message from bob's identity
-    await world.rawSend(b, await RawPeer.ownDevice(b.store, 1), a, 'again');
+    // the sessions stay: bob's next message, on his continuing ratchet, still decrypts and is a new request
+    expect((await a.store.list(`session/${b.username}/`)).length).toBeGreaterThan(0);
+    await b.client.send(a.username, 'again');
     await expect.poll(async () => (await a.client.requests.list()).map((r) => r.last?.body), WAIT).toEqual(['again']);
     expect(received).toEqual([{ username: b.username }]);
   });

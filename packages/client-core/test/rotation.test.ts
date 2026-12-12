@@ -111,6 +111,32 @@ describe('profile key rotation', () => {
     expect(again.transport.log.filter(isRegistration)).toHaveLength(1);
   });
 
+  it('a crash right after the block batch leaves the rotation pending and start() completes it', async () => {
+    const a = await signedUp('rc');
+    const b = await signedUp('rcb');
+    await start(a);
+    await start(b);
+    await befriend(a, b);
+    const oldKey = (await profileKeyOf(a))!;
+
+    const isBlockBatch = (ops: { type: string; key: string; value?: string }[]): boolean =>
+      ops.some((o) => o.key === keys.contact('stranger_zed') && o.type === 'put');
+    a.store.failAfterBatch(isBlockBatch);
+    await expect(a.client.contacts.block('stranger_zed')).rejects.toThrow('crash');
+    const pending = (await loadAccount(a.store))!;
+    expect(pending.rotationPending).toBe(true);
+    expect(pending.profileKey).not.toBe(oldKey);
+    expect(await contactOf(a, 'stranger_zed')).toMatchObject({ state: 'blocked' });
+    expect(await serverHash(a)).toBe(hashOf(oldKey));
+
+    await a.client.stop();
+    const again = world.reopen(a);
+    await start(again);
+    expect((await loadAccount(again.store))!.rotationPending).toBeUndefined();
+    expect(await serverHash(again)).toBe(hashOf(pending.profileKey!));
+    await expect.poll(async () => (await contactOf(b, a.username))?.profileKey, WAIT).toBe(pending.profileKey);
+  });
+
   it('a second device ends with the same profile key and registers nothing', async () => {
     const a1 = await signedUp('rd');
     const b = await signedUp('rdb');
