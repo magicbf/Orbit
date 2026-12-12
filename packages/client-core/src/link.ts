@@ -139,7 +139,7 @@ export class LinkSession {
       backupVersion: payload.backupVersion,
       ownListVersion: list.version,
       contacts: payload.contacts,
-      ...(payload.profileKey === undefined ? {} : { profileKey: payload.profileKey }),
+      ...(payload.profileKey === undefined ? {} : { profileKey: payload.profileKey, profileKeyRegistered: true }),
     });
     this.pending = null;
     // Publishes the list that adds this device; a failure here is resumed by `start()`.

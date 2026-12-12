@@ -14,7 +14,7 @@ import {
 import { LIMITS, normalizeUsername } from '@orbit/protocol';
 import { authKeyFor, completeSetup, verifiedList } from './account';
 import { backupKeyEntryOp } from './outbox';
-import { checkBackupSeq, decodeBackup, encodeBackup, mergeBackup, mergeWithLocal, restoredContacts, type BackupContact, type BackupContent } from './backup';
+import { checkBackupSeq, decodeBackup, encodeBackup, mergeBackup, mergeWithLocal, restoredContacts, restoredOver, type BackupContact, type BackupContent } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { generateDeviceKeys } from './prekeys';
@@ -58,8 +58,13 @@ export async function storeRestoredAccount(
     backupVersion: number;
     ownListVersion: number;
     contacts: BackupContact[];
-    /** The account's registered profile key (a linked device): kept as it is, neither registered again nor shared again. */
+    /**
+     * The account's profile key. From a link payload it is registered (`profileKeyRegistered`): kept as it is, neither
+     * registered again nor shared again. From a backup it is not: this account's token was reset or never registered
+     * for this store, so `start()` registers it, but the contacts already hold it, so it is not shared again.
+     */
     profileKey?: string;
+    profileKeyRegistered?: boolean;
   },
 ): Promise<void> {
   const identity = identityFromPrivateKey(fromBase64Url(r.identityPrivateKey));
@@ -80,14 +85,14 @@ export async function storeRestoredAccount(
     ...(r.backupKey === null ? {} : { backupKey: r.backupKey }),
     // A restored account has no delivery token on the server (spec 6.1): the next start registers one. A linked device
     // is handed the registered key, so that it never replaces the account's single token.
-    deliveryTokenRegistered: r.profileKey !== undefined,
+    deliveryTokenRegistered: r.profileKey !== undefined && r.profileKeyRegistered === true,
     ...(r.profileKey === undefined ? {} : { profileKey: r.profileKey, profileKeyShared: true }),
   };
   await core.store.batch([
     put(keys.account, account),
     put(keys.signedPreKey(gen.signed.id), gen.signed),
     ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
-    ...restoredContacts({ v: 2, identityPrivateKey: r.identityPrivateKey, contacts: r.contacts, ownListVersion: r.ownListVersion, seq: null }, now).map((c) =>
+    ...restoredContacts({ v: 3, identityPrivateKey: r.identityPrivateKey, contacts: r.contacts, ownListVersion: r.ownListVersion, seq: null }, now, { profileKeySent: r.profileKey !== undefined }).map((c) =>
       put(keys.contact(c.username), c),
     ),
     del(keys.awaitingIdentity),
@@ -126,6 +131,7 @@ export async function restore(core: Core, a: { recoveryCode: string }): Promise<
     backupVersion: got.version,
     ownListVersion: list.version,
     contacts: content.contacts,
+    ...(content.profileKey === undefined ? {} : { profileKey: content.profileKey, profileKeyRegistered: false }),
   });
   await completeSetup(core);
 }
@@ -184,7 +190,7 @@ export async function newRecoveryCode(core: Core, a: { password: string }): Prom
     // A server must not replay an older backup.
     if (got.version < account.backupVersion) throw new OrbitError('bad_response');
 
-    let remote: BackupContent = { v: 2, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
+    let remote: BackupContent = { v: 3, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
     if (account.backupKey !== undefined) {
       try {
         remote = decodeBackup(decryptBackup(fromBase64Url(account.backupKey), got.backup));
@@ -368,7 +374,14 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
   const signedList = signDeviceList(identity, { username: r.username, version: listVersion, deviceIds: [r.nextDeviceId] });
 
   const local = (await listJson<ContactRecord>(core.store, keys.contactPrefix)).map((e) => e.value).filter((c) => c.username !== r.username);
-  const merged = mergeBackup({ contacts: local, ownListVersion: Math.max(account?.ownListVersion ?? 0, listVersion) }, r.backup);
+  const merged = mergeBackup(
+    {
+      contacts: local,
+      ownListVersion: Math.max(account?.ownListVersion ?? 0, listVersion),
+      ...(account?.profileKey === undefined || account.rotationPending === true ? {} : { profileKey: account.profileKey }),
+    },
+    r.backup,
+  );
   merged.content.identityPrivateKey = r.backup.identityPrivateKey;
   // The version the server stores this backup under.
   merged.content.seq = r.backupVersion + 1;
@@ -405,21 +418,27 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
       backupVersion: r.backupVersion + 1,
       ownListVersion: merged.content.ownListVersion,
       backupKey: toBase64Url(r.backupKey),
-      // The reset cleared the server's token hash; a profile key this store already holds is registered again.
-      ...(account?.profileKey === undefined ? {} : { profileKey: account.profileKey }),
-      ...(account?.profileKeyShared === undefined ? {} : { profileKeyShared: account.profileKeyShared }),
-      ...(account?.rotationPending === undefined ? {} : { rotationPending: account.rotationPending }),
+      // The reset cleared the server's token hash; a profile key this store already holds is registered again. Without
+      // one, the backup's key is used: the contacts hold it already, so it is registered but not shared again.
+      ...(account?.profileKey !== undefined
+        ? {
+            profileKey: account.profileKey,
+            ...(account.profileKeyShared === undefined ? {} : { profileKeyShared: account.profileKeyShared }),
+            ...(account.rotationPending === undefined ? {} : { rotationPending: account.rotationPending }),
+          }
+        : r.backup.profileKey === undefined
+          ? {}
+          : { profileKey: r.backup.profileKey, profileKeyShared: true }),
       deliveryTokenRegistered: false,
     };
     const ops = [
       put(keys.account, next),
       put(keys.signedPreKey(gen.signed.id), gen.signed),
       ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
-      ...restoredContacts({ ...merged.content, contacts: merged.contactsToAdd }, now).map((c) => {
-        const existing = local.find((s) => s.username === c.username);
-        // A record that only lacked a pin keeps its counters and history.
-        return put(keys.contact(c.username), existing === undefined ? c : { ...existing, identityKey: c.identityKey, state: 'trusted', changedKey: null, updatedAt: now });
-      }),
+      ...restoredContacts({ ...merged.content, contacts: merged.contactsToAdd }, now, { profileKeySent: account?.profileKey === undefined && r.backup.profileKey !== undefined }).map((c) => {
+        const record = restoredOver(local.find((s) => s.username === c.username), c);
+        return record === null ? null : put(keys.contact(c.username), record);
+      }).flatMap((op) => op ?? []),
     ];
     await core.store.batch(ops);
   } catch (e) {

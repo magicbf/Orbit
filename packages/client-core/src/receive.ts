@@ -16,7 +16,7 @@ import {
 } from '@orbit/crypto';
 import { decodeContent, normalizeUsername } from '@orbit/protocol';
 import { verifiedList } from './account';
-import { backupDirtyOps } from './backup';
+import { backupChanges, backupDirtyOps, withBackupDirty } from './backup';
 import { TIMING } from './constants';
 import type { Core } from './core';
 import { OrbitError } from './errors';
@@ -124,11 +124,11 @@ export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldK
     ops.push(del(opts.heldKey));
   }
   ops.push(...contacts.map((c) => put(keys.contact(c.username), c)));
-  // A new pin (never a state change: the backup keeps the old pin of a `changed` contact) makes the backup pending.
+  // A change of what the backup carries of a contact (its pin, a decision, the verification, the profile key) makes the
+  // backup pending. A `changed` contact keeps its old pin there, and requests are never in it.
   for (const c of contacts) {
     const before = await readJson<ContactRecord>(core.store, keys.contact(c.username));
-    // Requests are never backed up.
-    if (c.state !== 'request' && c.identityKey !== null && before?.identityKey !== c.identityKey) {
+    if (backupChanges(before, c)) {
       ops.push(...(await backupDirtyOps(core)));
       break;
     }
@@ -485,7 +485,7 @@ async function profileKeyPlan(
     const { rotationPending: _superseded, ...rest } = account;
     return {
       outcome: 'stored',
-      ops: [...ops, put(keys.account, { ...rest, profileKey: key, deliveryTokenRegistered: true, profileKeyShared: true } satisfies AccountRecord)],
+      ops: [...ops, put(keys.account, withBackupDirty(core, { ...rest, profileKey: key, deliveryTokenRegistered: true, profileKeyShared: true }) satisfies AccountRecord)],
       contacts: [],
       after: nothing,
     };
@@ -623,6 +623,8 @@ async function contactStatePlan(
   // deleted: a request or a blocked name goes; a contact is not deleted this way.
   if (local.state !== 'request' && local.state !== 'blocked') return settled();
   const ops: StoreOp[] = [del(keys.contact(name)), ...(await wipeOps(core, name, false))];
+  // A blocked name was in the backup; a request never was.
+  if (local.state === 'blocked') ops.push(...(await backupDirtyOps(core)));
   return settled(ops, [], requestEvent);
 }
 

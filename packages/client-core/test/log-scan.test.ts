@@ -2,6 +2,7 @@ import { format } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { OrbitError as OrbitErrorType } from '../src/errors';
 import { runScenario, scenarioWorld, type ScenarioResult } from './helpers/scenario';
+import { deriveDeliveryToken, fromBase64Url, toBase64Url } from '@orbit/crypto';
 import { loadAccount } from '../src/state';
 import { sourceFiles, violations } from './helpers/platform-scan';
 import type { World } from './helpers/world';
@@ -209,6 +210,64 @@ describe('log scan', () => {
     // The scanner finds what it looks for.
     expect(found(`code ${secrets.linkCodes[0]!.toLowerCase()}`)).toEqual(['a link code']);
     expect(found(`k ${secrets.backupKeys[0]}`)).toEqual(['a backup key']);
+    expect(scanned.filter((l) => found(l).length > 0).map((l) => l.slice(0, 200))).toEqual([]);
+  });
+
+  it('a profile key, a delivery token and a safety number appear in no server or console line (request, accept, verify, block, rotate, backup)', { timeout: 90_000 }, async () => {
+    const WAIT = { timeout: 20_000, interval: 20 };
+    const from = world.serverLog.length;
+    const lines: string[] = [];
+    const spies = CONSOLE.map((m) =>
+      vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+        lines.push(format(...args));
+      }),
+    );
+    const secrets: { profileKeys: string[]; tokens: string[]; digits: string[] } = { profileKeys: [], tokens: [], digits: [] };
+    try {
+      const a = world.newClient('pa', { shareProfileKey: true });
+      const b = world.newClient('pb', { shareProfileKey: true });
+      await world.signUp(a);
+      await world.signUp(b);
+      for (const c of [a, b]) {
+        const states: string[] = [];
+        c.client.on('connection', (e) => states.push(e.state));
+        await c.client.start();
+        await expect.poll(() => states.at(-1), WAIT).toBe('online');
+      }
+      await b.client.send(a.username, 'a request text');
+      await expect.poll(async () => (await a.client.requests.list()).length, WAIT).toBe(1);
+      await a.client.requests.accept(b.username);
+      await expect.poll(async () => (await b.client.messages(a.username)).length, WAIT).toBeGreaterThanOrEqual(1);
+      await a.client.send(b.username, 'a reply text');
+      await expect.poll(async () => (await b.client.messages(a.username)).length, WAIT).toBe(2);
+      const code = await a.client.contacts.safetyCode(b.username);
+      secrets.digits.push(code.digits, code.formatted);
+      await a.client.contacts.verify(b.username);
+      await a.clock.advance(2_000);
+      await expect.poll(async () => (await loadAccount(a.store))?.backupDirty, WAIT).toBe(false);
+      secrets.profileKeys.push((await loadAccount(a.store))!.profileKey!, (await loadAccount(b.store))!.profileKey!);
+      await a.client.contacts.block(b.username);
+      secrets.profileKeys.push((await loadAccount(a.store))!.profileKey!);
+      await a.clock.advance(2_000);
+      await expect.poll(async () => (await loadAccount(a.store))?.rotationPending, WAIT).toBeUndefined();
+      for (const c of [a, b]) await c.client.stop();
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+    }
+    secrets.tokens = secrets.profileKeys.map((k) => toBase64Url(deriveDeliveryToken(fromBase64Url(k))));
+    expect(new Set(secrets.profileKeys).size).toBe(3);
+    expect(secrets.digits[0]).toMatch(/^\d{60}$/);
+    const scanned = [...world.serverLog.slice(from), ...lines];
+    expect(world.serverLog.length).toBeGreaterThan(from);
+    const found = (line: string): string[] => [
+      ...secrets.profileKeys.filter((k) => line.includes(k)).map(() => 'a profile key'),
+      ...secrets.tokens.filter((t) => line.includes(t)).map(() => 'a delivery token'),
+      ...secrets.digits.filter((d) => line.includes(d) || line.replace(/\s/g, '').includes(d.replace(/\s/g, ''))).map(() => 'a safety number'),
+    ];
+    // The scanner finds what it looks for.
+    expect(found(`k ${secrets.profileKeys[0]}`)).toEqual(['a profile key']);
+    expect(found(`t ${secrets.tokens[0]}`)).toEqual(['a delivery token']);
+    expect(found(`n ${secrets.digits[0]}`).length).toBeGreaterThan(0);
     expect(scanned.filter((l) => found(l).length > 0).map((l) => l.slice(0, 200))).toEqual([]);
   });
 

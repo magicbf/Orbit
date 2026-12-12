@@ -43,10 +43,10 @@ compare a safety code with a contact and mark them verified.
 - Sender certificates (approach 3, below).
 - Hiding the sender of first-contact sends from the server. A stranger's first messages are authenticated by design.
 - Hiding senders from network-level correlation. Sealed sender removes the sender's credentials from the request and
-  from anything stored; the server still sees the client address and timing, and a sync leg (sealed with the own
-  account's token, sent right after the main send from the same address) lets an observing server link a sealed send
-  to the sender's account. Parent spec: no IP logs; batching or jitter is not in this plan. `protocol.md` lists it as a
-  known limitation (my call).
+  from anything stored; the server still sees the client address and timing, and a sync leg (an authenticated send of
+  the copy to the sender's own other devices, sent right after the main send from the same address) lets an observing
+  server link a sealed send to the sender's account and the sending device. Parent spec: no IP logs; batching or jitter
+  is not in this plan. `protocol.md` lists it as a known limitation (my call).
 
 ## 4. Anti-goals
 
@@ -123,8 +123,12 @@ constant time.
 
 ### 6.5 Profile keys and contacts (client-core)
 
-- On first `start()` after this plan, or after sign-up, login, link or restore without one, the client generates a
-  profile key, stores it (encrypted store), registers its token (§6.1) and puts the key in the backup.
+- On first `start()` after this plan, or after sign-up, login or restore without one, the client generates a
+  profile key, stores it (encrypted store), registers its token (§6.1) and puts the key in the backup. A device that is
+  linked does not generate one: the link payload carries the approver's profile key (when the approver has registered
+  one and no rotation is pending) and the new device stores it without registering or sharing it again. Two existing
+  devices that upgrade at the same time may each register their own key; the last registration wins and the contacts
+  that hold the other key fall back to the authenticated route once (accepted: nothing is deployed).
 - New inner content kind, `profile_key` (protocol `MessageContent` gains `ProfileKeyContent { kind, profileKey }`).
   It is sent:
   - with the first message to anyone you start a chat with (that person becomes your contact: parent spec);
@@ -142,9 +146,14 @@ constant time.
   client drops their profile key (only after a sealed answer, never on a network failure) and the same entry goes
   out on the authenticated route; a `404` there is `failed` / `unknown_recipient` as today. There is no loop: without
   a profile key every later send is authenticated until a new `profile_key` arrives from them. A rotation by a
-  contact therefore reaches us only through their `profile_key` message (§6.7). Sync legs to
-  the own account always use the sealed routes with the own token.
-- A `profile_key` from someone in `request` state is stored but does not accept the request.
+  contact therefore reaches us only through their `profile_key` message (§6.7). Sync legs to the own account (the text
+  copy, `profile_key`, `contact_state` and `backup_key` for the own other devices) always use the authenticated routes:
+  the sealed route cannot know which device sends, so it would demand an envelope for every listed device, the sender
+  included. The server therefore sees an authenticated sync leg from the sending device right after a sealed send; it
+  learns the account and the device (§3).
+- Sending to a name that is blocked here is `invalid_state`.
+- A `profile_key` from someone in `request` state is stored but does not accept the request. An own device's
+  `profile_key` or `contact_state` is accepted only from a device in the verified own device list.
 
 ### 6.6 Message requests (client-core)
 
@@ -154,21 +163,26 @@ Incoming envelope from a username with no contact record:
    one batch and writes it at the end; sessions and one-time prekeys change only in that batch), so a failed check
    writes nothing and a redelivery decrypts again from the same state.
 2. The client calls `GET /v1/identity/<claimed username>`, verifies the list, and checks the claimed device id is in
-   it and the session's remote identity key equals the list's key. Any mismatch: the envelope is acknowledged and
-   dropped, no event. A network failure, `5xx` or `429` leaves the envelope unacknowledged; the client does not
-   process further envelopes from that claimed name in this connection and retries at the next connection (after
-   `Retry-After` for a `429`), so it is not a tight loop (my call).
+   it and the session's remote identity key equals the list's key. A mismatch, or `404 not_found` (an unknown name),
+   makes the envelope forged: it is acknowledged and dropped, no event. Only `not_found` counts as forged by the lookup
+   itself. A network failure, `429`, `5xx` or a malformed reply says nothing about the sender: the envelope stays
+   unacknowledged; the client does not process further envelopes from that claimed name in this connection, and forces
+   one reconnection after the queue has drained, so the check is retried at the next connection (my call: not a tight
+   loop).
 3. On success one batch creates the contact in state `request` with the pin, the session and the message.
 
 Rules:
 
-- A `request` contact sending under another key follows the existing changed-key rules (held, `identityChanged`),
-  exactly as a `trusted` contact does.
+- A request seen under another key is checked again against the server's list: forged, it is dropped; ok, the request
+  is replaced (the old messages go with it). A request never becomes `changed`; the changed-key rules (held,
+  `identityChanged`) are for `trusted` contacts.
 - Messages from a `request` contact are stored and listed under that request, not in chats. The parent spec's
-  "Requests" area: `requests.list()`, events `requestReceived` and `requestChanged`.
+  "Requests" area: `requests.list()` (only requests with at least one message), events `requestReceived` and
+  `requestChanged`.
 - `requests.accept(username)`: state becomes `trusted`; sends our `profile_key`; the conversation moves to chats.
-- `requests.delete(username)`: deletes the contact, its sessions and messages. A later message from them is a new
-  request.
+- `requests.delete(username)`: deletes the contact, its messages, held envelopes and seen markers, but keeps the
+  sessions, so that a later message from their continuing ratchet still decrypts and is checked as a new request. (A
+  block deletes the sessions.)
 - `requests.block(username)` (also available for any contact via `contacts.block`): state `blocked`, messages and
   sessions deleted, rotation (§6.7). Envelopes claiming a blocked name are acknowledged and dropped without
   decrypting; a blocked name never creates a request (a forger can only silence messages claiming the blocked name).
@@ -214,9 +228,15 @@ pending rotation is stored and retried at the next start; until it succeeds the 
 ### 6.10 Backup and restore
 
 The backup content becomes v3 (my call: a version bump, so a v2 box is read with the new fields absent; readers
-accept v1, v2 and v3). It gains, per contact: `state` (trusted or blocked; requests are not backed up), `verified`,
-`verifiedKey`, `profileKey`; and the own `profileKey`. Merge rule as plan 06: local wins. A restored own profile key
-is re-registered. A restored `verified` is kept only if its `verifiedKey` equals the pin the restore ends with.
+accept v1, v2 and v3). It gains, per contact: `state` (trusted or blocked; requests are not backed up; `trusted` is
+the default and is not written), `verified`, `verifiedKey`, `profileKey`; and the own `profileKey`. A blocked contact
+is its pin only. Merge rule as plan 06: local wins. A blocked entry that exists only in the backup is carried by a
+restore but not by the upload of a running device (an unblock would otherwise come back with the next upload; blocks
+reach the other devices as `contact_state`). A restored own profile key is stored with `deliveryTokenRegistered =
+false`, so that `start()` registers it again (the reset or a new store has no token on the server), and with
+`profileKeyShared = true`: the contacts hold it already, so it is not shared again. A restored `verified` is kept only
+if its `verifiedKey` equals the pin the restore ends with. While a key rotation is pending the own key is left out of
+the backup. A changed pin, a state, a verification or a profile key makes the backup pending.
 
 ### 6.11 Documentation
 

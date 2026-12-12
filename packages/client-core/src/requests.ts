@@ -1,5 +1,5 @@
 import { fromBase64Url, equal, verifyDeviceList, type Bytes } from '@orbit/crypto';
-import { backupDirtyOps } from './backup';
+import { backupChanges, backupDirtyOps, withBackupDirty } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { finishRotation, queueProfileKey, startRotation } from './profile';
@@ -145,11 +145,8 @@ export async function blockContact(core: Core, username: string): Promise<void> 
   await queueContactState(core, account, username, blocked.identityKey, 'blocked', false, ops);
   // A request was never backed up; a trusted or changed contact leaves the backup. The one account write also starts
   // the rotation, in the same batch as the block.
-  let next = account;
-  if (contact !== undefined && contact.state !== 'request' && account.backupKey !== undefined) {
-    core.backupChanged?.();
-    next = { ...next, backupDirty: true };
-  }
+  // A blocked contact is in the backup with its pin, a request is not (until now): whatever changes there is pending.
+  const next = backupChanges(contact, blocked) ? withBackupDirty(core, account) : account;
   ops.push(put(keys.account, startRotation(next)));
   await core.store.batch(ops);
   await finishRotation(core);
@@ -162,6 +159,8 @@ export async function unblockContact(core: Core, username: string): Promise<void
   if (contact === undefined || contact.state !== 'blocked') throw new OrbitError('invalid_state');
   const ops: StoreOp[] = [del(keys.contact(username))];
   await queueContactState(core, account, username, contact.identityKey, 'deleted', false, ops);
+  // A blocked name with a pin was in the backup.
+  if (backupChanges(contact, undefined)) ops.push(...(await backupDirtyOps(core)));
   await core.store.batch(ops);
 }
 

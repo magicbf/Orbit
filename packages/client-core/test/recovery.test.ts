@@ -2,7 +2,7 @@ import { decryptBackup, encryptBackup, generateRecoveryCode, fromBase64Url, gene
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { uploadBackup, encodeBackup } from '../src/backup';
 import { OrbitError } from '../src/errors';
-import { del, keys, listJson, loadAccount, put, readJson, type ContactRecord } from '../src/state';
+import { del, keys, listJson, loadAccount, put, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
 const WAIT = { timeout: 15_000, interval: 20 };
@@ -59,8 +59,8 @@ async function oldDevice(name: string): Promise<{ old: TestClient; recoveryCode:
 }
 
 /** A fresh store that signs in with the password and stays without the identity. */
-async function awaiting(of: TestClient): Promise<TestClient> {
-  const c = world.newClient();
+async function awaiting(of: TestClient, o: { shareProfileKey?: boolean } = {}): Promise<TestClient> {
+  const c = world.newClient('user', o);
   c.username = of.username;
   c.password = of.password;
   c.totpSecret = of.totpSecret;
@@ -139,7 +139,7 @@ describe('recovery R1', () => {
     const got = await old.core.api.getBackup();
     const box = encryptBackup(
       deriveRecoveryKeys(recoveryCode).backupKey,
-      encodeBackup({ v: 2, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1, seq: got.version + 1 }),
+      encodeBackup({ v: 3, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1, seq: got.version + 1 }),
     );
     await old.core.api.putBackup(box, got.version);
     const fresh = await awaiting(old);
@@ -153,12 +153,86 @@ describe('recovery R1', () => {
     const got = await old.core.api.getBackup();
     const box = encryptBackup(
       deriveRecoveryKeys(recoveryCode).backupKey,
-      encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 }),
+      encodeBackup({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 }),
     );
     await old.core.api.putBackup(box, got.version);
     const fresh = await awaiting(old);
     expect(await code(fresh.client.account.restore({ recoveryCode }))).toBe('bad_response');
     expect(Object.keys(await fresh.store.snapshot())).toEqual([keys.awaitingIdentity]);
+  });
+});
+
+describe('recovery R1 with a v3 backup', () => {
+  const kTrusted = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+  const kBlocked = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+  const kStale = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+  const kRequest = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+  const contactProfileKey = toBase64Url(new Uint8Array(32).fill(7));
+
+  /** An old device that registered its profile key and holds one contact of each kind, backed up. */
+  async function rich(name: string): Promise<{ old: TestClient; recoveryCode: string }> {
+    const old = world.newClient(name, { shareProfileKey: true });
+    const { recoveryCode } = await world.signUp(old);
+    started.push(old);
+    await old.client.start();
+    await expect.poll(async () => (await loadAccount(old.store))?.deliveryTokenRegistered, WAIT).toBe(true);
+    await old.client.stop();
+    const base = contact('x', kTrusted);
+    await old.store.batch([
+      put(keys.contact('trust_1'), { ...base, username: 'trust_1', profileKey: contactProfileKey, verified: true, verifiedKey: kTrusted }),
+      put(keys.contact('stale_1'), { ...base, username: 'stale_1', identityKey: kStale, verified: true, verifiedKey: kTrusted }),
+      put(keys.contact('block_1'), { ...base, username: 'block_1', identityKey: kBlocked, state: 'blocked' }),
+      put(keys.contact('req_1'), { ...base, username: 'req_1', identityKey: kRequest, state: 'request', requestCount: 1 }),
+      put(keys.account, { ...(await loadAccount(old.store))!, backupDirty: true }),
+    ]);
+    expect(await old.core.queue.run(() => uploadBackup(old.core))).toBe('uploaded');
+    return { old, recoveryCode };
+  }
+
+  it('gives the new device the same profile key, re-registers it without sharing it again, and keeps decisions', async () => {
+    const { old, recoveryCode } = await rich('v3r');
+    const fresh = await awaiting(old, { shareProfileKey: true });
+    await fresh.client.account.restore({ recoveryCode });
+
+    const a = (await loadAccount(fresh.store))!;
+    expect(a.profileKey).toBe((await loadAccount(old.store))!.profileKey);
+    expect(a.deliveryTokenRegistered).toBe(false);
+    expect(a.profileKeyShared).toBe(true);
+    expect(await readJson<ContactRecord>(fresh.store, keys.contact('trust_1'))).toMatchObject({
+      state: 'trusted',
+      identityKey: kTrusted,
+      profileKey: contactProfileKey,
+      verified: true,
+      verifiedKey: kTrusted,
+      profileKeySent: true,
+    });
+    // Verification is dropped for a pin that is not the verified key; the backup's pin stays.
+    const stale = (await readJson<ContactRecord>(fresh.store, keys.contact('stale_1')))!;
+    expect(stale).toMatchObject({ state: 'trusted', identityKey: kStale });
+    expect(stale.verified).toBeUndefined();
+    expect(stale.verifiedKey).toBeUndefined();
+    // Blocked: the pin only. A request was never in the backup.
+    const blocked = (await readJson<ContactRecord>(fresh.store, keys.contact('block_1')))!;
+    expect(blocked).toMatchObject({ state: 'blocked', identityKey: kBlocked });
+    expect(blocked.profileKey).toBeUndefined();
+    expect(await readJson<ContactRecord>(fresh.store, keys.contact('req_1'))).toBeUndefined();
+
+    // start() registers the restored key's token and queues nothing for the contacts.
+    started.push(fresh);
+    await fresh.client.start();
+    await expect.poll(async () => (await loadAccount(fresh.store))?.deliveryTokenRegistered, WAIT).toBe(true);
+    expect((await loadAccount(fresh.store))!.profileKey).toBe((await loadAccount(old.store))!.profileKey);
+    expect((await listJson<OutboxRecord>(fresh.store, keys.outboxPrefix)).filter((e) => e.value.kind === 'profile_key')).toEqual([]);
+  });
+
+  it('a blocked contact is still blocked after R2 recovery on a fresh store', async () => {
+    const { old, recoveryCode } = await rich('v3s');
+    const fresh = world.newClient();
+    const { totp } = await fresh.client.account.recoverBegin({ username: old.username, recoveryCode });
+    await fresh.client.account.recoverFinish({ password: 'new-' + old.password, code: world.nextTotp(totp.secret) });
+    expect(await readJson<ContactRecord>(fresh.store, keys.contact('block_1'))).toMatchObject({ state: 'blocked', identityKey: kBlocked });
+    expect((await loadAccount(fresh.store))!.profileKey).toBe((await loadAccount(old.store))!.profileKey);
+    expect((await loadAccount(fresh.store))!.deliveryTokenRegistered).toBe(false);
   });
 });
 
@@ -350,7 +424,7 @@ describe('recovery R2', () => {
     const a = (await loadAccount(old.store))!;
     const got = await old.core.api.getBackup();
     await old.core.api.putBackup(
-      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 })),
+      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 })),
       got.version,
     );
     const c = await fresh(old);

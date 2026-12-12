@@ -1,4 +1,5 @@
 import { formatSafetyNumber, fromBase64Url, randomBytes, safetyNumber, safetyQrPayload, toBase64Url } from '@orbit/crypto';
+import { backupDirtyOps } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { storedIdentity } from './prekeys';
@@ -87,6 +88,7 @@ export async function setVerified(core: Core, username: string, verified: boolea
   const next: ContactRecord = verified ? { ...rest, verified: true, verifiedKey: contact.identityKey } : rest;
   const ops: StoreOp[] = [put(keys.contact(username), next)];
   await queueContactState(core, account, username, contact.identityKey, 'trusted', verified, ops);
+  ops.push(...(await backupDirtyOps(core)));
   await core.store.batch(ops);
 }
 

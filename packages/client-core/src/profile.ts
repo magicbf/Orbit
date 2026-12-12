@@ -1,4 +1,5 @@
 import { deriveDeliveryToken, fromBase64Url, generateProfileKey, initCrypto, randomBytes, toBase64Url } from '@orbit/crypto';
+import { withBackupDirty } from './backup';
 import type { Core } from './core';
 import { keys, listJson, loadAccount, put, requireSignedIn, type AccountRecord, type ContactRecord, type OutboxRecord } from './state';
 import type { StoreOp } from './types';
@@ -45,7 +46,7 @@ export async function ensureProfileKey(core: Core): Promise<void> {
     return;
   }
   if (account.profileKey === undefined) {
-    account = { ...account, profileKey: toBase64Url(generateProfileKey()) };
+    account = withBackupDirty(core, { ...account, profileKey: toBase64Url(generateProfileKey()) });
     await core.store.batch([put(keys.account, account)]);
   }
   if (account.deliveryTokenRegistered !== true) {
@@ -127,6 +128,6 @@ export async function finishRotation(core: Core): Promise<void> {
     staleStreak: 0,
   };
   ops.push(put(keys.outbox(at, id), own));
-  ops.push(put(keys.account, { ...rest, deliveryTokenRegistered: true, profileKeyShared: true } satisfies AccountRecord));
+  ops.push(put(keys.account, withBackupDirty(core, { ...rest, deliveryTokenRegistered: true, profileKeyShared: true }) satisfies AccountRecord));
   await core.store.batch(ops);
 }

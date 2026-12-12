@@ -3,6 +3,7 @@ import { LIMITS } from '@orbit/protocol';
 import { readOwnList, republish } from './account';
 import type { Core } from './core';
 import { OrbitError } from './errors';
+import { backupContactOf } from './backup';
 import { encodePayload } from './link';
 import { storedIdentity } from './prekeys';
 import { del, keys, listJson, put, readJson, requireSignedIn, type ContactRecord } from './state';
@@ -132,8 +133,8 @@ export async function approveLink(core: Core, code: unknown): Promise<{ deviceId
 
   const contacts = (await listJson<ContactRecord>(core.store, keys.contactPrefix))
     .map((e) => e.value)
-    .filter((c) => c.username !== account.username && c.identityKey !== null)
-    .map((c) => ({ username: c.username, identityKey: c.identityKey as string, updatedAt: c.updatedAt ?? 0 }));
+    .filter((c) => c.username !== account.username)
+    .flatMap((c) => backupContactOf(c) ?? []);
   const plaintext = encodePayload({
     username: account.username,
     identityPrivateKey: account.identityPrivateKey,
