@@ -220,7 +220,9 @@ html[data-hidden] .splash__mark {
 
 .sign-in__links {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  text-align: center;
 }
 
 .sign-in__links a {
@@ -461,20 +463,12 @@ html[data-hidden] .splash__mark {
   min-width: 0;
 }
 
-.create__beta,
 .create__notice {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-m);
   background: var(--surface-2);
   color: var(--text);
   font-size: 0.875rem;
-}
-
-.create__beta {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  border-left: 3px solid var(--accent);
 }
 
 .create__start-over {
@@ -1098,4 +1092,33 @@ html[data-hidden] .splash__mark {
 .contact__beta {
   color: var(--text-2);
   font-size: 0.875rem;
+}
+
+/* ---- link this browser ----------------------------------------------------------------------- */
+
+.link-browser__code {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  word-spacing: 0.3em;
+  user-select: all;
+}
+
+.link-browser__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  text-align: left;
+}
+
+.link-browser__error {
+  color: var(--danger);
 }

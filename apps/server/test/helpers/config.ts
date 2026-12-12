@@ -16,6 +16,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     powDifficultyBits: 4,
     powTtlMs: 300000,
     pendingTtlMs: 3600000,
+    unlistedDeviceTtlMs: 3600000,
     limits: {
       signupPerHour: 5,
       failuresPerUsernamePerHour: 10,
@@ -26,6 +27,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
       bundlesPerIpPerHour: 300,
       sendsPerAccountPerMinute: 120,
       sendRecipientsPerAccountPerHour: 50,
+      linkPerAccountPerHour: 30,
     },
     queueMaxPerDevice: 5000,
     ws: { ackWindow: 100, authTimeoutMs: 300, pingIntervalMs: 200 },

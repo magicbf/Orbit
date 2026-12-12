@@ -9,7 +9,9 @@ export type OrbitErrorCode =
   | 'not_signed_in'
   | 'cancelled'
   | 'invalid_state'
-  | 'bad_response';
+  | 'bad_response'
+  | 'link_not_found'
+  | 'invalid_recovery_code';
 
 export class OrbitError extends Error {
   readonly code: OrbitErrorCode;

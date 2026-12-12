@@ -3,7 +3,7 @@ import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
 import { storedIdentity } from '../src/prekeys';
-import { keys, listJson, loadAccount, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
+import { keys, listJson, loadAccount, put, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
 import type { ClientEvents, TransportRequest, TransportResponse } from '../src/types';
 import type { LogEntry } from './helpers/controlled-transport';
 import { createWorld, type TestClient, type World } from './helpers/world';
@@ -25,6 +25,7 @@ beforeAll(async () => {
       signupPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      linkPerAccountPerHour: unlimited,
       bundlesPerAccountPerHour: unlimited,
       bundleTargetsPerAccountPerHour: unlimited,
       bundlesPerIpPerHour: unlimited,
@@ -221,6 +222,9 @@ describe('devices', () => {
     const { b1 } = await twoDevices();
     const staleRead = await b1.transport.request({ method: 'GET', path: '/v1/devices', token: (await loadAccount(b1.store))!.token! });
     await b1.client.devices.publishList([1, 2]);
+    // The replayed read is older than the own-list mark now stored (a rollback the client rejects as bad_response);
+    // lowering the mark leaves the stale-PUT path under test.
+    await b1.store.batch([put(keys.account, { ...(await loadAccount(b1.store))!, ownListVersion: 0 })]);
     b1.transport.onRequest(isGetDevices, { respond: staleRead }, 3);
     await rejectsWith(b1.client.devices.publishList([1]), 'stale_device_list');
     expect(b1.transport.log.filter(isPutList).slice(1).map((e) => e.status)).toEqual([409, 409, 409]);

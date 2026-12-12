@@ -112,7 +112,7 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
         const updated = await ctx.pool.query(
           `UPDATE accounts SET pending_totp_secret_enc = $2
             WHERE id = $1 AND state = 'active' AND recovery_verifier = $3 AND backup IS NOT NULL
-        RETURNING backup, backup_version, device_list_version`,
+        RETURNING backup, backup_version, device_list_version, next_device_id`,
           [account.id, Buffer.from(encryptTotpSecret(ctx.keys, account.id, secret)), Buffer.from(stored as Uint8Array)],
         );
         const result = updated.rows[0];
@@ -126,6 +126,7 @@ export async function registerRecoveryRoutes(app: FastifyInstance): Promise<void
           backup: b64out(new Uint8Array(result.backup)),
           backupVersion: result.backup_version,
           deviceListVersion: result.device_list_version,
+          nextDeviceId: result.next_device_id,
         };
       } finally {
         ticket.release();

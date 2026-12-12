@@ -11,7 +11,7 @@ import { TextField } from '../ui/TextField';
 const USERNAME_HELP = 'Usernames are 3 to 32 letters, digits or underscores.';
 
 /** Another account's data is in this browser (client-core `identity_required`): the way out is to erase it. */
-const IDENTITY_TEXT =
+export const IDENTITY_TEXT =
   "This browser holds another account's data, so this account cannot sign in here. To use this account, erase this browser first. That removes the other account's keys, contacts and messages from it.";
 
 /** The sign-in worked but the account could not be read afterwards (the store, a refused start). */

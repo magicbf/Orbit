@@ -51,6 +51,7 @@ export interface RecoveryStartResponse {
   backup: string;
   backupVersion: number;
   deviceListVersion: number;
+  nextDeviceId: number;
 }
 export interface RecoveryFinishRequest {
   username: string;
@@ -85,3 +86,10 @@ export type WsServerFrame =
   | { type: 'ready' }
   | { type: 'envelope'; id: number; envelope: string }
   | { type: 'queue_empty' };
+
+export interface LinkRequestWire { publicKey: string; mac: string }
+export interface LinkRequestsResponse {
+  requests: { deviceId: number; publicKey: string; mac: string; createdAt: number }[];
+}
+export interface PutLinkBundleRequest { bundle: string }
+export interface LinkBundleResponse { bundle: string }

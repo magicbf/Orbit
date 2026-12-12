@@ -10,7 +10,8 @@ import {
   type PreKeyBundle,
 } from '@orbit/crypto';
 import { encodeContent, normalizeUsername, type DevicesResponse, type SendMessagesRequest } from '@orbit/protocol';
-import { verifiedList } from './account';
+import { readOwnList } from './account';
+import { backupDirtyOps } from './backup';
 import type { SendOutcome } from './api';
 import { TIMING } from './constants';
 import type { Core } from './core';
@@ -96,6 +97,30 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
     put(keys.contact(to), { ...contact, lastMessage: { at, id } } satisfies ContactRecord),
   ]);
   return { id };
+}
+
+/**
+ * The write that queues the delivery of this account's backup key to its other devices: one entry of kind `backup_key`
+ * addressed to the own username, whose only leg is the own-device sync leg. It has no message and no conversation.
+ * The key itself is not stored in the entry; it is read from the account record when the envelopes are made. The caller
+ * puts the op in a batch and wakes the outbox.
+ */
+export function backupKeyEntryOp(core: Core, account: AccountRecord): StoreOp {
+  const id = toBase64Url(randomBytes(CONTENT_ID_BYTES));
+  const at = core.clock.now();
+  const entry: OutboxRecord = {
+    v: 1,
+    id,
+    at,
+    to: account.username,
+    kind: 'backup_key',
+    legs: [{ target: account.username, syncTo: account.username, version: 0, envelopes: [], done: false }],
+    attempts: 0,
+    nextAttemptAt: at,
+    reason: null,
+    staleStreak: 0,
+  };
+  return put(keys.outbox(at, id), entry);
 }
 
 // ---- the loop ----------------------------------------------------------------------------
@@ -435,8 +460,9 @@ export class Outbox {
       return { kind: 'gone' };
     }
     const target = leg.target;
-    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined) {
+    // A backup_key entry has no message.
+    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && entry.kind !== 'backup_key') {
       // The message is gone (`discardMessage` deletes both together); its entry has nothing left to send.
       await store.batch([del(key)]);
       return { kind: 'gone' };
@@ -445,9 +471,9 @@ export class Outbox {
     // The other round takes this leg.
     if (sync !== (phase === 'sync')) return { kind: 'gone' };
     // A failed message waits for the user and holds no later message back (a ruling of plan 04, task 12).
-    if (message.status === 'failed') return { kind: 'gone' };
+    if (message?.status === 'failed') return { kind: 'gone' };
     // Nothing goes to a contact whose identity changed until the user decides (spec §4.8); every message to it says so.
-    if (!sync && (await readJson<ContactRecord>(store, keys.contact(target)))?.state === 'changed') {
+    if (!sync && message !== undefined && (await readJson<ContactRecord>(store, keys.contact(target)))?.state === 'changed') {
       return this.waitWith(key, entry, message, 'identity_changed', target);
     }
     if (blocked.has(target)) return { kind: 'wait', target };
@@ -474,13 +500,15 @@ export class Outbox {
     entry: OutboxRecord,
     index: number,
     leg: OutboxLeg,
-    message: MessageRecord,
+    message: MessageRecord | undefined,
     input: Input,
   ): Promise<Step> {
     const { store } = this.core;
     const target = leg.target;
     const sync = leg.syncTo !== undefined;
     const self = account.deviceId;
+    // No key to send (it was cleared since the entry was queued): nothing goes anywhere.
+    if (entry.kind === 'backup_key' && account.backupKey === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
@@ -500,7 +528,7 @@ export class Outbox {
         // Reported whenever the key on offer changes, as on the receive path.
         const changedKey = toBase64Url(verdict.identityKey);
         const report = contact.state !== 'changed' || contact.changedKey !== changedKey;
-        contact = { ...contact, state: 'changed', changedKey };
+        contact = { ...contact, state: 'changed', changedKey, updatedAt: this.core.clock.now() };
         return this.waitWith(key, entry, message, 'identity_changed', target, [put(keys.contact(target), contact)], () => {
           if (report) this.core.events.emit('identityChanged', { username: target });
         });
@@ -508,6 +536,7 @@ export class Outbox {
       contact = {
         ...contact,
         identityKey: contact.identityKey ?? toBase64Url(verdict.identityKey),
+        ...(contact.identityKey === null ? { updatedAt: this.core.clock.now() } : {}),
         listVersion: verdict.list.version,
         deviceIds: verdict.devices.map((d) => d.deviceId),
       };
@@ -515,7 +544,7 @@ export class Outbox {
     } else if (sync && leg.envelopes.length === 0 && others(contact, self).length === 0) {
       // Whether the account has another device is learnt from the own list, which costs no bundle fetch.
       if (input.devices === undefined) return { kind: 'devices', target };
-      const list = verifiedList(account.username, ours, input.devices);
+      const list = await readOwnList(this.core, account, ours, input.devices);
       if (list.ids.every((id) => id === self)) return this.dropLeg(key, entry, index);
       return { kind: 'fetch', target };
     }
@@ -546,20 +575,23 @@ export class Outbox {
     if (set.length === 0) {
       if (sync) return this.dropLeg(key, entry, index, contact);
       // The recipient may add a device at any time: look again after the backoff.
-      return this.reschedule(key, entry, message, 'no_devices', target, 0, contactOps(stored, contact));
+      return this.reschedule(key, entry, message, 'no_devices', target, 0, [...contactOps(stored, contact), ...(await this.pinOps(sync, stored, contact))]);
     }
 
     const recipientKey = sync ? ours.signing.publicKey : fromBase64Url(contact.identityKey as string);
     const envelopes = [...kept];
     const ops: StoreOp[] = [];
     if (need.length > 0) {
-      const plaintext = encodeContent({
-        id: entry.id,
-        t: entry.at,
-        kind: 'text',
-        body: message.body,
-        ...(sync ? { syncTo: leg.syncTo } : {}),
-      });
+      const plaintext =
+        entry.kind === 'backup_key'
+          ? encodeContent({ id: entry.id, t: entry.at, kind: 'backup_key', key: account.backupKey as string })
+          : encodeContent({
+              id: entry.id,
+              t: entry.at,
+              kind: 'text',
+              body: (message as MessageRecord).body,
+              ...(sync ? { syncTo: leg.syncTo } : {}),
+            });
       for (const id of need) {
         const s = sessions.get(id) as DeviceSessions;
         const r = sessionEncrypt(s.current, plaintext);
@@ -576,7 +608,7 @@ export class Outbox {
     envelopes.sort((x, y) => x.deviceId - y.deviceId);
     const nextLeg: OutboxLeg = { ...leg, version: contact.listVersion, envelopes };
     const nextEntry: OutboxRecord = { ...entry, legs: entry.legs.map((l, i) => (i === index ? nextLeg : l)) };
-    ops.push(...contactOps(stored, contact));
+    ops.push(...contactOps(stored, contact), ...(await this.pinOps(sync, stored, contact)));
     if (JSON.stringify(nextEntry) !== JSON.stringify(entry)) ops.push(put(key, nextEntry));
     // Sessions, contact and envelopes together: a ratchet step is never taken without its envelope being kept.
     if (ops.length > 0) await store.batch(ops);
@@ -596,14 +628,14 @@ export class Outbox {
   private async waitWith(
     key: string,
     entry: OutboxRecord,
-    message: MessageRecord,
+    message: MessageRecord | undefined,
     reason: string,
     target: string,
     extra: StoreOp[] = [],
     after: () => void = () => {},
   ): Promise<Step> {
     const ops = [...extra];
-    const changed = message.reason !== reason;
+    const changed = message !== undefined && message.reason !== reason;
     if (changed) ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, reason } satisfies MessageRecord));
     if (entry.reason !== reason) ops.push(put(key, { ...entry, reason } satisfies OutboxRecord));
     if (ops.length > 0) await this.core.store.batch(ops);
@@ -634,6 +666,12 @@ export class Outbox {
     this.note(nextAttemptAt);
     if (changed) this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'queued', reason });
     return { kind: 'wait', target };
+  }
+
+  /** The backup becomes pending when a contact's pin is set (never for the own account's record). */
+  private async pinOps(sync: boolean, stored: ContactRecord | undefined, contact: ContactRecord): Promise<StoreOp[]> {
+    if (sync || contact.identityKey === null || stored?.identityKey === contact.identityKey) return [];
+    return backupDirtyOps(this.core);
   }
 
   /** A sync leg with nowhere to go (or refused) is dropped; the entry goes when no leg is left. */
@@ -681,14 +719,15 @@ export class Outbox {
     const leg = entry.legs[index];
     if (leg === undefined || leg.target !== target) return;
     const sync = leg.syncTo !== undefined;
-    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined) return;
+    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && entry.kind !== 'backup_key') return;
     if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
       if (sync) {
         await this.dropLeg(key, entry, index);
         return;
       }
       const reason = outcome.kind === 'not_found' ? 'unknown_recipient' : 'rejected';
+      if (message === undefined) return;
       // Kept with its stored envelopes, so that `retryMessage` can send them again.
       await store.batch([
         put(key, { ...entry, reason } satisfies OutboxRecord),

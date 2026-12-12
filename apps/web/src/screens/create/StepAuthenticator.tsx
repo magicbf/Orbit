@@ -19,6 +19,23 @@ function errorCode(err: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+/** The lead, the QR code and the manual key of a new authenticator (sign-up step 2, and recovery). */
+export function ScanAndKey({ totp }: { totp: { secret: string; otpauthUri: string } }): JSX.Element {
+  return (
+    <>
+      <p className="create__lead">
+        Scan this code with Google Authenticator or any authenticator app, then enter the 6-digit code it shows.
+      </p>
+      <div className="create__qr">
+        <QrCode text={totp.otpauthUri} label={QR_LABEL} size={208} />
+      </div>
+      <p className="create__key">
+        <span>Can&apos;t scan? Enter this key:</span> <code className="create__key-value">{groupKey(totp.secret)}</code>
+      </p>
+    </>
+  );
+}
+
 export interface StepAuthenticatorProps {
   /**
    * The authenticator secret from `signUpBegin`, shown as a QR code and as the manual key. `null` when a pending
@@ -127,8 +144,8 @@ export function StepAuthenticator({ totp, password, onConfirmed, onStartOver, on
       {resumed ? (
         <>
           <p className="create__notice">
-            This page was reloaded during sign-up. The QR code and key cannot be shown again, so use the authenticator
-            you already set up, and enter your password once more.
+            This page was reloaded during sign-up. The QR code and key cannot be shown again, so use the authenticator you already set up,
+            and enter your password once more.
           </p>
           {onSignIn === undefined ? null : (
             <button type="button" className="link-button create__start-over" onClick={onSignIn}>
@@ -142,17 +159,7 @@ export function StepAuthenticator({ totp, password, onConfirmed, onStartOver, on
           )}
         </>
       ) : (
-        <>
-          <p className="create__lead">
-            Scan this code with Google Authenticator or any authenticator app, then enter the 6-digit code it shows.
-          </p>
-          <div className="create__qr">
-            <QrCode text={totp.otpauthUri} label={QR_LABEL} size={208} />
-          </div>
-          <p className="create__key">
-            <span>Can&apos;t scan? Enter this key:</span> <code className="create__key-value">{groupKey(totp.secret)}</code>
-          </p>
-        </>
+        <ScanAndKey totp={totp} />
       )}
 
       <form className="create__form" noValidate onSubmit={(e) => void onSubmit(e)}>

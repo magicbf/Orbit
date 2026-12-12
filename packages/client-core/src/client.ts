@@ -2,15 +2,20 @@ import { initCrypto } from '@orbit/crypto';
 import * as account from './account';
 import { Api } from './api';
 import { systemClock } from './clock';
+import { uploadBackup } from './backup';
 import { Connection, upkeep } from './connection';
 import type { Core } from './core';
+import { OrbitError } from './errors';
 import { Emitter } from './emitter';
-import { listDevices, publishList, removeDevice } from './devices';
+import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
+import { LinkSession } from './link';
+import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
-import { keys, loadAccount, readJson, requireSignedIn, type PendingSignupRecord } from './state';
+import { TIMING } from './constants';
+import { keys, loadAccount, readJson, requireSignedIn, type AwaitingIdentityRecord, type PendingSignupRecord } from './state';
 import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, Store, Transport } from './types';
 
 export interface ClientOptions {
@@ -20,7 +25,7 @@ export interface ClientOptions {
 }
 
 export interface AccountStatus {
-  state: 'signed_out' | 'pending_signup' | 'signed_in';
+  state: 'signed_out' | 'pending_signup' | 'signed_in' | 'awaiting_identity';
   username?: string;
   deviceId?: number;
 }
@@ -32,7 +37,53 @@ export interface OrbitClient {
     signUpBegin(a: { username: string; password: string }): Promise<{ recoveryCode: string; totp: { secret: string; otpauthUri: string } }>;
     signUpConfirm(a: { password: string; code: string }): Promise<void>;
     login(a: { username: string; password: string; code: string }): Promise<void>;
-    logout(o?: { wipe?: boolean }): Promise<void>;
+    /**
+     * Recovery R1, awaiting state only (`invalid_state` otherwise): restores the identity and trusted contacts from
+     * the encrypted backup with the recovery code and finishes sign-in. Other devices stay signed in. A malformed or
+     * wrong code is `invalid_recovery_code` (checked locally, so no server counter moves); a backup that does not match
+     * the account's signed list is `bad_response`.
+     */
+    restore(a: { recoveryCode: string }): Promise<void>;
+    /**
+     * Recovery R2 (password or authenticator lost), step 1: on an empty store or a signed-out account of the same
+     * username (`identity_required` for another account, `invalid_state` when signed in or awaiting). Returns the new
+     * authenticator enrolment. A wrong or malformed code is `invalid_recovery_code`. Everything it learns stays in
+     * memory; a second call replaces it.
+     */
+    recoverBegin(a: { username: string; recoveryCode: string }): Promise<{ totp: { secret: string; otpauthUri: string } }>;
+    /**
+     * Recovery R2, step 2 (`invalid_state` without a begun recovery): sets the new password with a code from the new
+     * authenticator, publishes a list holding only this device (the others are signed out) and signs in. A refused
+     * code (`invalid_credentials`) keeps the begun recovery for a retry. Any other failure after the request was sent
+     * (lost reply, bad answer, failed write) ends it: the code may be spent, so the next finish is `invalid_state` and
+     * the caller starts again at `recoverBegin` (the recovery code stays valid and issues a fresh authenticator).
+     */
+    recoverFinish(a: { password: string; code: string }): Promise<void>;
+    /** Signed in only: keeps the backup key of `recoveryCode` (`invalid_recovery_code` if it does not open the backup) and marks the backup pending. */
+    enableBackup(a: { recoveryCode: string }): Promise<void>;
+    /**
+     * Signed in only: replaces the recovery code. Re-keys the backup under a new code and sends the new backup key to
+     * the account's other devices (never shown as a message). The old code stops working. Returns the new code once;
+     * it is not stored. A wrong password is `invalid_credentials`. When this device's stored backup key no longer
+     * opens the server's backup, the new backup is built from this device's contacts alone: contacts held only in the
+     * old server copy are lost (other own devices merge theirs back once they receive the new key).
+     */
+    newRecoveryCode(a: { password: string }): Promise<{ recoveryCode: string }>;
+    /** `on`, or `off` because this device has no backup key or the stored one no longer opens the backup (as last learned; no network). */
+    backupState(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
+    /**
+     * Like `backupState`, but reads the server's backup and tries the stored key on it, so a key outdated by another
+     * device's new recovery code shows at once. A server failure (offline) falls back to the stored state; a replayed
+     * older backup is `bad_response`.
+     */
+    checkBackup(): Promise<{ state: 'on' } | { state: 'off'; reason: 'no_key' | 'key_outdated' }>;
+    /**
+     * Stops, removes this device from the account and signs out locally (`wipe` also empties the store). Always signs
+     * out locally. `server` is true when the device is gone on the server (the DELETE succeeded or met 401) and any
+     * list publish it needed succeeded or met 401; false when the server was not reached (a failed device is removed
+     * by the next login, or by the server's sweep).
+     */
+    logout(o?: { wipe?: boolean }): Promise<{ server: boolean }>;
     status(): Promise<AccountStatus>;
   };
   /**
@@ -99,11 +150,30 @@ export interface OrbitClient {
    * - `remove`: another device only (this one, or a malformed id, is `invalid_request`): publishes the list without
    *   it, deletes it on the server (which signs it out), then forgets the local sessions with it. Idempotent: an id
    *   neither listed nor a device counts as already removed and resolves. A failure leaves the local state untouched.
+   * - `approveLink`: linking, approver side. Takes the code the new browser shows (any case, spaces and dashes
+   *   allowed), finds the one open request it matches and posts the identity, backup key and trusted contacts sealed
+   *   for it; resolves with the new device's id. A wrong code, no match or an ambiguous match is `link_not_found`;
+   *   `not_signed_in` / `invalid_state` when this device is not signed in and set up. Publishes no list.
    */
   devices: {
     list(): Promise<DeviceListing>;
     publishList(deviceIds: number[]): Promise<void>;
     remove(deviceId: number): Promise<void>;
+    approveLink(code: string): Promise<{ deviceId: number }>;
+  };
+  /**
+   * Linking, new-device side: a browser that signed in without the identity (`awaiting_identity`) gets it from an
+   * approving device. The code and key live in memory only.
+   * - `request`: posts a link request and returns the code to show (`XXXX-XXXX-XXXX`); a second call replaces the
+   *   first. `invalid_state` outside the awaiting state.
+   * - `poll`: `waiting` until the approver's bundle exists; then opens and checks it (`bad_response` for anything
+   *   that fails, with nothing stored) and finishes sign-in (`linked`). `invalid_state` without a request.
+   * - `cancel`: forgets the code and key.
+   */
+  link: {
+    request(): Promise<{ code: string }>;
+    poll(): Promise<'waiting' | 'linked'>;
+    cancel(): void;
   };
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void;
 }
@@ -126,7 +196,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
           return;
         }
         const a = await loadAccount(store);
-        if (a === undefined || a.token === null) return;
+        if (a === undefined ? (await store.get(keys.awaitingIdentity)) === undefined : a.token === null) return;
         await signedOut();
       })
       .catch(() => {})
@@ -135,7 +205,12 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       });
   };
 
-  const api = new Api(transport, async () => (await loadAccount(store))?.token ?? null, onUnauthorized);
+  const api = new Api(
+    transport,
+    async () =>
+      (await loadAccount(store))?.token ?? (await readJson<AwaitingIdentityRecord>(store, keys.awaitingIdentity))?.token ?? null,
+    onUnauthorized,
+  );
   const core: Core = {
     store,
     transport,
@@ -145,6 +220,36 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     queue: new SerialQueue(),
   };
   const outbox = new Outbox(core);
+  const linking = new LinkSession();
+
+  // ---- backup upload -----------------------------------------------------------------------
+
+  let cancelBackupTimer: (() => void) | null = null;
+  const stopBackupTimer = (): void => {
+    cancelBackupTimer?.();
+    cancelBackupTimer = null;
+  };
+  /** Inside the queue: uploads a pending backup. A failure leaves it pending for the next change or start. */
+  const flushBackup = async (): Promise<void> => {
+    const a = await loadAccount(store);
+    if (a === undefined || a.backupKey === undefined || a.backupDirty !== true || a.token === null) return;
+    try {
+      await uploadBackup(core);
+    } catch {
+      // Still dirty: the next change or the next start() tries again.
+    }
+  };
+  core.backupTimerArmed = () => cancelBackupTimer !== null;
+  core.backupChanged = () => {
+    // Only while the client runs; start() flushes what was pending before.
+    if (run === null) return;
+    stopBackupTimer();
+    cancelBackupTimer = core.clock.setTimeout(() => {
+      cancelBackupTimer = null;
+      if (run === null) return;
+      void core.queue.run(flushBackup).catch(() => {});
+    }, TIMING.backupDebounceMs);
+  };
 
   /** Every state-changing call runs after libsodium is ready, one at a time. */
   const serial = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -199,9 +304,13 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     r.started = (async () => {
       await previous;
       await serial(async () => {
+        if ((await loadAccount(store)) === undefined && (await store.get(keys.awaitingIdentity)) !== undefined) {
+          throw new OrbitError('invalid_state');
+        }
         await requireSignedIn(store);
         await upkeep(core, true);
         await resumeAccepted(core);
+        await flushBackup();
       });
       if (r.cancelled) return;
       // Entries left from before (a restart, a re-login) go out now.
@@ -223,6 +332,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
   const halt = (): Promise<void> => {
     const r = run;
     run = null;
+    stopBackupTimer();
     if (r !== null) {
       r.cancelled = true;
       void r.connection?.stop();
@@ -255,10 +365,23 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       signUpBegin: (a) => serial(() => account.signUpBegin(core, a)),
       signUpConfirm: (a) => serial(() => account.signUpConfirm(core, a)),
       login: (a) => accountCall(() => serial(() => account.login(core, a))),
+      restore: (a) => accountCall(() => serial(() => restore(core, a))),
+      recoverBegin: (a) => accountCall(() => serial(() => recoverBegin(core, a))),
+      recoverFinish: (a) => accountCall(() => serial(() => recoverFinish(core, a))),
+      enableBackup: (a) => serial(() => enableBackup(core, a)),
+      backupState: () => serial(() => backupState(core)),
+      checkBackup: () => serial(() => checkBackup(core)),
+      // A wrong password is a `401 invalid_credentials`, which must not be taken for a revoked token (`accountCall`).
+      newRecoveryCode: async (a) => {
+        const r = await accountCall(() => serial(() => newRecoveryCode(core, a)));
+        outbox.wake();
+        return r;
+      },
       logout: (opts) =>
         accountCall(async () => {
+          linking.cancel();
           await halt();
-          await serial(() => account.logout(core, opts));
+          return serial(() => account.logout(core, opts));
         }),
       status: () => account.accountStatus(core),
     },
@@ -308,6 +431,12 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
           outbox.wake();
         }
       },
+      approveLink: (code) => serial(() => approveLink(core, code)),
+    },
+    link: {
+      request: () => serial(() => linking.request(core)),
+      poll: () => serial(() => linking.poll(core)),
+      cancel: () => linking.cancel(),
     },
     on: (name, fn) => core.events.on(name, fn),
   };

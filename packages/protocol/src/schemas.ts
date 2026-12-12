@@ -25,6 +25,7 @@ const key = b64(LIMITS.keyBytes);
 const signature = b64(LIMITS.signatureBytes);
 const backup = b64Max(LIMITS.maxBackupBytes);
 const envelope = b64Max(LIMITS.maxEnvelopeBytes);
+const linkBundle = b64Max(LIMITS.maxLinkBundleBytes);
 const code = { type: 'string', pattern: `^[0-9]{${LIMITS.totpDigits}}$` } as const;
 const U32_MAX = 4294967295;
 const id = { type: 'integer', minimum: 0, maximum: U32_MAX } as const;
@@ -125,6 +126,18 @@ export const schemas = {
     additionalProperties: false,
     required: ['currentAuthKey', 'newRecoveryAuthKey', 'backup', 'baseVersion'],
     properties: { currentAuthKey: key, newRecoveryAuthKey: key, backup, baseVersion: version },
+  },
+  postLinkRequest: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['publicKey', 'mac'],
+    properties: { publicKey: key, mac: key },
+  },
+  putLinkBundle: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['bundle'],
+    properties: { bundle: linkBundle },
   },
   recoveryStart: {
     type: 'object',

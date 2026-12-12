@@ -15,6 +15,7 @@ function pad(n: number, width: number): string {
 export const keys = {
   account: 'account',
   pendingSignup: 'pending-signup',
+  awaitingIdentity: 'awaiting-identity',
   signedPreKey: (id: number): string => `prekey/signed/${pad(id, 10)}`,
   oneTimePreKey: (id: number): string => `prekey/otp/${pad(id, 10)}`,
   signedPreKeyPrefix: 'prekey/signed/',
@@ -46,7 +47,16 @@ export interface AccountRecord {
   nextOneTimePreKeyId: number;
   /** A device id a failed logout could not remove. */
   leftoverDeviceId: number | null;
+  /** The backup high-water mark: the highest backup version read or written. */
   backupVersion: number;
+  /** 32 bytes, base64url: the key the backup box is sealed with. */
+  backupKey?: string;
+  /** The own-list high-water mark: the highest version seen; absent until one has been. */
+  ownListVersion?: number;
+  /** A pin or the own-list mark changed since the last upload of the backup. */
+  backupDirty?: boolean;
+  /** The stored backup key did not open the server's backup; cleared once a key opens it again. */
+  backupKeyOutdated?: boolean;
   /**
    * Id of the newest signed prekey the server is known to hold. Absent means the newest unretired one, which is
    * what sign-up and login upload; only a rotation whose upload is still open sets it to an older id.
@@ -75,7 +85,17 @@ export interface PendingSignupRecord {
   salt: string;
   identityPrivateKey: string;
   backup: string;
+  /** 32 bytes, base64url: moves to the account record at confirm. Absent in records from before backup v2. */
+  backupKey?: string;
   createdAt: number;
+}
+
+/** A device that has asked to be linked and waits for the identity key to arrive. */
+export interface AwaitingIdentityRecord {
+  v: 1;
+  username: string;
+  deviceId: number;
+  token: string;
 }
 
 export interface ContactRecord {
@@ -92,6 +112,8 @@ export interface ContactRecord {
   heldCount: number;
   nextHeld: number;
   lastMessage: { at: number; id: string } | null;
+  /** When `identityKey` or `state` last changed; absent reads as 0. */
+  updatedAt?: number;
 }
 
 export interface MessageRecord {
@@ -127,6 +149,8 @@ export interface OutboxRecord {
   id: string;
   at: number;
   to: string;
+  /** Absent for a text message. A `backup_key` entry has no message and only own-device sync legs. */
+  kind?: 'text' | 'backup_key';
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;

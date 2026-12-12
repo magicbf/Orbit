@@ -162,12 +162,20 @@ describe('create account', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeInTheDocument();
   });
 
-  it('step 1 shows the beta notice', async () => {
+  it('step 1 has no beta notice and says the recovery code brings back the account and contacts', async () => {
     await open();
-    const note = screen.getByRole('note', { name: /beta/i });
-    expect(note).toHaveTextContent(/beta/i);
-    expect(note).toHaveTextContent(/no account recovery/i);
-    expect(note).toHaveTextContent(/this browser/i);
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(screen.queryByText(/beta/i)).toBeNull();
+    expect(screen.queryByText(/no account recovery/i)).toBeNull();
+    expect(screen.getByText("If this browser's data is lost, your recovery code brings back your account and contacts.")).toBeInTheDocument();
+  });
+
+  it('step 3 says the code restores the account and contacts', async () => {
+    const user = userEvent.setup();
+    await open();
+    await toRecovery(user);
+    expect(screen.getByText(/restores your account and your contacts/i)).toBeInTheDocument();
+    expect(screen.queryByText(/once account recovery arrives/i)).toBeNull();
   });
 
   it('submitting step 1 calls signUpBegin and moves to the authenticator step with the QR and the manual key', async () => {

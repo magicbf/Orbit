@@ -30,6 +30,13 @@ export type FakeMethod =
   | 'account.login'
   | 'account.logout'
   | 'account.status'
+  | 'account.restore'
+  | 'account.recoverBegin'
+  | 'account.recoverFinish'
+  | 'account.enableBackup'
+  | 'account.backupState'
+  | 'account.checkBackup'
+  | 'account.newRecoveryCode'
   | 'start'
   | 'stop'
   | 'send'
@@ -42,12 +49,27 @@ export type FakeMethod =
   | 'identity.reject'
   | 'devices.list'
   | 'devices.publishList'
-  | 'devices.remove';
+  | 'devices.remove'
+  | 'devices.approveLink'
+  | 'link.request'
+  | 'link.poll'
+  | 'link.cancel';
+
+/** One scripted answer of `link.poll`: `waiting`, `linked` (signs in), or a rejection (`linkedThenFail`: signed in first). */
+export type LinkPollOutcome = 'waiting' | 'linked' | { fail: OrbitErrorCode } | { linkedThenFail: OrbitErrorCode };
+
+/** One scripted answer of `devices.approveLink`. */
+export type ApproveLinkOutcome = { deviceId: number } | { fail: OrbitErrorCode };
+
+type BackupState = Awaited<ReturnType<OrbitClient['account']['backupState']>>;
 
 export interface FakeClientOptions {
   /** The account held in the store (with `state`). Omitted: an empty store. */
   username?: string;
-  /** `signed_in` (default when `username` is given), `signed_out` (identity kept) or `pending_signup`. */
+  /**
+   * `signed_in` (default when `username` is given), `signed_out` (identity kept), `pending_signup`, or
+   * `awaiting_identity` (signed in on this device, the identity still to come from a link or the recovery code).
+   */
   state?: AccountStatus['state'];
   /** The clock of message times. Default: 10 December 2026 12:00 UTC, one second later at each reading. */
   now?: () => number;
@@ -74,6 +96,16 @@ interface Account {
   username: string;
   /** null once signed out: the identity stays (client-core `logout` without `wipe`). */
   deviceId: number | null;
+  /** Signed in without the identity: only `link` and `restore` work (client-core `awaiting_identity`). */
+  awaiting?: boolean;
+}
+
+const DEFAULT_RECOVERY_CODE = 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R';
+const DEFAULT_LINK_CODE = 'ABCD-EFGH-JKMN';
+
+/** The recovery and link code normalisation of client-core: uppercase, no whitespace or dashes, `O`→`0`, `I` and `L`→`1`. */
+function normalizeCode(s: string): string {
+  return s.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
 }
 
 /** Reasons that end a message as `failed`; every other reason keeps it `queued` (client-core README, "Errors"). */
@@ -157,6 +189,19 @@ export class FakeClient implements OrbitClient {
   private nextSendReason: string | null = null;
   private loginSetupFailure: OrbitError | null = null;
 
+  private recoveryCode = DEFAULT_RECOVERY_CODE;
+  private backup: BackupState = { state: 'on' };
+  private newCode = 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA';
+  private logoutServer = true;
+  private recovering: { username: string } | null = null;
+  private linkCode = DEFAULT_LINK_CODE;
+  private linkCodes: string[] = [];
+  private checked: BackupState | null = null;
+  /** A link request is open (`request` without `poll` having linked, and without `cancel`). */
+  private linkOpen = false;
+  private pollScript: LinkPollOutcome[] = [];
+  private approveScript: ApproveLinkOutcome[] = [];
+
   constructor(o: FakeClientOptions = {}) {
     let t = START;
     this.now = o.now ?? (() => (t += 1000));
@@ -169,9 +214,17 @@ export class FakeClient implements OrbitClient {
         this.pending = { username, password: 'password' };
       } else {
         this.passwords.set(username, 'password');
-        this.stored = { username, deviceId: state === 'signed_in' ? 1 : null };
+        this.stored = { username, deviceId: state === 'signed_in' ? 1 : state === 'awaiting_identity' ? 2 : null };
+        if (state === 'awaiting_identity') this.stored.awaiting = true;
         if (state === 'signed_in') {
           this.devicesOnServer = [{ id: 1, createdAt: START }];
+          this.deviceList = { version: 1, deviceIds: [1] };
+        } else if (state === 'awaiting_identity') {
+          // Another device holds the account; this one is not on the signed list until it is linked.
+          this.devicesOnServer = [
+            { id: 1, createdAt: START },
+            { id: 2, createdAt: START },
+          ];
           this.deviceList = { version: 1, deviceIds: [1] };
         }
       }
@@ -194,6 +247,47 @@ export class FakeClient implements OrbitClient {
    */
   failNextLoginAfterToken(code: OrbitErrorCode): void {
     this.loginSetupFailure = new OrbitError(code);
+  }
+
+  /** The codes `link.request` shows, one per call; the last one repeats (default `ABCD-EFGH-JKMN`). */
+  scriptLinkCode(...codes: [string, ...string[]]): void {
+    this.linkCodes = [...codes];
+    this.linkCode = codes[0];
+  }
+
+  /** The answers of the next `link.poll` calls, in order; after them it answers `waiting`. Replaces earlier ones. */
+  scriptLinkPoll(...outcomes: LinkPollOutcome[]): void {
+    this.pollScript = [...outcomes];
+  }
+
+  /** The answers of the next `devices.approveLink` calls, in order; after them it rejects `link_not_found`. */
+  scriptApproveLink(...outcomes: ApproveLinkOutcome[]): void {
+    this.approveScript = [...outcomes];
+  }
+
+  /** The recovery code that `restore`, `recoverBegin` and `enableBackup` accept (default `ORBT-7K2M-QX4P-9WND-3HVA-LC8R`). */
+  scriptRecoveryCode(code: string): void {
+    this.recoveryCode = code;
+  }
+
+  /** What `backupState` reports until `enableBackup` succeeds (default on). */
+  scriptBackup(state: BackupState): void {
+    this.backup = state;
+  }
+
+  /** What `checkBackup` learns from the server: the backup state from then on (as client-core stores it). */
+  scriptCheckBackup(state: BackupState): void {
+    this.checked = state;
+  }
+
+  /** The code the next `newRecoveryCode` returns (and from then on the valid one). */
+  scriptNewRecoveryCode(code: string): void {
+    this.newCode = code;
+  }
+
+  /** Whether the next `logout` reaches the server (its `server` result; default true). */
+  scriptLogoutServer(reached: boolean): void {
+    this.logoutServer = reached;
   }
 
   /**
@@ -263,12 +357,17 @@ export class FakeClient implements OrbitClient {
     contact.held = Array.from({ length: status.held }, (_, i) => ({ id: this.newId(), key: from, body: `held ${i + 1}` }));
   }
 
-  /** Adds another device of this account on the "server" and in its list; returns its id. */
-  addDevice(o: { createdAt?: number } = {}): number {
+  /** Adds another device of this account on the "server" (and in its list unless `listed: false`); returns its id. */
+  addDevice(o: { createdAt?: number; listed?: boolean } = {}): number {
     const id = Math.max(0, ...this.devicesOnServer.map((d) => d.id)) + 1;
     this.devicesOnServer.push({ id, createdAt: o.createdAt ?? this.now() });
-    this.deviceList = { version: (this.deviceList?.version ?? 0) + 1, deviceIds: [...(this.deviceList?.deviceIds ?? []), id] };
+    if (o.listed !== false) this.listDevice(id);
     return id;
+  }
+
+  /** Names a device of the account in its signed list (the new browser publishing the list after a link). */
+  listDevice(id: number): void {
+    this.deviceList = { version: (this.deviceList?.version ?? 0) + 1, deviceIds: [...(this.deviceList?.deviceIds ?? []), id] };
   }
 
   /** The server revoked this device: local sign-out, stop, then `signedOut` (client.ts `signedOut`). */
@@ -318,9 +417,10 @@ export class FakeClient implements OrbitClient {
       if (this.stored !== null) throw new OrbitError('invalid_state');
       if (this.passwords.has(username)) throw new OrbitError('username_unavailable');
       this.pending = { username, password: a.password };
+      this.recoveryCode = DEFAULT_RECOVERY_CODE;
       const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
       return {
-        recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R',
+        recoveryCode: DEFAULT_RECOVERY_CODE,
         totp: { secret, otpauthUri: `otpauth://totp/Orbit:${username}?secret=${secret}&issuer=Orbit` },
       };
     },
@@ -361,6 +461,7 @@ export class FakeClient implements OrbitClient {
       this.call('account.logout', o === undefined ? [] : [o]);
       // client.ts: logout stops first.
       this.halt();
+      this.linkOpen = false;
       const own = this.stored?.deviceId ?? null;
       if (own !== null) {
         this.devicesOnServer = this.devicesOnServer.filter((d) => d.id !== own);
@@ -375,15 +476,83 @@ export class FakeClient implements OrbitClient {
         this.contacts = new Map();
         this.history = new Map();
         this.seen = new Set();
-        return;
+        return { server: this.takeLogoutServer() };
       }
-      if (this.stored !== null) this.stored = { ...this.stored, deviceId: null };
+      if (this.stored !== null) this.stored = { username: this.stored.username, deviceId: null };
       // Held envelopes go with the local session (account.ts `signOutLocally`); contacts and history stay.
       for (const c of this.contacts.values()) c.held = [];
+      return { server: this.takeLogoutServer() };
+    },
+    // client-core `recovery.ts`: `restore` is for the awaiting state; `recoverBegin` and `recoverFinish` for a browser
+    // that is not signed in; the code is checked locally (`invalid_recovery_code`), spelled as the user typed it.
+    restore: async (a) => {
+      this.call('account.restore', [a]);
+      const account = this.stored;
+      if (account === null || account.awaiting !== true) throw new OrbitError('invalid_state');
+      if (!this.isRecoveryCode(a.recoveryCode)) throw new OrbitError('invalid_recovery_code');
+      this.becomeSignedIn(account);
+    },
+    recoverBegin: async (a) => {
+      this.call('account.recoverBegin', [a]);
+      if (this.stored !== null && this.stored.deviceId !== null) throw new OrbitError('invalid_state');
+      const username = normalizeUsername(a.username);
+      if (username === null || !this.passwords.has(username) || !this.isRecoveryCode(a.recoveryCode)) throw new OrbitError('invalid_recovery_code');
+      this.recovering = { username };
+      const secret = 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU';
+      return { totp: { secret, otpauthUri: `otpauth://totp/Orbit:${username}?secret=${secret}&issuer=Orbit` } };
+    },
+    recoverFinish: async (a) => {
+      try {
+        this.call('account.recoverFinish', [a]);
+      } catch (e) {
+        // client-core: only a wrong second factor keeps the begun recovery for a retry.
+        if (!(e instanceof OrbitError) || e.code !== 'invalid_credentials') this.recovering = null;
+        throw e;
+      }
+      const begun = this.recovering;
+      if (begun === null) throw new OrbitError('invalid_state');
+      if (typeof a.password !== 'string' || a.password.length === 0 || typeof a.code !== 'string') {
+        this.recovering = null;
+        throw new OrbitError('invalid_request');
+      }
+      if (!/^\d{6}$/.test(a.code)) throw new OrbitError('invalid_credentials');
+      this.recovering = null;
+      this.passwords.set(begun.username, a.password);
+      const id = Math.max(0, ...this.devicesOnServer.map((d) => d.id)) + 1;
+      this.devicesOnServer.push({ id, createdAt: this.now() });
+      this.deviceList = { version: (this.deviceList?.version ?? 0) + 1, deviceIds: [...(this.deviceList?.deviceIds ?? []), id] };
+      this.stored = { username: begun.username, deviceId: id };
+    },
+    enableBackup: async (a) => {
+      this.call('account.enableBackup', [a]);
+      this.requireSignedIn();
+      if (!this.isRecoveryCode(a.recoveryCode)) throw new OrbitError('invalid_recovery_code');
+      this.backup = { state: 'on' };
+    },
+    newRecoveryCode: async (a) => {
+      this.call('account.newRecoveryCode', [a]);
+      const account = this.requireSignedIn();
+      if (a.password !== this.passwords.get(account.username)) throw new OrbitError('invalid_credentials');
+      this.recoveryCode = this.newCode;
+      return { recoveryCode: this.newCode };
+    },
+    backupState: async () => {
+      this.call('account.backupState', []);
+      this.requireSignedIn();
+      return this.backup;
+    },
+    checkBackup: async () => {
+      this.call('account.checkBackup', []);
+      this.requireSignedIn();
+      if (this.checked !== null) this.backup = this.checked;
+      return this.backup;
     },
     status: async () => {
       this.call('account.status', []);
       // account.ts `accountStatus`.
+      if (this.stored !== null && this.stored.deviceId !== null && this.stored.awaiting === true) {
+        return { state: 'awaiting_identity', username: this.stored.username, deviceId: this.stored.deviceId };
+      }
       if (this.stored !== null && this.stored.deviceId !== null) {
         return { state: 'signed_in', username: this.stored.username, deviceId: this.stored.deviceId };
       }
@@ -582,6 +751,42 @@ export class FakeClient implements OrbitClient {
       }
       this.devicesOnServer = this.devicesOnServer.filter((d) => d.id !== deviceId);
     },
+    approveLink: async (code) => {
+      this.call('devices.approveLink', [code]);
+      this.requireSignedIn();
+      const next = this.approveScript.shift();
+      if (next === undefined) throw new OrbitError('link_not_found');
+      if ('fail' in next) throw new OrbitError(next.fail);
+      return { deviceId: next.deviceId };
+    },
+  };
+
+  /** The new-device side of linking (client-core `link.ts`): scripted with `scriptLinkCode` and `scriptLinkPoll`. */
+  readonly link: OrbitClient['link'] = {
+    request: async () => {
+      this.call('link.request', []);
+      if (this.stored?.awaiting !== true) throw new OrbitError('invalid_state');
+      this.linkOpen = true;
+      const next = this.linkCodes.shift();
+      if (next !== undefined) this.linkCode = next;
+      return { code: this.linkCode };
+    },
+    poll: async () => {
+      this.call('link.poll', []);
+      const account = this.stored;
+      if (account?.awaiting !== true || !this.linkOpen) throw new OrbitError('invalid_state');
+      const next = this.pollScript.shift() ?? 'waiting';
+      if (next === 'waiting') return 'waiting';
+      if (typeof next === 'object' && 'fail' in next) throw new OrbitError(next.fail);
+      this.linkOpen = false;
+      this.becomeSignedIn(account);
+      if (typeof next === 'object') throw new OrbitError(next.linkedThenFail);
+      return 'linked';
+    },
+    cancel: () => {
+      this.call('link.cancel', []);
+      this.linkOpen = false;
+    },
   };
 
   on<K extends keyof ClientEvents>(name: K, fn: (e: ClientEvents[K]) => void): () => void {
@@ -605,9 +810,29 @@ export class FakeClient implements OrbitClient {
     if (failure !== undefined) throw failure;
   }
 
+  private isRecoveryCode(typed: unknown): boolean {
+    return typeof typed === 'string' && normalizeCode(typed) === normalizeCode(this.recoveryCode);
+  }
+
+  private takeLogoutServer(): boolean {
+    const reached = this.logoutServer;
+    this.logoutServer = true;
+    return reached;
+  }
+
+  /** The identity arrived: this device is a full member now (on the signed list). */
+  private becomeSignedIn(account: Account & { deviceId: number | null }): void {
+    this.stored = { username: account.username, deviceId: account.deviceId };
+    this.linkOpen = false;
+    const id = account.deviceId;
+    if (id !== null && this.deviceList !== null && !this.deviceList.deviceIds.includes(id)) {
+      this.deviceList = { version: this.deviceList.version + 1, deviceIds: [...this.deviceList.deviceIds, id] };
+    }
+  }
+
   private requireSignedIn(): Account & { deviceId: number } {
     const a = this.stored;
-    if (a === null || a.deviceId === null) throw new OrbitError('not_signed_in');
+    if (a === null || a.deviceId === null || a.awaiting === true) throw new OrbitError('not_signed_in');
     return a as Account & { deviceId: number };
   }
 

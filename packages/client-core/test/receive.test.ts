@@ -406,6 +406,54 @@ describe('receive', () => {
     expect((await c.client.messages(bob)).map((m) => m.body)).toEqual(['sent from my phone']);
   });
 
+  it('backup_key from an own device is kept silently; from anyone else it is dropped', async () => {
+    // A listed own device (a real second login): its id is on the signed own list.
+    const second = await world.addDevice(c);
+    const own = await RawPeer.ownDevice(c.store, (await loadAccount(second.store))!.deviceId!);
+    const key = toBase64Url(randomBytes(32));
+    const id = newMessageId();
+    ev.clear();
+    const before = (await loadAccount(c.store))!;
+    const first = own.raw(encodeContent({ id, t: 1, kind: 'backup_key', key }), { bundle: await own.bundleOf(c.store) });
+    expect(await receive(c, first)).toBe('stored');
+    const after = (await loadAccount(c.store))!;
+    expect(after).toMatchObject({ backupKey: key, backupDirty: true });
+    expect(after.backupKeyOutdated).toBeUndefined();
+    expect(after.identityPrivateKey).toBe(before.identityPrivateKey);
+    expect(ev.message).toEqual([]);
+    expect(ev.undecryptable).toEqual([]);
+    expect(await c.client.conversations()).toEqual((await c.client.conversations()).filter((x) => x.username !== c.username));
+    expect(await c.client.messages(c.username)).toEqual([]);
+    expect(await c.store.get(keys.contact(c.username))).toBeUndefined();
+
+    // Another account's backup_key (even under this account's name, with another identity) changes nothing.
+    ev.clear();
+    const stranger = new RawPeer(peerName());
+    const snapshot = await c.store.snapshot();
+    const foreign = stranger.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
+      bundle: await stranger.bundleOf(c.store),
+    });
+    expect(await receive(c, foreign)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
+    // A device that holds the identity but is not on the own list is dropped as well.
+    const unlisted = await RawPeer.ownDevice(c.store, 9);
+    const dropped = unlisted.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
+      bundle: await unlisted.bundleOf(c.store),
+    });
+    expect(await receive(c, dropped)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }, { reason: 'unsupported' }]);
+    ev.clear();
+    const forger = new RawPeer(c.username, 7);
+    const forged = forger.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
+      bundle: await forger.bundleOf(c.store),
+    });
+    expect(await receive(c, forged)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect((await loadAccount(c.store))!.backupKey).toBe(key);
+  });
+
   it('identity change is held', async () => {
     const peer = new RawPeer(peerName());
     expect(await receive(c, peer.first(await peer.bundleOf(c.store), 'genuine').envelope)).toBe('stored');

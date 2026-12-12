@@ -13,3 +13,4 @@ export * from './safety';
 export * from './secrets';
 export * from './attachment';
 export * from './pow';
+export * from './link';

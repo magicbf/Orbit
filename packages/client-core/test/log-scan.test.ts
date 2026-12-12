@@ -2,6 +2,7 @@ import { format } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { OrbitError as OrbitErrorType } from '../src/errors';
 import { runScenario, scenarioWorld, type ScenarioResult } from './helpers/scenario';
+import { loadAccount } from '../src/state';
 import { sourceFiles, violations } from './helpers/platform-scan';
 import type { World } from './helpers/world';
 
@@ -160,6 +161,55 @@ describe('log scan', () => {
     const lines = [...world.serverLog, ...consoleLines];
     const bad = lines.map((line) => ({ line: line.slice(0, 200), leaks: leaks(line, s) })).filter((x) => x.leaks.length > 0);
     expect(bad).toEqual([]);
+  });
+
+  it('a link code, a backup key and a new recovery code appear in no server or console line', { timeout: 60_000 }, async () => {
+    expect(result, 'run the scenario test first').toBeDefined();
+    const from = world.serverLog.length;
+    const lines: string[] = [];
+    const spies = CONSOLE.map((m) =>
+      vi.spyOn(console, m).mockImplementation((...args: unknown[]) => {
+        lines.push(format(...args));
+      }),
+    );
+    const secrets = { linkCodes: [] as string[], backupKeys: [] as string[], recoveryCodes: [] as string[] };
+    try {
+      const owner = world.newClient('ls');
+      await world.signUp(owner);
+      const second = world.newClient();
+      second.username = owner.username;
+      second.password = owner.password;
+      await second.client.account.login({ username: owner.username, password: owner.password, code: world.nextTotp(owner.totpSecret!) });
+      const { code } = await second.client.link.request();
+      secrets.linkCodes.push(code);
+      await owner.client.devices.approveLink(code);
+      expect(await second.client.link.poll()).toBe('linked');
+      secrets.recoveryCodes.push((await owner.client.account.newRecoveryCode({ password: owner.password })).recoveryCode);
+      for (const c of [owner, second]) {
+        const key = (await loadAccount(c.store))?.backupKey;
+        if (key !== undefined) secrets.backupKeys.push(key);
+        await c.client.stop();
+      }
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+    }
+    expect(secrets.linkCodes).toHaveLength(1);
+    expect(secrets.backupKeys.length).toBeGreaterThan(0);
+    expect(secrets.recoveryCodes).toHaveLength(1);
+    const scanned = [...world.serverLog.slice(from), ...lines];
+    expect(world.serverLog.length).toBeGreaterThan(from);
+    const found = (line: string): string[] => {
+      const folded = fold(line);
+      return [
+        ...secrets.linkCodes.filter((x) => folded.includes(fold(x))).map(() => 'a link code'),
+        ...secrets.recoveryCodes.filter((x) => folded.includes(fold(x))).map(() => 'a recovery code'),
+        ...secrets.backupKeys.filter((x) => line.includes(x)).map(() => 'a backup key'),
+      ];
+    };
+    // The scanner finds what it looks for.
+    expect(found(`code ${secrets.linkCodes[0]!.toLowerCase()}`)).toEqual(['a link code']);
+    expect(found(`k ${secrets.backupKeys[0]}`)).toEqual(['a backup key']);
+    expect(scanned.filter((l) => found(l).length > 0).map((l) => l.slice(0, 200))).toEqual([]);
   });
 
   it('every OrbitError of the run has message === code', () => {

@@ -53,6 +53,7 @@ describe('ERROR_STATUS', () => {
       too_large: 413,
       rate_limited: 429,
       busy: 503,
+      forbidden: 403,
       internal: 500,
       not_found: 404,
       queue_full: 429,
@@ -80,6 +81,9 @@ describe('LIMITS', () => {
       maxMessagesPerSend: 64,
       maxAckIds: 100,
       envelopeTtlMs: 2592000000,
+      maxLinkBundleBytes: 1048576,
+      linkTtlMs: 600000,
+      maxOpenLinkRequests: 5,
     });
   });
 });

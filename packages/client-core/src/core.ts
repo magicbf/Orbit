@@ -12,4 +12,8 @@ export interface Core {
   clock: Clock;
   events: Emitter<ClientEvents>;
   queue: SerialQueue;
+  /** Set by the client: the backup became dirty; it schedules the debounced upload while running. */
+  backupChanged?: () => void;
+  /** Whether the debounce timer of the backup upload is pending (tests count clock timers). */
+  backupTimerArmed?: () => boolean;
 }

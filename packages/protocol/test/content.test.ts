@@ -136,4 +136,23 @@ describe('encodeContent / decodeContent', () => {
       expect(decodeContent(encodeContent(c))).toEqual(c);
     }
   });
+
+  it('round-trips a backup_key content', () => {
+    const c: MessageContent = { id: ID, t: 7, kind: 'backup_key', key: 'A'.repeat(43) };
+    const bytes = encodeContent(c);
+    expect(bytes.length % CONTENT.padBucket).toBe(0);
+    expect(decodeContent(bytes)).toEqual(c);
+  });
+
+  it('rejects a backup_key with a body, syncTo or a 31-byte key', () => {
+    const k = 'A'.repeat(43);
+    const wire = { v: 1, id: ID, t: 7, kind: 'backup_key', key: k };
+    expect(decodeContent(padJson(wire))).not.toBeNull();
+    expect(decodeContent(padJson({ ...wire, body: 'x' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, syncTo: 'bob' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, key: 'A'.repeat(42) }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, key: 'A'.repeat(43) + '=' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, key: undefined }))).toBeNull();
+    expect(() => encodeContent({ ...wire, kind: 'backup_key', key: 'A'.repeat(42) } as MessageContent)).toThrow(RangeError);
+  });
 });

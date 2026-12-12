@@ -1,7 +1,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import {
-  addDeviceInBrowser,
+  linkThroughUi,
   dumpIndexedDb,
   sendThroughUi,
   signInThroughUi,
@@ -114,8 +114,7 @@ test('removing another device: user B logs in a second client in a separate cont
   const b = await newUser(browser, world, 'bob');
   const second = await browser.newContext();
   const page2 = await second.newPage();
-  await addDeviceInBrowser(b.page, page2);
-  await signInThroughUi(page2, world, b.account);
+  await linkThroughUi(b.page, page2, world, b.account);
 
   await b.page.getByRole('link', { name: 'Devices' }).first().click();
   await expect(b.page.getByRole('heading', { name: 'Devices' })).toBeVisible();

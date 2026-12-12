@@ -15,6 +15,8 @@ import {
   type Session,
 } from '@orbit/crypto';
 import { decodeContent, normalizeUsername } from '@orbit/protocol';
+import { verifiedList } from './account';
+import { backupDirtyOps } from './backup';
 import { TIMING } from './constants';
 import type { Core } from './core';
 import { OrbitError } from './errors';
@@ -103,6 +105,14 @@ export async function processEnvelope(core: Core, envelope: Bytes, opts: { heldK
     ops.push(del(opts.heldKey));
   }
   ops.push(...contacts.map((c) => put(keys.contact(c.username), c)));
+  // A new pin (never a state change: the backup keeps the old pin of a `changed` contact) makes the backup pending.
+  for (const c of contacts) {
+    const before = await readJson<ContactRecord>(core.store, keys.contact(c.username));
+    if (c.identityKey !== null && before?.identityKey !== c.identityKey) {
+      ops.push(...(await backupDirtyOps(core)));
+      break;
+    }
+  }
   const prune = await seenPruneOps(core, now);
   ops.push(...prune.ops);
   if (ops.length > 0) await core.store.batch(ops);
@@ -216,6 +226,21 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
   // Decrypted but not acceptable: nothing is written, so the ratchet and the one-time prekey stay as they were.
   const content = decodeContent(d.plaintext);
   if (content === null) return drop('unsupported');
+  if (content.kind === 'backup_key') {
+    // Only another device of this account may hand over the backup key (the sealed sender holds the account identity).
+    if (!own) return drop('unsupported');
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    // And it must be one of the account's listed devices (the own list, verified with our key).
+    let listed: number[];
+    try {
+      listed = verifiedList(account.username, ours, await core.api.devices(), account.ownListVersion ?? 0).ids;
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'bad_response') return drop('unsupported');
+      throw e;
+    }
+    if (!listed.includes(deviceId)) return drop('unsupported');
+    return backupKeyPlan(core, account, content.id, content.key, sender, deviceId, retained, d, now);
+  }
 
   const remoteKeyText = toBase64Url(d.remoteKey);
   let conversation: string;
@@ -257,7 +282,10 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
   };
   const updated: ContactRecord = { ...contact, lastMessage: { at, id: content.id } };
   // A sync copy never touches the pin of the conversation's contact.
-  if (!own && updated.identityKey === null) updated.identityKey = remoteKeyText;
+  if (!own && updated.identityKey === null) {
+    updated.identityKey = remoteKeyText;
+    updated.updatedAt = now;
+  }
 
   const message = toMessage(record);
   return {
@@ -265,6 +293,38 @@ async function planEnvelope(core: Core, account: AccountRecord, ours: IdentityKe
     ops: [...sessionOps, put(keys.message(conversation, at, content.id), record), put(seenKey, { t: now } satisfies SeenRecord)],
     contacts: [updated],
     after: (c) => c.events.emit('message', { message }),
+  };
+}
+
+/**
+ * An own device's new backup key: kept on the account (no longer outdated) and the backup marked pending, so the next
+ * upload carries this device's contacts under it. No message, no conversation, no event; the key is never logged.
+ */
+async function backupKeyPlan(
+  core: Core,
+  account: AccountRecord,
+  id: string,
+  key: string,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  const seenKey = keys.seen(sender, id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  const { backupKeyOutdated: _cleared, ...rest } = account;
+  return {
+    outcome: 'stored',
+    ops: [
+      ...sessionOps,
+      put(keys.account, { ...rest, backupKey: key, backupDirty: true } satisfies AccountRecord),
+      put(seenKey, { t: now } satisfies SeenRecord),
+    ],
+    contacts: [],
+    after: (c) => c.backupChanged?.(),
   };
 }
 
@@ -280,7 +340,7 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
     return {
       outcome: 'held',
       ops: [],
-      contacts: [{ ...contact, state: 'changed', changedKey: newKey }],
+      contacts: [{ ...contact, state: 'changed', changedKey: newKey, updatedAt: now }],
       after: (c) => c.events.emit('identityChanged', { username }),
       keepsHeld: existing.key,
     };
@@ -293,6 +353,7 @@ async function hold(core: Core, contact: ContactRecord, newKey: string, envelope
   const updated: ContactRecord = {
     ...contact,
     state: 'changed',
+    updatedAt: now,
     changedKey: newKey,
     heldCount: contact.heldCount + 1,
     nextHeld: contact.nextHeld + 1,

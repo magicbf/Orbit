@@ -14,6 +14,7 @@ export type ErrorCode =
   | 'not_found'
   | 'queue_full'
   | 'busy'
+  | 'forbidden'
   | 'internal';
 
 export const ERROR_STATUS: Record<ErrorCode, number> = {
@@ -32,5 +33,6 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   not_found: 404,
   queue_full: 429,
   busy: 503,
+  forbidden: 403,
   internal: 500,
 };

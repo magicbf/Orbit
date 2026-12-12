@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { LOOKS, setLook, signUpThroughUi, typeCode, uniqueName } from './helpers';
+import { LOOKS, linkThroughUi, sendThroughUi, setLook, signInToLinkScreen, signUpThroughUi, typeCode, uniqueName } from './helpers';
 import { buildScenario, type Scenario } from './scenario';
 
 async function violations(page: Page): Promise<string[]> {
@@ -46,6 +46,91 @@ test.describe('signed out and sign-up screens', () => {
     await expect(page.getByRole('heading', { name: 'Save your recovery code' })).toBeVisible();
     await expectClean(page, 'create account, step 3');
     await context.close();
+  });
+});
+
+test.describe('linking and recovery screens', () => {
+  test('axe: Link this browser (code and recovery form), Recover steps 1 and 2', async ({ browser, world }) => {
+    const owner = await browser.newContext();
+    const ownerPage = await owner.newPage();
+    const account = await signUpThroughUi(ownerPage, world, uniqueName('axl'));
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await signInToLinkScreen(page, world, account);
+    await expectClean(page, 'link this browser');
+    await page.getByRole('button', { name: 'Use your recovery code instead' }).click();
+    await expect(page.getByLabel('Recovery code')).toBeVisible();
+    await expectClean(page, 'link this browser, recovery code form');
+    await context.close();
+
+    const recover = await browser.newContext();
+    const rpage = await recover.newPage();
+    await rpage.goto('/recover');
+    await expect(rpage.getByRole('heading', { name: 'Recover your account' })).toBeVisible();
+    await expectClean(rpage, 'recover, step 1');
+    await rpage.getByLabel('Username').fill(account.username);
+    await rpage.getByLabel('Recovery code').fill(account.recoveryCode);
+    await rpage.getByRole('button', { name: 'Continue' }).click();
+    await expect(rpage.getByRole('heading', { name: 'Set up a new authenticator and password' })).toBeVisible();
+    await expectClean(rpage, 'recover, step 2');
+    await recover.close();
+    await owner.close();
+  });
+
+  test('axe: Devices with the link form and a waiting device; Settings backup on and off; the new recovery code panel', async ({ browser, world }) => {
+    const ownerContext = await browser.newContext();
+    const owner = await ownerContext.newPage();
+    const account = await signUpThroughUi(owner, world, uniqueName('axd'));
+    const secondContext = await browser.newContext();
+    const second = await secondContext.newPage();
+    await linkThroughUi(owner, second, world, account);
+    // Keep the linked browser from receiving the new backup key later: it has no live connection.
+    await second.routeWebSocket(/.*/, (ws) => void ws.close());
+    await second.reload();
+    await expect(second.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible();
+    const peer = await browser.newContext();
+    const peerPage = await peer.newPage();
+    const peerAccount = await signUpThroughUi(peerPage, world, uniqueName('axp'));
+
+    // A browser that signed in and shows its code is listed as waiting to link.
+    const waitingContext = await browser.newContext();
+    await signInToLinkScreen(await waitingContext.newPage(), world, account);
+    // The Devices screen is still open from linking: leave it and come back to read the list afresh.
+    await owner.getByRole('link', { name: 'Chats' }).first().click();
+    await owner.getByRole('link', { name: 'Devices' }).first().click();
+    await expect(owner.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible();
+    await expect(owner.getByText('Waiting to link')).toBeVisible();
+    await expect(owner.getByRole('heading', { name: 'Link a device' })).toBeVisible();
+    await expectClean(owner, 'devices with the link form');
+
+    await owner.getByRole('link', { name: 'Settings' }).first().click();
+    await expect(owner.getByText('Contact backup: on')).toBeVisible();
+    await expectClean(owner, 'settings, backup on');
+    await owner.getByRole('button', { name: 'Enter your recovery code' }).click();
+    await expectClean(owner, 'settings, enter your recovery code');
+    await owner.getByRole('button', { name: 'Cancel' }).click();
+
+    await owner.getByRole('button', { name: 'Make a new recovery code' }).click();
+    await owner.getByLabel('Your password').fill(account.password);
+    await owner.getByRole('button', { name: 'Make a new recovery code' }).last().click();
+    await expect(owner.getByText("It's shown only once.")).toBeVisible();
+    await expectClean(owner, 'settings, new recovery code');
+    await owner.getByLabel("I've stored my recovery code somewhere safe").check();
+    await owner.getByRole('button', { name: 'Done' }).click();
+
+    // The other device never got the new backup key. Its next upload (a new contact) finds the backup under another key.
+    const attempted = second.waitForResponse((r) => r.url().endsWith('/v1/backup') && r.request().method() === 'GET');
+    await sendThroughUi(second, peerAccount.username, 'a new contact for the backup');
+    await attempted;
+    await second.getByRole('link', { name: 'Settings' }).first().click();
+    await expect(second.getByText('Contact backup: off')).toBeVisible({ timeout: 30_000 });
+    await expectClean(second, 'settings, backup off');
+
+    await peer.close();
+    await waitingContext.close();
+    await secondContext.close();
+    await ownerContext.close();
   });
 });
 

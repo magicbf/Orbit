@@ -74,8 +74,8 @@ export async function signUpThroughUi(
   return account;
 }
 
-/** Signs in on the sign-in screen (`/`): types the username only when the browser does not remember it. */
-export async function signInThroughUi(page: Page, world: World, account: Pick<Account, 'username' | 'password' | 'totpSecret'>): Promise<void> {
+/** Fills the sign-in screen (`/`) and submits: types the username only when the browser does not remember it. */
+async function submitSignIn(page: Page, world: World, account: Pick<Account, 'username' | 'password' | 'totpSecret'>): Promise<void> {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
   const username = page.getByLabel('Username');
@@ -83,7 +83,19 @@ export async function signInThroughUi(page: Page, world: World, account: Pick<Ac
   await page.getByLabel('Password', { exact: true }).fill(account.password);
   await typeCode(page, world.nextTotp(account.totpSecret));
   await page.getByRole('button', { name: 'Continue' }).click();
+}
+
+/** Signs in on the sign-in screen (`/`) of a browser that holds the account's identity; ends on the chat list. */
+export async function signInThroughUi(page: Page, world: World, account: Pick<Account, 'username' | 'password' | 'totpSecret'>): Promise<void> {
+  await submitSignIn(page, world, account);
   await expect(page.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible();
+}
+
+/** Signs in on a browser that does not hold the account's identity: ends on "Link this browser" with its code shown. */
+export async function signInToLinkScreen(page: Page, world: World, account: Pick<Account, 'username' | 'password' | 'totpSecret'>): Promise<void> {
+  await submitSignIn(page, world, account);
+  await expect(page.getByRole('heading', { name: 'Link this browser' })).toBeVisible();
+  await expect(page.getByRole('group', { name: /^Link code:/ })).toBeVisible();
 }
 
 /** Opens the conversation with `peer` (from the chat list: its row, else New chat) and sends `text`. */
@@ -151,70 +163,19 @@ export async function dumpIndexedDb(page: Page): Promise<string> {
 }
 
 /**
- * Makes `target`'s browser a brand-new device of the account `source` is signed in to. The app cannot link devices yet
- * (client-core `login` needs the account's identity in the store), so the identity record is carried over by hand:
- * decrypted in `source` (the key is non-extractable but may decrypt), written to `target`'s database encrypted under a
- * fresh key of its own, with the device id and token left out as client-core's own tests do. `target` is then at the
- * sign-in screen as that account.
+ * Makes `target`'s browser a new device of the account `source` is signed in to, the way a person does: `target` signs
+ * in and shows a link code, `source` types it under Devices, and `target` reaches the chat list on its own.
  */
-export async function addDeviceInBrowser(source: Page, target: Page): Promise<void> {
-  const plain = await source.evaluate(async () => {
-    const request = <T,>(r: IDBRequest<T>): Promise<T> =>
-      new Promise((resolve, reject) => {
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      });
-    const aad = (key: string): Uint8Array<ArrayBuffer> => {
-      const out = new Uint8Array(key.length * 2);
-      for (let i = 0; i < key.length; i += 1) {
-        out[2 * i] = key.charCodeAt(i) & 0xff;
-        out[2 * i + 1] = key.charCodeAt(i) >>> 8;
-      }
-      return out;
-    };
-    const db = await request(indexedDB.open('orbit'));
-    const tx = db.transaction(['kv', 'meta'], 'readonly');
-    const key = (await request(tx.objectStore('meta').get('key'))) as CryptoKey;
-    const record = (await request(tx.objectStore('kv').get('account'))) as { iv: Uint8Array<ArrayBuffer>; data: Uint8Array<ArrayBuffer> };
-    db.close();
-    const buf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: record.iv, additionalData: aad('account') }, key, record.data);
-    return new TextDecoder().decode(buf);
-  });
-  const account = { ...(JSON.parse(plain) as Record<string, unknown>), deviceId: null, token: null, setup: 'complete', leftoverDeviceId: null };
-  // A page of the same origin that does not start the app, so the database is free to be written.
-  await target.goto('/manifest.webmanifest');
-  await target.evaluate(async (value) => {
-    const request = <T,>(r: IDBRequest<T>): Promise<T> =>
-      new Promise((resolve, reject) => {
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      });
-    const aad = (key: string): Uint8Array<ArrayBuffer> => {
-      const out = new Uint8Array(key.length * 2);
-      for (let i = 0; i < key.length; i += 1) {
-        out[2 * i] = key.charCodeAt(i) & 0xff;
-        out[2 * i + 1] = key.charCodeAt(i) >>> 8;
-      }
-      return out;
-    };
-    const open = indexedDB.open('orbit', 1);
-    open.onupgradeneeded = () => {
-      open.result.createObjectStore('kv');
-      open.result.createObjectStore('meta');
-    };
-    const db = await request(open);
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad('account') }, key, new TextEncoder().encode(value)));
-    const tx = db.transaction(['kv', 'meta'], 'readwrite');
-    tx.objectStore('meta').add(key, 'key');
-    tx.objectStore('kv').put({ iv, data }, 'account');
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-  }, JSON.stringify(account));
+export async function linkThroughUi(source: Page, target: Page, world: World, account: Pick<Account, 'username' | 'password' | 'totpSecret'>): Promise<void> {
+  await signInToLinkScreen(target, world, account);
+  const code = (await target.locator('.link-browser__code').innerText()).trim();
+  expect(code).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+  await source.getByRole('link', { name: 'Devices' }).first().click();
+  await expect(source.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible();
+  await source.getByLabel('Code from the new browser').fill(code);
+  await source.getByRole('button', { name: 'Link', exact: true }).click();
+  await expect(source.getByText('Sent. The new browser finishes on its own.').or(source.getByText('Linked', { exact: true }))).toBeVisible();
+  await expect(target.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
 /** The three looks of the app: light, dark with pure black, and dark with pure black off. */

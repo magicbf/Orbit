@@ -1,4 +1,5 @@
 import {
+  signDeviceList,
   derivePasswordAuthKey,
   deriveRecoveryKeys,
   fromBase64Url,
@@ -9,11 +10,13 @@ import {
   utf8,
   verifyDeviceList,
 } from '@orbit/crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { completeSetup } from '../src/account';
 import { createClientInternals } from '../src/client';
 import { OrbitError } from '../src/errors';
+import { storedIdentity } from '../src/prekeys';
 import { keys, loadAccount, newContact, put, type AccountRecord } from '../src/state';
+import type { TransportResponse } from '../src/types';
 import { totpCode } from './helpers/totp';
 import { createWorld, type TestClient, type World } from './helpers/world';
 
@@ -93,12 +96,12 @@ describe('sign-up', () => {
     expect(await c.store.get(keys.pendingSignup)).toBeUndefined();
   });
 
-  it('password and recovery code are never stored', async () => {
+  it('password and recovery code are never stored (the derived backup key is, by design)', async () => {
     const c = world.newClient();
     const { recoveryCode, totp } = await c.client.account.signUpBegin({ username: c.username, password: c.password });
     let snap = await c.store.snapshot();
     const pending = JSON.parse(snap[keys.pendingSignup]!) as { salt: string };
-    const { recoveryAuthKey, backupKey } = deriveRecoveryKeys(recoveryCode);
+    const { recoveryAuthKey } = deriveRecoveryKeys(recoveryCode);
     const authKey = derivePasswordAuthKey(c.password, fromBase64Url(pending.salt));
     const secrets = [
       c.password,
@@ -108,13 +111,25 @@ describe('sign-up', () => {
       totp.secret,
       toBase64Url(authKey),
       toBase64Url(recoveryAuthKey),
-      toBase64Url(backupKey),
     ];
     expect(Object.keys(snap)).toEqual([keys.pendingSignup]);
     for (const s of secrets) expect(snapshotContains(snap, s)).toBe(false);
     await c.client.account.signUpConfirm({ password: c.password, code: world.nextTotp(totp.secret) });
     snap = await c.store.snapshot();
     for (const s of secrets) expect(snapshotContains(snap, s)).toBe(false);
+  });
+
+  it('signUpBegin is invalid_state while an awaiting identity record exists', async () => {
+    const base = world.newClient();
+    await world.signUp(base);
+    const c = world.newClient();
+    c.username = base.username;
+    c.password = base.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(base.totpSecret!) });
+    expect((await c.client.account.status()).state).toBe('awaiting_identity');
+    const before = await c.store.snapshot();
+    await expect(c.client.account.signUpBegin({ username: 'other_name_1', password: c.password })).rejects.toMatchObject({ code: 'invalid_state' });
+    expect(await c.store.snapshot()).toEqual(before);
   });
 
   it('begin, reload, confirm', async () => {
@@ -236,14 +251,7 @@ describe('login and logout', () => {
     expect(await c2.store.list(keys.oneTimePreKeyPrefix)).toHaveLength(100);
   });
 
-  it('login without identity', async () => {
-    const empty = world.newClient();
-    await rejectsWith(
-      empty.client.account.login({ username: base.username, password: base.password, code: '123456' }),
-      'identity_required',
-    );
-    expect(empty.transport.log).toHaveLength(0);
-
+  it('login with another account\'s identity in the store is identity_required', async () => {
     const other = world.newClient();
     const a = await account(base);
     await other.store.batch([put(keys.account, { ...a, username: 'someone_else', token: null, deviceId: null })]);
@@ -349,7 +357,7 @@ describe('login and logout', () => {
     const c2 = await world.addDevice(owner);
     const token = (await account(c2)).token!;
     await c2.store.batch([put(keys.session('bob', 1), { fake: true }), put(keys.held('bob', 0), { envelope: 'e', at: 1 })]);
-    await c2.client.account.logout();
+    expect(await c2.client.account.logout()).toEqual({ server: true });
     expect(await serverDevices(owner)).toEqual({ rows: [1], version: 3, ids: [1] });
     const res = await world.makeTransport().request({ method: 'GET', path: '/v1/devices', token });
     expect(res.status).toBe(401);
@@ -411,7 +419,7 @@ describe('login and logout', () => {
     await world.signUp(owner);
     const c2 = await world.addDevice(owner);
     c2.transport.onRequest((r) => r.method === 'DELETE' || r.method === 'PUT', 'fail-before', 10);
-    await c2.client.account.logout();
+    expect(await c2.client.account.logout()).toEqual({ server: false });
     const a = await account(c2);
     expect(a).toMatchObject({ token: null, deviceId: null, leftoverDeviceId: 2 });
     expect(await c2.store.list('prekey/')).toEqual([]);
@@ -429,11 +437,185 @@ describe('login and logout', () => {
     expect((await account(c2)).leftoverDeviceId).toBeNull();
   });
 
+  it('logout with every request failing reports server: false and still signs out locally', async () => {
+    const c = world.newClient();
+    await world.signUp(c);
+    c.transport.onRequest(() => true, 'fail-before', 50);
+    expect(await c.client.account.logout()).toEqual({ server: false });
+    expect(await account(c)).toMatchObject({ token: null, deviceId: null, leftoverDeviceId: 1 });
+    expect(await c.client.account.status()).toEqual({ state: 'signed_out', username: c.username });
+  });
+
+  it('logout({wipe: true}) with every request failing reports server: false and empties the store', async () => {
+    const c = world.newClient();
+    await world.signUp(c);
+    c.transport.onRequest(() => true, 'fail-before', 50);
+    expect(await c.client.account.logout({ wipe: true })).toEqual({ server: false });
+    expect(await c.store.snapshot()).toEqual({});
+  });
+
+  it('logout when the token is already revoked (401) reports server: true', async () => {
+    const owner = world.newClient();
+    await world.signUp(owner);
+    const c2 = await world.addDevice(owner);
+    await owner.client.devices.remove((await account(c2)).deviceId!);
+    expect(await c2.client.account.logout()).toEqual({ server: true });
+  });
+
   it('logout({wipe: true}) removes everything', async () => {
     const c = world.newClient();
     await world.signUp(c);
     await c.client.account.logout({ wipe: true });
     expect(await c.store.snapshot()).toEqual({});
     expect(await c.client.account.status()).toEqual({ state: 'signed_out' });
+  });
+});
+
+describe('own-list high-water mark', () => {
+  async function signedUp(): Promise<TestClient> {
+    const c = world.newClient('hw');
+    await world.signUp(c);
+    return c;
+  }
+  const isDevices = (r: { method: string; path: string }): boolean => r.method === 'GET' && r.path === '/v1/devices';
+
+  async function setMark(c: TestClient, ownListVersion: number): Promise<void> {
+    await c.store.batch([put(keys.account, { ...(await account(c)), ownListVersion })]);
+  }
+
+  const noList = (res: TransportResponse): TransportResponse => ({
+    ...res,
+    body: { devices: (res.body as { devices: unknown[] }).devices, deviceList: null, deviceListVersion: 0 },
+  });
+
+  it('rejects a list below the mark, and an absent list', async () => {
+    const c = await signedUp();
+    await setMark(c, 5);
+    const before = await c.store.snapshot();
+    await rejectsWith(c.client.devices.list(), 'bad_response');
+    c.transport.onRequest(isDevices, noList);
+    await rejectsWith(c.client.devices.list(), 'bad_response');
+    expect(await c.store.snapshot()).toEqual(before);
+  });
+
+  it('accepts a list at a higher version and stores it', async () => {
+    const c = await signedUp();
+    await setMark(c, 0);
+    const id = storedIdentity((await account(c)).identityPrivateKey);
+    c.transport.onRequest(isDevices, (res) => {
+      const body = res.body as { devices: unknown[]; deviceList: { username: string; deviceIds: number[] } };
+      const l = body.deviceList;
+      const signed = signDeviceList(id, { username: l.username, version: 6, deviceIds: l.deviceIds });
+      return { ...res, body: { ...body, deviceListVersion: 6, deviceList: { ...l, version: 6, signature: toBase64Url(signed.signature) } } };
+    });
+    expect((await c.client.devices.list()).list!.version).toBe(6);
+    expect((await account(c)).ownListVersion).toBe(6);
+  });
+
+  it('trusts the first list once and stores it', async () => {
+    const c = await signedUp();
+    expect((await account(c)).ownListVersion).toBeUndefined();
+    expect((await c.client.devices.list()).list!.version).toBe(1);
+    expect((await account(c)).ownListVersion).toBe(1);
+  });
+
+  it('a publish moves the mark to the published version', async () => {
+    const c = await signedUp();
+    await c.client.devices.publishList([1]);
+    expect((await account(c)).ownListVersion).toBe(2);
+  });
+});
+
+describe('awaiting identity', () => {
+  it('a store with only an awaiting record reports awaiting_identity and its token is used', async () => {
+    const c = world.newClient('aw');
+    await c.store.batch([put(keys.awaitingIdentity, { v: 1, username: 'alice', deviceId: 4, token: 'tok-awaiting' })]);
+    expect(await c.client.account.status()).toEqual({ state: 'awaiting_identity', username: 'alice', deviceId: 4 });
+    const tokens: (string | undefined)[] = [];
+    const inner = c.transport.request.bind(c.transport);
+    c.transport.request = async (req) => {
+      tokens.push(req.token);
+      return inner(req);
+    };
+    await c.core.api.keyCount().catch(() => undefined);
+    expect(tokens).toEqual(['tok-awaiting']);
+  });
+});
+
+describe('login without the identity', () => {
+  let base: TestClient;
+
+  beforeAll(async () => {
+    base = world.newClient('lw');
+    await world.signUp(base);
+  });
+
+  async function awaitingDevice(): Promise<TestClient> {
+    const c = world.newClient();
+    c.username = base.username;
+    c.password = base.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(base.totpSecret!) });
+    return c;
+  }
+
+  it('login on an empty store awaits the identity, stores only the awaiting record, and logout removes the device', async () => {
+    const before = await serverDevices(base);
+    const c = await awaitingDevice();
+    expect(await c.client.account.status()).toEqual({ state: 'awaiting_identity', username: base.username, deviceId: 2 });
+    expect(Object.keys(await c.store.snapshot())).toEqual([keys.awaitingIdentity]);
+    const after = await serverDevices(base);
+    expect(after.rows).toHaveLength(before.rows.length + 1);
+    expect(after.ids).toEqual(before.ids);
+    expect(after.version).toBe(before.version);
+
+    await rejectsWith(c.client.account.login({ username: c.username, password: c.password, code: '123456' }), 'invalid_state');
+    await rejectsWith(c.client.start(), 'invalid_state');
+
+    const events: unknown[] = [];
+    c.client.on('signedOut', (e) => events.push(e));
+    expect(await c.client.account.logout()).toEqual({ server: true });
+    expect(await c.client.account.status()).toEqual({ state: 'signed_out' });
+    expect(await c.store.snapshot()).toEqual({});
+    expect((await serverDevices(base)).rows).toEqual(before.rows);
+    expect(events).toEqual([]);
+  });
+
+  it('logout({wipe: true}) in the awaiting state empties the store and deletes the device', async () => {
+    const before = await serverDevices(base);
+    const c = await awaitingDevice();
+    await c.client.account.logout({ wipe: true });
+    expect(await c.store.snapshot()).toEqual({});
+    expect((await serverDevices(base)).rows).toEqual(before.rows);
+  });
+
+  it('logout in the awaiting state reports server: false when the DELETE failed', async () => {
+    const c = await awaitingDevice();
+    c.transport.onRequest((r) => r.method === 'DELETE', 'fail-before', 10);
+    expect(await c.client.account.logout()).toEqual({ server: false });
+    expect(await c.store.snapshot()).toEqual({});
+  });
+
+  it('invalid username on an empty store is invalid_request before any request', async () => {
+    const c = world.newClient();
+    await rejectsWith(c.client.account.login({ username: 'x', password: 'pw', code: '123456' }), 'invalid_request');
+    expect(c.transport.log).toHaveLength(0);
+  });
+
+  it('the sweep revokes the awaiting token: status stays awaiting until the next request, whose 401 signs out', async () => {
+    const c = await awaitingDevice();
+    const events: unknown[] = [];
+    c.client.on('signedOut', (e) => events.push(e));
+    // The server's sweep is not exported to this package: its effect (the unlisted device row is gone) is applied
+    // through the world's pool.
+    const removed = await world.db.pool.query(
+      'DELETE FROM devices d USING accounts a WHERE a.id = d.account_id AND a.username = $1 AND d.id = $2',
+      [base.username, (await c.client.account.status()).deviceId],
+    );
+    expect(removed.rowCount).toBe(1);
+    expect((await c.client.account.status()).state).toBe('awaiting_identity');
+    await c.core.api.devices().catch(() => undefined);
+    await vi.waitFor(async () => expect(await c.client.account.status()).toEqual({ state: 'signed_out' }));
+    expect(events).toHaveLength(1);
+    expect(await c.store.snapshot()).toEqual({});
   });
 });

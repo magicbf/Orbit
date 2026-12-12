@@ -12,6 +12,7 @@ export const TIMING = {
   outboxRetryMaxMs: 300_000,
   queueFullMinWaitMs: 60_000,
   staleRetries: 3,
+  backupDebounceMs: 2000,
   maxHeldPerContact: 10,
   reconnectBaseMs: 1000,
   reconnectMaxMs: 30_000,

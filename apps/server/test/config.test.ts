@@ -17,6 +17,7 @@ describe('loadConfig', () => {
     expect(c.powDifficultyBits).toBe(20);
     expect(c.powTtlMs).toBe(300000);
     expect(c.pendingTtlMs).toBe(3600000);
+    expect(c.unlistedDeviceTtlMs).toBe(3600000);
     expect(c.limits).toEqual({
       signupPerHour: 5,
       failuresPerUsernamePerHour: 10,
@@ -27,6 +28,7 @@ describe('loadConfig', () => {
       bundlesPerIpPerHour: 300,
       sendsPerAccountPerMinute: 120,
       sendRecipientsPerAccountPerHour: 50,
+      linkPerAccountPerHour: 30,
     });
     expect(c.queueMaxPerDevice).toBe(5000);
     expect(c.ws).toEqual({ ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: 30000 });
@@ -46,12 +48,14 @@ describe('loadConfig', () => {
       ORBIT_POW_DIFFICULTY_BITS: '8',
       ORBIT_HASH_WORKERS: '2',
       ORBIT_LIMIT_SIGNUP_PER_HOUR: '1',
+      ORBIT_UNLISTED_DEVICE_TTL_MS: '120000',
     });
     expect(c.port).toBe(9090);
     expect(c.trustProxy).toBe(2);
     expect(c.powDifficultyBits).toBe(8);
     expect(c.hash.workers).toBe(2);
     expect(c.limits.signupPerHour).toBe(1);
+    expect(c.unlistedDeviceTtlMs).toBe(120000);
   });
 
   it('reads the relay overrides', () => {
@@ -62,6 +66,7 @@ describe('loadConfig', () => {
       ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR: '13',
       ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE: '14',
       ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR: '15',
+      ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR: '20',
       ORBIT_QUEUE_MAX_PER_DEVICE: '16',
       ORBIT_WS_ACK_WINDOW: '1000',
       ORBIT_WS_AUTH_TIMEOUT_MS: '18',
@@ -72,6 +77,7 @@ describe('loadConfig', () => {
     expect(c.limits.bundlesPerIpPerHour).toBe(13);
     expect(c.limits.sendsPerAccountPerMinute).toBe(14);
     expect(c.limits.sendRecipientsPerAccountPerHour).toBe(15);
+    expect(c.limits.linkPerAccountPerHour).toBe(20);
     expect(c.queueMaxPerDevice).toBe(16);
     expect(c.ws).toEqual({ ackWindow: 1000, authTimeoutMs: 18, pingIntervalMs: 19 });
   });
@@ -82,6 +88,7 @@ describe('loadConfig', () => {
     'ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR',
     'ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE',
     'ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR',
+    'ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR',
     'ORBIT_QUEUE_MAX_PER_DEVICE',
     'ORBIT_WS_ACK_WINDOW',
     'ORBIT_WS_AUTH_TIMEOUT_MS',

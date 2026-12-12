@@ -197,6 +197,18 @@ describe('recovery-code reset', () => {
   }
 
   describe('full flow', () => {
+    it('starts with the next device id that finish then accepts', async () => {
+      const { app, clock } = await make();
+      await signUp(app, clock, alice);
+      const s = await started(app);
+      const [{ next_device_id }] = (await db.pool.query('SELECT next_device_id FROM accounts')).rows;
+      expect(s.nextDeviceId).toBe(next_device_id);
+      clock.advance(STEP_MS);
+      const res = await finish(app, finishBody(s, clock, {}, s.nextDeviceId));
+      expect(res.status).toBe(200);
+      expect(res.body.deviceId).toBe(s.nextDeviceId);
+    });
+
     it('resets the password and authenticator and ends every old session', async () => {
       const { app, clock, t1, t2, oldSecret } = await aliceWithTwoDevices();
       const payload = randomBytes(48);
@@ -210,7 +222,7 @@ describe('recovery-code reset', () => {
       const res = await start(app);
       expect(res.status).toBe(200);
       const s: RecoveryStartResponse = res.body;
-      expect(Object.keys(res.body).sort()).toEqual(['backup', 'backupVersion', 'deviceListVersion', 'totp']);
+      expect(Object.keys(res.body).sort()).toEqual(['backup', 'backupVersion', 'deviceListVersion', 'nextDeviceId', 'totp']);
       expect(s.totp.secret).toMatch(/^[A-Z2-7]{32}$/);
       expect(s.totp.secret).not.toBe(oldSecret);
       expect(s.totp.otpauthUri).toBe(
@@ -404,6 +416,7 @@ describe('recovery-code reset', () => {
         backup: '',
         backupVersion: 1,
         deviceListVersion: 1,
+        nextDeviceId: 3,
       };
       const res = await finish(app, finishBody(fake, clock));
       expect(res.status).toBe(401);

@@ -10,6 +10,7 @@ import {
   readJson,
   requireSignedIn,
   type AccountRecord,
+  type AwaitingIdentityRecord,
   type ContactRecord,
   type HeldRecord,
   type MessageRecord,
@@ -224,5 +225,32 @@ describe('account helpers', () => {
       nextHeld: 0,
       lastMessage: null,
     });
+  });
+});
+
+describe('plan 06 records', () => {
+  it('a stored contact without updatedAt parses and reads as 0', async () => {
+    const store = new MemoryStore();
+    const stored = { ...newContact('bob') };
+    expect('updatedAt' in stored).toBe(false);
+    await store.batch([put(keys.contact('bob'), stored)]);
+    const c = await readJson<ContactRecord>(store, keys.contact('bob'));
+    expect(c).toEqual(stored);
+    expect(c!.updatedAt ?? 0).toBe(0);
+  });
+
+  it('the awaiting-identity record round-trips', async () => {
+    const store = new MemoryStore();
+    const rec: AwaitingIdentityRecord = { v: 1, username: 'alice', deviceId: 3, token: 'tok' };
+    expect(keys.awaitingIdentity).toBe('awaiting-identity');
+    await store.batch([put(keys.awaitingIdentity, rec)]);
+    expect(await readJson<AwaitingIdentityRecord>(store, keys.awaitingIdentity)).toEqual(rec);
+  });
+
+  it('the account record carries the optional backup and own-list fields', async () => {
+    const store = new MemoryStore();
+    const rec: AccountRecord = { ...account, backupKey: 'k', ownListVersion: 5, backupDirty: true };
+    await store.batch([put(keys.account, rec)]);
+    expect(await loadAccount(store)).toEqual(rec);
   });
 });

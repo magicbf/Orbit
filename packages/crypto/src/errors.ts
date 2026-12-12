@@ -9,6 +9,7 @@ export type CryptoErrorCode =
   | 'unknown_prekey'
   | 'wrong_sender_key'
   | 'invalid_recovery_code'
+  | 'invalid_link_code'
   | 'digest_mismatch'
   | 'too_large'
   | 'stale_device_list'

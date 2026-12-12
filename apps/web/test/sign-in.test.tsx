@@ -194,6 +194,13 @@ describe('sign-in screen', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/signed out/i);
   });
 
+  it('a browser that was not linked in time says so, not that another device signed it out', async () => {
+    const { session } = await open({ boot: true });
+    act(() => session.setPhase('signed_out', { username: 'maya', signedOutReason: 'link_expired' }));
+    expect(screen.getByRole('status')).toHaveTextContent("This browser wasn't linked in time. Sign in again to get a new code.");
+    expect(screen.getByRole('status')).not.toHaveTextContent(/another device/i);
+  });
+
   it('Enter submits', async () => {
     const user = userEvent.setup();
     const { client } = await open();

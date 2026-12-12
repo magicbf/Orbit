@@ -27,6 +27,7 @@ export interface AppContext {
   /** Distinct (caller, recipient) send pairs seen this hour; always `max: 1`, used with `sendRecipients`. */
   sendPairs: SlidingWindowCounter;
   sendRecipients: SlidingWindowCounter;
+  linkAccountLimiter: SlidingWindowCounter;
   notifier: DeliveryNotifier;
 }
 
@@ -95,6 +96,7 @@ export function createContext(deps: AppDeps): AppContext {
     sendAccountLimiter: counter(limits.sendsPerAccountPerMinute, MINUTE_MS),
     sendPairs: counter(1, HOUR_MS),
     sendRecipients: counter(limits.sendRecipientsPerAccountPerHour, HOUR_MS),
+    linkAccountLimiter: counter(limits.linkPerAccountPerHour, HOUR_MS),
     notifier: deps.notifier ?? new InProcessNotifier(),
   };
 }

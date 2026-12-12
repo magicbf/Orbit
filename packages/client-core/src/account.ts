@@ -10,12 +10,12 @@ import {
   signDeviceList,
   solvePow,
   toBase64Url,
-  utf8,
   verifyDeviceList,
   type Bytes,
   type IdentityKeyPair,
 } from '@orbit/crypto';
 import { LIMITS, normalizeUsername, type DevicesResponse, type SignedDeviceListWire } from '@orbit/protocol';
+import { encodeBackup } from './backup';
 import { TIMING } from './constants';
 import type { AccountStatus } from './client';
 import type { Core } from './core';
@@ -30,6 +30,7 @@ import {
   readJson,
   requireSignedIn,
   type AccountRecord,
+  type AwaitingIdentityRecord,
   type ContactRecord,
   type OneTimePreKeyRecord,
   type OutboxRecord,
@@ -56,7 +57,7 @@ function checkCode(c: unknown): asserts c is string {
 }
 
 /** Argon2id over the password; text that is not well-formed is the caller's mistake. */
-function authKeyFor(password: string, salt: Bytes): string {
+export function authKeyFor(password: string, salt: Bytes): string {
   try {
     return toBase64Url(derivePasswordAuthKey(password, salt));
   } catch {
@@ -86,10 +87,16 @@ function listWire(identity: IdentityKeyPair, username: string, version: number, 
 }
 
 /** The server's list, verified with our own identity key. A missing list is version 0 and empty. */
-export function verifiedList(username: string, identity: IdentityKeyPair, res: DevicesResponse): { version: number; ids: number[] } {
+export function verifiedList(
+  username: string,
+  identity: IdentityKeyPair,
+  res: DevicesResponse,
+  minVersion = 0,
+): { version: number; ids: number[] } {
   const wire = res.deviceList;
   if (wire === null) {
-    if (res.deviceListVersion !== 0) throw new OrbitError('bad_response');
+    // A list that once existed is never absent again: that is a rollback.
+    if (res.deviceListVersion !== 0 || minVersion > 0) throw new OrbitError('bad_response');
     return { version: 0, ids: [] };
   }
   if (wire.username !== username || wire.version !== res.deviceListVersion) throw new OrbitError('bad_response');
@@ -99,10 +106,35 @@ export function verifiedList(username: string, identity: IdentityKeyPair, res: D
       { list: { username: wire.username, version: wire.version, deviceIds: wire.deviceIds }, signature: fromBase64Url(wire.signature) },
       0,
     );
+    if (list.version < minVersion) throw new OrbitError('bad_response');
     return { version: list.version, ids: list.deviceIds };
   } catch {
     throw new OrbitError('bad_response');
   }
+}
+
+/** The own list as the server reports it, checked against the stored high-water mark, which then moves up. */
+export async function readOwnList(
+  core: Core,
+  account: AccountRecord,
+  identity: IdentityKeyPair,
+  res: DevicesResponse,
+): Promise<{ version: number; ids: number[] }> {
+  const list = verifiedList(account.username, identity, res, account.ownListVersion ?? 0);
+  await markOwnList(core, list.version);
+  return list;
+}
+
+/** Raises the own-list high-water mark to `version` (never lowers it). `extra` is written in the same batch. */
+export async function markOwnList(core: Core, version: number, extra: StoreOp[] = []): Promise<void> {
+  const stored = await loadAccount(core.store);
+  const ops = [...extra];
+  if (stored !== undefined && version > (stored.ownListVersion ?? 0)) {
+    // The backup carries the mark, so a higher one makes it pending (when this device keeps a backup).
+    if (stored.backupKey !== undefined) core.backupChanged?.();
+    ops.push(put(keys.account, { ...stored, ownListVersion: version, ...(stored.backupKey === undefined ? {} : { backupDirty: true }) }));
+  }
+  if (ops.length > 0) await core.store.batch(ops);
 }
 
 function sameIds(a: number[], b: number[]): boolean {
@@ -126,7 +158,9 @@ export async function republish(
   // `staleRetries` is the total number of attempts, the first one included.
   for (let attempt = 0; attempt < TIMING.staleRetries; attempt++) {
     const res = await core.api.devices();
-    const cur = verifiedList(username, identity, res);
+    const account = await loadAccount(core.store);
+    const cur =
+      account === undefined ? verifiedList(username, identity, res) : await readOwnList(core, account, identity, res);
     const ids = next(
       cur.ids,
       res.devices.map((d) => d.id),
@@ -135,6 +169,7 @@ export async function republish(
     try {
       const wire = listWire(identity, username, cur.version + 1, ids);
       await core.api.putDeviceList(wire);
+      await markOwnList(core, wire.version);
       return { previous: cur.version, version: wire.version, ids: wire.deviceIds };
     } catch (e) {
       if (code(e) !== 'stale_device_list') throw e;
@@ -154,6 +189,8 @@ export async function signUpBegin(
   checkPassword(a.password);
   // An identity already held here (signed in or out) is never replaced by a sign-up; `logout({wipe: true})` first.
   if ((await loadAccount(core.store)) !== undefined) throw new OrbitError('invalid_state');
+  // ... nor over a browser that is waiting to be linked or restored.
+  if ((await core.store.get(keys.awaitingIdentity)) !== undefined) throw new OrbitError('invalid_state');
 
   const salt = randomBytes(LIMITS.saltBytes);
   const recoveryCode = generateRecoveryCode();
@@ -161,7 +198,7 @@ export async function signUpBegin(
   const identity = generateIdentityKeyPair();
   const identityPrivateKey = toBase64Url(identity.signing.privateKey);
   const authKey = authKeyFor(a.password, salt);
-  const backup = toBase64Url(encryptBackup(backupKey, utf8(JSON.stringify({ v: 1, identityPrivateKey }))));
+  const backup = toBase64Url(encryptBackup(backupKey, encodeBackup({ v: 2, identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 })));
 
   const challenge = await core.api.challenge();
   let nonce: number;
@@ -187,6 +224,7 @@ export async function signUpBegin(
     salt: toBase64Url(salt),
     identityPrivateKey,
     backup,
+    backupKey: toBase64Url(backupKey),
     createdAt: core.clock.now(),
   };
   await core.store.batch([put(keys.pendingSignup, pending)]);
@@ -225,6 +263,7 @@ export async function signUpConfirm(core: Core, a: { password: string; code: str
     nextOneTimePreKeyId: gen.nextOneTimePreKeyId,
     leftoverDeviceId: null,
     backupVersion: 1,
+    ...(pending.backupKey === undefined ? {} : { backupKey: pending.backupKey }),
   };
   await core.store.batch([
     put(keys.account, account),
@@ -239,6 +278,7 @@ export async function signUpConfirm(core: Core, a: { password: string; code: str
 export async function login(core: Core, a: { username: string; password: string; code: string }): Promise<void> {
   const stored = await loadAccount(core.store);
   if (stored !== undefined && stored.token !== null) throw new OrbitError('invalid_state');
+  if (stored === undefined && (await core.store.get(keys.awaitingIdentity)) !== undefined) throw new OrbitError('invalid_state');
   const username = normalizeUsername(a.username);
   // Without an account record, a pending sign-up for this name may hold the identity: its confirm reply was lost.
   const pending = stored === undefined ? await readJson<PendingSignupRecord>(core.store, keys.pendingSignup) : undefined;
@@ -258,8 +298,10 @@ export async function login(core: Core, a: { username: string; password: string;
           // Device 1 exists and is listed, but its token was lost with the reply: completeSetup removes it.
           leftoverDeviceId: 1,
           backupVersion: 1,
+          ...(pending.backupKey === undefined ? {} : { backupKey: pending.backupKey }),
         });
-  if (account === undefined || username === null || username !== account.username) throw new OrbitError('identity_required');
+  if (account === undefined) return loginWithoutIdentity(core, username, a);
+  if (username === null || username !== account.username) throw new OrbitError('identity_required');
   checkPassword(a.password);
   checkCode(a.code);
   const identity = storedIdentity(account.identityPrivateKey);
@@ -284,6 +326,24 @@ export async function login(core: Core, a: { username: string; password: string;
     ...(pending !== undefined ? [del(keys.pendingSignup)] : []),
   ]);
   await completeSetup(core);
+}
+
+/**
+ * A store with no identity at all: the device signs in and keeps only its token, waiting for the identity key to
+ * arrive (linking or recovery). Nothing else is stored: no prekeys, no list entry.
+ */
+async function loginWithoutIdentity(
+  core: Core,
+  username: string | null,
+  a: { password: string; code: string },
+): Promise<void> {
+  if (username === null) throw new OrbitError('invalid_request');
+  checkPassword(a.password);
+  checkCode(a.code);
+  const salt = await core.api.salt(username);
+  const session = await core.api.login({ username, authKey: authKeyFor(a.password, salt), code: a.code });
+  const record: AwaitingIdentityRecord = { v: 1, username, deviceId: session.deviceId, token: session.token };
+  await core.store.batch([put(keys.awaitingIdentity, record)]);
 }
 
 /**
@@ -356,9 +416,21 @@ export async function completeSetup(core: Core): Promise<void> {
 
 // ---- logout ------------------------------------------------------------------------------
 
-export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<void> {
+/** `server` is true when the device is gone on the server (the DELETE succeeded or met 401) and any list publish needed succeeded or met 401. */
+export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<{ server: boolean }> {
   const account = await loadAccount(core.store);
   let leftover: number | null = null;
+  let server = true;
+  if (account === undefined) {
+    const awaiting = await readJson<AwaitingIdentityRecord>(core.store, keys.awaitingIdentity);
+    if (awaiting !== undefined) {
+      // No list is published: this device was never named in it. A failed DELETE is not retried: the server's sweep
+      // removes an unlisted device within the hour, and the token is useless without the identity.
+      await core.api.deleteDevice(awaiting.deviceId).catch((e: unknown) => {
+        if (code(e) !== 'invalid_credentials') server = false;
+      });
+    }
+  }
   if (account !== undefined && account.token !== null && account.deviceId !== null) {
     const own = account.deviceId;
     let gone = false;
@@ -372,22 +444,29 @@ export async function logout(core: Core, o: { wipe?: boolean } = {}): Promise<vo
       });
     } catch (e) {
       if (code(e) === 'invalid_credentials') gone = true;
-      else leftover = own;
+      else {
+        leftover = own;
+        server = false;
+      }
     }
     if (!gone) {
       try {
         await core.api.deleteDevice(own);
       } catch (e) {
-        if (code(e) !== 'invalid_credentials') leftover = own;
+        if (code(e) !== 'invalid_credentials') {
+          leftover = own;
+          server = false;
+        }
       }
     }
   }
   if (o.wipe === true) {
     const all = await core.store.list('');
     await core.store.batch(all.map((e) => del(e.key)));
-    return;
+    return { server };
   }
   await signOutLocally(core, leftover);
+  return { server };
 }
 
 /** Removes token, device id, sessions, prekeys, held envelopes and stored envelopes; keeps identity, contacts, messages. */
@@ -399,6 +478,7 @@ async function signOutLocally(core: Core, leftover: number | null): Promise<void
   const { store } = core;
   const ops: StoreOp[] = [];
   const account = await loadAccount(store);
+  if ((await store.get(keys.awaitingIdentity)) !== undefined) ops.push(del(keys.awaitingIdentity));
   if (account !== undefined) {
     ops.push(
       put(keys.account, {
@@ -431,6 +511,10 @@ export async function accountStatus(core: Core): Promise<AccountStatus> {
   const account = await loadAccount(core.store);
   if (account !== undefined && typeof account.token === 'string' && typeof account.deviceId === 'number') {
     return { state: 'signed_in', username: account.username, deviceId: account.deviceId };
+  }
+  if (account === undefined) {
+    const awaiting = await readJson<AwaitingIdentityRecord>(core.store, keys.awaitingIdentity);
+    if (awaiting !== undefined) return { state: 'awaiting_identity', username: awaiting.username, deviceId: awaiting.deviceId };
   }
   if ((await core.store.get(keys.pendingSignup)) !== undefined) return { state: 'pending_signup' };
   return account !== undefined ? { state: 'signed_out', username: account.username } : { state: 'signed_out' };

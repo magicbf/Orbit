@@ -14,13 +14,15 @@ const EXTRAS: Record<Exclude<OrbitErrorCode, ErrorCode>, true> = {
   cancelled: true,
   invalid_state: true,
   bad_response: true,
+  link_not_found: true,
+  invalid_recovery_code: true,
 };
 
 const ALL_CODES = [...Object.keys(ERROR_STATUS), ...Object.keys(EXTRAS)];
 
 describe('error texts', () => {
   it('every ErrorCode and OrbitErrorCode has a text', () => {
-    expect(ALL_CODES.length).toBe(Object.keys(ERROR_STATUS).length + 8);
+    expect(ALL_CODES.length).toBe(Object.keys(ERROR_STATUS).length + 10);
     for (const code of ALL_CODES) {
       const text = (ERROR_TEXTS as Record<string, string | undefined>)[code];
       expect(text, code).toBeTypeOf('string');

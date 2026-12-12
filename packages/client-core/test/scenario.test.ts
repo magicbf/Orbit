@@ -50,4 +50,29 @@ describe('scenario', () => {
     expect(r.timersAfterStop.every((n) => n === 0)).toBe(true);
     expect(r.undecryptable).toEqual([]);
   });
+
+  it('a linked second device receives what the first receives (spec 7, two devices)', { timeout: 60_000 }, async () => {
+    const a = world.newClient('la');
+    await world.signUp(a);
+    await a.client.start();
+    const b = world.newClient();
+    b.username = a.username;
+    b.password = a.password;
+    await b.client.account.login({ username: b.username, password: b.password, code: world.nextTotp(a.totpSecret!) });
+    const { code } = await b.client.link.request();
+    const { deviceId } = await a.client.devices.approveLink(code.toLowerCase().replace(/-/g, '  '));
+    expect(deviceId).toBe((await b.client.account.status()).deviceId);
+    expect(await b.client.link.poll()).toBe('linked');
+    await b.client.start();
+
+    const c = world.newClient('lc');
+    await world.signUp(c);
+    await c.client.start();
+    await c.client.send(a.username, 'hello both of you');
+    const WAIT = { timeout: 20_000, interval: 20 };
+    for (const d of [a, b]) {
+      await expect.poll(async () => (await d.client.messages(c.username, { limit: 10 })).map((m) => m.body), WAIT).toEqual(['hello both of you']);
+    }
+    for (const d of [a, b, c]) await d.client.stop();
+  });
 });

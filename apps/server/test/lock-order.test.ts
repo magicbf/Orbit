@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { FastifyInstance } from 'fastify';
 import { toBase64Url } from '@orbit/crypto';
 import { buildApp } from '../src/app';
+import { sweepExpiredLinkRequests } from '../src/accounts';
 import type { Pool } from '../src/db';
 import { createInlineHasher } from '../src/hasher';
 import { FakeClock } from './helpers/clock';
@@ -121,6 +122,15 @@ describe('multi-row device locks are taken in id order', () => {
     await recoverAccount(app, clock, alice, { salt: alice.salt, authKey: alice.authKey });
     const lock = statements.findIndex(ordered);
     const del = statements.findIndex((s) => s.startsWith('DELETE FROM devices'));
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(del).toBeGreaterThan(lock);
+  });
+
+  it('the expired link request sweep locks its rows in (account, device) order before deleting', async () => {
+    const { clock } = await twoDevices();
+    await sweepExpiredLinkRequests(recording(db.pool), clock.now());
+    const lock = statements.findIndex((s) => /FROM link_requests WHERE expires_at <= \$1 ORDER BY account_id, device_id FOR UPDATE/.test(s));
+    const del = statements.findIndex((s) => s.startsWith('DELETE FROM link_requests'));
     expect(lock).toBeGreaterThanOrEqual(0);
     expect(del).toBeGreaterThan(lock);
   });

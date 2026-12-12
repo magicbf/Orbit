@@ -76,6 +76,19 @@ describe('session', () => {
     expect(methods(t.client)).not.toContain('start');
   });
 
+  it('boot awaiting_identity enters that phase with the username, starts nothing, and a later boot reads the linked account', async () => {
+    const t = setup({ client: new FakeClient({ username: 'alice', state: 'awaiting_identity' }) });
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'awaiting_identity', username: 'alice', conversations: [] });
+    expect(methods(t.client)).not.toContain('start');
+    t.client.scriptLinkPoll('linked');
+    await t.client.link.request();
+    await t.client.link.poll();
+    await t.session.boot();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_in', username: 'alice' });
+    expect(methods(t.client)).toContain('start');
+  });
+
   it('an incoming message for another conversation raises unread and unreadTotal; for the open one it does not and marks it read', async () => {
     const t = setup();
     t.client.seed('carol', [{ direction: 'in', body: 'earlier' }]);
@@ -265,6 +278,13 @@ describe('session', () => {
     expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_out', signedOutReason: 'revoked', username: 'alice' });
     expect(methods(t.client).slice(calls)).toContain('stop');
     expect((await t.client.account.status()).state).toBe('signed_out');
+  });
+
+  it('a sign-out while awaiting the identity has its own reason (the sweep, not another device)', async () => {
+    const t = setup({ client: new FakeClient({ username: 'alice', state: 'awaiting_identity' }) });
+    await t.session.boot();
+    t.client.revoke();
+    expect(t.session.getSnapshot()).toMatchObject({ phase: 'signed_out', signedOutReason: 'link_expired' });
   });
 
   it('replaced moves to other_tab', async () => {

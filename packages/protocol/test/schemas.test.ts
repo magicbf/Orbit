@@ -1,6 +1,6 @@
 import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
-import { schemas } from '../src/index';
+import { LIMITS, schemas } from '../src/index';
 
 const ajv = new Ajv({ strict: true });
 const b = (n: number, c = 'A') => c.repeat(n);
@@ -219,5 +219,36 @@ describe('schemas.sendMessages', () => {
     expect(validate(request([msg(1, 5)]))).toBe(false);
     expect(validate(request([{ deviceId: 1 }]))).toBe(false);
     expect(validate(request([{ envelope: b(100) }]))).toBe(false);
+  });
+});
+
+describe('schemas.postLinkRequest', () => {
+  const validate = ajv.compile(schemas.postLinkRequest);
+
+  it('accepts a 32-byte key and mac', () => {
+    expect(validate({ publicKey: key, mac: key })).toBe(true);
+  });
+
+  it('rejects a 31-byte key or mac, an extra property and a missing field', () => {
+    expect(validate({ publicKey: b(42), mac: key })).toBe(false);
+    expect(validate({ publicKey: key, mac: b(42) })).toBe(false);
+    expect(validate({ publicKey: key, mac: key, extra: 1 })).toBe(false);
+    expect(validate({ publicKey: key })).toBe(false);
+  });
+});
+
+describe('schemas.putLinkBundle', () => {
+  const validate = ajv.compile(schemas.putLinkBundle);
+  const maxEncoded = Math.ceil((LIMITS.maxLinkBundleBytes * 4) / 3);
+
+  it('accepts a bundle up to the limit and rejects one over it', () => {
+    expect(validate({ bundle: b(maxEncoded) })).toBe(true);
+    expect(validate({ bundle: b(maxEncoded + 1) })).toBe(false);
+  });
+
+  it('rejects an extra property, a bad alphabet and a missing bundle', () => {
+    expect(validate({ bundle: 'abc', extra: 1 })).toBe(false);
+    expect(validate({ bundle: 'ab+/' })).toBe(false);
+    expect(validate({})).toBe(false);
   });
 });

@@ -1,5 +1,7 @@
 import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { generateIdentityKeyPair, toBase64Url } from '@orbit/crypto';
+import { Api } from '../src/api';
 import { OrbitError } from '../src/errors';
 import { keys, loadAccount } from '../src/state';
 import type { TransportResponse } from '../src/types';
@@ -44,6 +46,7 @@ beforeAll(async () => {
       bundlesPerIpPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      linkPerAccountPerHour: unlimited,
     },
     ws: base.ws,
   });
@@ -89,6 +92,7 @@ const isSalt = route('POST', '/v1/auth/salt');
 const isLogin = route('POST', '/v1/login');
 const isDevices = route('GET', '/v1/devices');
 const isPutList = route('PUT', '/v1/device-list');
+const isLinkRequests = route('GET', '/v1/link/requests');
 const isKeyCount = route('GET', '/v1/keys/count');
 const isBundle = (of: string): Match => route('GET', `/v1/bundles/${of}`);
 const isPost = (to: string): Match => route('POST', `/v1/messages/${to}`);
@@ -294,5 +298,147 @@ describe('hostile server', () => {
       await expect.poll(async () => (await a.client.messages(to.username)).at(-1)?.status, { ...WAIT, message: label }).toBe('sent');
       await expect.poll(async () => (await a.store.list(keys.outboxPrefix)).length, { ...WAIT, message: label }).toBe(0);
     }
+  });
+});
+
+describe('hostile server: approving a link', () => {
+  it('a swapped public key, a garbage request and malformed replies', async () => {
+    const approver = await signedUp('ha');
+    const c = world.newClient();
+    c.username = approver.username;
+    c.password = approver.password;
+    await c.client.account.login({ username: c.username, password: c.password, code: world.nextTotp(approver.totpSecret!) });
+    const { code } = await c.client.link.request();
+    const own = (await c.client.account.status()).deviceId!;
+    type Req = { deviceId: number; publicKey: string; mac: string; createdAt: number };
+    const rewriteRequests = (f: (rs: Req[]) => Req[]) => (real: TransportResponse): TransportResponse => ({
+      ...real,
+      body: { requests: f((real.body as { requests: Req[] }).requests) },
+    });
+    const posted = (): number => approver.transport.log.filter(route('PUT', `/v1/link/requests/${own}/bundle`)).length;
+
+    // The server swaps in its own key and keeps the mac.
+    const attacker = toBase64Url(generateIdentityKeyPair().signing.publicKey);
+    let before = await approver.store.snapshot();
+    let made = hostile(approver.transport, isLinkRequests, rewriteRequests((rs) => rs.map((r) => ({ ...r, publicKey: attacker }))));
+    await rejectsWith(approver.client.devices.approveLink(code), 'link_not_found', 'swapped key');
+    made();
+    expect(posted()).toBe(0);
+    expect(await approver.store.snapshot()).toEqual(before);
+
+    // An extra request with a garbage mac is ignored; the real one still matches.
+    const junk: Req = { deviceId: own + 50, publicKey: attacker, mac: toBase64Url(new Uint8Array(32).fill(7)), createdAt: 1 };
+    made = hostile(approver.transport, isLinkRequests, rewriteRequests((rs) => [junk, ...rs]));
+    expect(await approver.client.devices.approveLink(code)).toEqual({ deviceId: own });
+    made();
+    expect(posted()).toBe(1);
+
+    // The same request twice: ambiguous, so refused.
+    before = await approver.store.snapshot();
+    made = hostile(approver.transport, isLinkRequests, rewriteRequests((rs) => [...rs, ...rs]));
+    await rejectsWith(approver.client.devices.approveLink(code), 'link_not_found', 'duplicate request');
+    made();
+    expect(posted()).toBe(1);
+    expect(await approver.store.snapshot()).toEqual(before);
+
+    // Malformed replies.
+    for (const [reply, rewrite] of REPLIES) {
+      before = await approver.store.snapshot();
+      made = hostile(approver.transport, isLinkRequests, rewrite);
+      await rejectsWith(approver.client.devices.approveLink(code), 'bad_response', `linkRequests: ${reply}`);
+      made();
+      expect(await approver.store.snapshot(), reply).toEqual(before);
+    }
+    expect(posted()).toBe(1);
+  });
+});
+
+describe('hostile server: plan 06 api calls', () => {
+  const b = (n: number, len = 32): string => toBase64Url(new Uint8Array(len).fill(n));
+  const totp = { secret: 'S', otpauthUri: 'otpauth://x' };
+  const calls: [string, (api: Api) => Promise<unknown>, unknown][] = [
+    ['getBackup', (a) => a.getBackup(), { backup: b(1), version: 2 }],
+    ['putBackup', (a) => a.putBackup(new Uint8Array(4), 1), { version: 2 }],
+    ['putRecovery', (a) => a.putRecovery({ currentAuthKey: b(1), newRecoveryAuthKey: b(2), backup: b(3), baseVersion: 1 }), { version: 2 }],
+    [
+      'recoveryStart',
+      (a) => a.recoveryStart({ username: 'x', recoveryAuthKey: b(1) }),
+      { totp, backup: b(1), backupVersion: 1, deviceListVersion: 1, nextDeviceId: 2 },
+    ],
+    ['recoveryFinish', (a) => a.recoveryFinish({} as never), { token: b(1), deviceId: 2 }],
+    ['linkRequests', (a) => a.linkRequests(), { requests: [{ deviceId: 2, publicKey: b(1), mac: b(2), createdAt: 5 }] }],
+    ['linkBundle', (a) => a.linkBundle(), { bundle: b(1, 40) }],
+  ];
+
+  function api(respond: () => TransportResponse): Api {
+    return new Api(
+      {
+        request: async () => respond(),
+        connect: () => {
+          throw new Error('unused');
+        },
+      },
+      async () => 'tok',
+      () => {},
+    );
+  }
+
+  /** A reply with one field replaced. */
+  function mutate(good: unknown, field: string, value: unknown): unknown {
+    const o = JSON.parse(JSON.stringify(good)) as Record<string, unknown>;
+    if (field === 'requests.0.mac') (o['requests'] as Record<string, unknown>[])[0]!['mac'] = value;
+    else if (field === 'requests.0.publicKey') (o['requests'] as Record<string, unknown>[])[0]!['publicKey'] = value;
+    else o[field] = value;
+    return o;
+  }
+
+  it('accepts the well-formed reply', async () => {
+    for (const [name, call, good] of calls) await expect(call(api(() => ({ status: 200, body: good }))), name).resolves.toBeDefined();
+  });
+
+  it('rejects wrong field types, wrong lengths and garbage', async () => {
+    const bad: Record<string, [string, unknown][]> = {
+      getBackup: [['backup', 7], ['version', '2'], ['version', -1], ['backup', 'a b']],
+      putBackup: [['version', '2'], ['version', 1.5]],
+      putRecovery: [['version', null]],
+      recoveryStart: [['backup', 7], ['nextDeviceId', '2'], ['nextDeviceId', 2 ** 32], ['totp', 'x'], ['backupVersion', -1]],
+      recoveryFinish: [['token', b(1, 31)], ['deviceId', '2']],
+      linkRequests: [['requests', {}], ['requests.0.publicKey', b(1, 31)], ['requests.0.mac', b(1, 33)], ['requests.0.mac', 5]],
+      linkBundle: [['bundle', 7], ['bundle', ''], ['bundle', 'a b']],
+    };
+    for (const [name, call, good] of calls) {
+      for (const [field, value] of bad[name]!) {
+        await rejectsWith(call(api(() => ({ status: 200, body: mutate(good, field, value) }))), 'bad_response', `${name} ${field}`);
+      }
+      for (const body of [null, [], 'x', {}]) {
+        await rejectsWith(call(api(() => ({ status: 200, body }))), 'bad_response', `${name} ${JSON.stringify(body)}`);
+      }
+      await rejectsWith(call(api(() => ({ status: 500, body: { error: 'nonsense' } }))), 'bad_response', `${name} garbage status`);
+    }
+  });
+
+  it('bounds the replies: a backup over maxBackupBytes, more than maxOpenLinkRequests link requests', async () => {
+    const big = toBase64Url(new Uint8Array(4 * MIB + 1));
+    const ok = toBase64Url(new Uint8Array(4 * MIB));
+    await expect(api(() => ({ status: 200, body: { backup: ok, version: 1 } })).getBackup()).resolves.toBeDefined();
+    await rejectsWith(api(() => ({ status: 200, body: { backup: big, version: 1 } })).getBackup(), 'bad_response', 'getBackup over the limit');
+    const start = { totp, backup: big, backupVersion: 1, deviceListVersion: 1, nextDeviceId: 2 };
+    await rejectsWith(api(() => ({ status: 200, body: start })).recoveryStart({ username: 'x', recoveryAuthKey: b(1) }), 'bad_response', 'recoveryStart over the limit');
+    const req = (i: number) => ({ deviceId: i, publicKey: b(1), mac: b(2), createdAt: 5 });
+    const five = Array.from({ length: 5 }, (_, i) => req(i + 2));
+    await expect(api(() => ({ status: 200, body: { requests: five } })).linkRequests()).resolves.toBeDefined();
+    await rejectsWith(api(() => ({ status: 200, body: { requests: [...five, req(7)] } })).linkRequests(), 'bad_response', 'linkRequests over the limit');
+  });
+
+  it('postLinkRequest and putLinkBundle reject a garbage error status', async () => {
+    const garbage = (): TransportResponse => ({ status: 418, body: 'teapot' });
+    await rejectsWith(api(garbage).postLinkRequest({ publicKey: b(1), mac: b(2) }), 'bad_response', 'postLinkRequest');
+    await rejectsWith(api(garbage).putLinkBundle(2, new Uint8Array(3)), 'bad_response', 'putLinkBundle');
+  });
+
+  it('linkBundle answers null for 404, putLinkBundle link_not_found', async () => {
+    const notFound = (): TransportResponse => ({ status: 404, body: { error: 'not_found' } });
+    expect(await api(notFound).linkBundle()).toBeNull();
+    await rejectsWith(api(notFound).putLinkBundle(2, new Uint8Array(3)), 'link_not_found', 'putLinkBundle');
   });
 });

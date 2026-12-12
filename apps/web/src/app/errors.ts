@@ -22,6 +22,7 @@ export const ERROR_TEXTS: Record<ErrorCode | OrbitErrorCode, string> = {
   not_found: 'That could not be found. Check the username and try again.',
   queue_full: 'Their inbox is full right now. Try again later.',
   busy: 'The server is busy. Try again in a moment.',
+  forbidden: 'This device is not allowed to do that.',
   internal: 'The server ran into a problem. Try again in a moment.',
   network: 'You are offline or the server cannot be reached. Check your connection and try again.',
   identity_changed: 'This contact’s key changed. Review the new key before you continue.',
@@ -31,6 +32,8 @@ export const ERROR_TEXTS: Record<ErrorCode | OrbitErrorCode, string> = {
   cancelled: 'That was cancelled. Try again when you are ready.',
   invalid_state: 'That cannot be done right now. Refresh and try again.',
   bad_response: 'The server’s answer could not be verified. Try again later.',
+  link_not_found: 'That device is not asking to be linked any more. Start again on the new device.',
+  invalid_recovery_code: 'That recovery code did not match. Check it and try again.',
 };
 
 export const GENERIC_ERROR_TEXT = 'Something went wrong. Please try again.';
@@ -52,6 +55,11 @@ const CODE_SHAPE = /^[a-z][a-z_]{0,39}$/;
 
 function isOrbitErrorLike(e: unknown): e is { code: unknown; retryAfterSeconds?: unknown } {
   return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'OrbitError' && 'code' in e;
+}
+
+/** The code of an `OrbitError`, or null for anything else. */
+export function errorCode(e: unknown): string | null {
+  return isOrbitErrorLike(e) && typeof e.code === 'string' ? e.code : null;
 }
 
 function waitText(seconds: number): string {

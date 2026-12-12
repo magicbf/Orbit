@@ -9,6 +9,7 @@ import { EraseDialog } from '../ui/EraseDialog';
 import { Logo } from '../ui/brand/Logo';
 import { Stars } from '../ui/brand/Stars';
 import { ResumeSignIn } from './create/ResumeSignIn';
+import { StepList } from './create/StepList';
 import { StepAccount, type Begun } from './create/StepAccount';
 import { StepAuthenticator } from './create/StepAuthenticator';
 import { StepRecovery } from './create/StepRecovery';
@@ -30,26 +31,6 @@ function stepIndex(kind: Step['kind']): number {
   return kind === 'account' ? 0 : kind === 'recovery' ? 2 : 1;
 }
 
-function StepList({ current }: { current: number }): JSX.Element {
-  return (
-    <ol className="create__steps" aria-label="Sign-up steps">
-      {STEPS.map((name, i) => (
-        <li
-          key={name}
-          className={`create__step${i < current ? ' create__step--done' : ''}${i === current ? ' create__step--current' : ''}`}
-          aria-current={i === current ? 'step' : undefined}
-        >
-          <span className="create__step-dot" aria-hidden="true">
-            {i < current ? '✓' : i + 1}
-          </span>
-          <span className="create__step-name">{name}</span>
-          {i < current ? <span className="sr-only"> (done)</span> : null}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 /** The store already holds an account (spec §4.4): one account per browser profile, erase to make another. */
 function AccountExists({ username }: { username: string }): JSX.Element {
   const { erase } = useAppActions();
@@ -63,8 +44,8 @@ function AccountExists({ username }: { username: string }): JSX.Element {
       </p>
       <p>
         Orbit keeps one account per browser profile, so a new account can be created here only after erasing this one.
-        Erasing removes its keys, contacts and messages from this browser, and it cannot be signed into again until
-        account recovery exists.
+        Erasing removes its keys, contacts and messages from this browser. Your recovery code can restore the account
+        and your contacts here later, but not your messages.
       </p>
       <div className="create__actions">
         <Link className={buttonClass({ variant: 'primary', block: true })} to="/">
@@ -203,7 +184,7 @@ export function CreateAccount(): JSX.Element {
             <Logo variant="mark" size={36} label="" />
             <span className="create__name">Orbit</span>
           </div>
-          {exists ? null : <StepList current={stepIndex(step.kind)} />}
+          {exists ? null : <StepList steps={STEPS} label="Sign-up steps" current={stepIndex(step.kind)} />}
         </header>
         {backNotice ? (
           <p className="create__notice" role="status">

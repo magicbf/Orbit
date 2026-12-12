@@ -214,3 +214,113 @@ describe('FakeClient', () => {
     expect(c.calls.map((x) => x.method)).toContain('account.login');
   });
 });
+
+describe('FakeClient: linking and recovery', () => {
+  it('an awaiting browser reports awaiting_identity, cannot start or log in, and signs out like a signed-in one', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'awaiting_identity' });
+    expect(await c.account.status()).toEqual({ state: 'awaiting_identity', username: 'alice', deviceId: 2 });
+    expect(await code(c.start())).toBe('not_signed_in');
+    expect(await code(c.devices.approveLink('ABCD-EFGH-JKMN'))).toBe('not_signed_in');
+    expect(await code(c.account.login({ username: 'alice', password: 'password', code: '123456' }))).toBe('invalid_state');
+    expect(await c.account.logout()).toEqual({ server: true });
+    expect(await c.account.status()).toEqual({ state: 'signed_out', username: 'alice' });
+  });
+
+  it('link.request shows the scripted code; poll follows the scripted sequence, then waits; linked signs in', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'awaiting_identity' });
+    expect(await code(c.link.poll())).toBe('invalid_state');
+    c.scriptLinkCode('K7M2-QX4P-9WND');
+    c.scriptLinkPoll('waiting', { fail: 'network' }, 'linked');
+    expect(await c.link.request()).toEqual({ code: 'K7M2-QX4P-9WND' });
+    expect(await c.link.poll()).toBe('waiting');
+    expect(await code(c.link.poll())).toBe('network');
+    expect((await c.account.status()).state).toBe('awaiting_identity');
+    expect(await c.link.poll()).toBe('linked');
+    expect(await c.account.status()).toEqual({ state: 'signed_in', username: 'alice', deviceId: 2 });
+    expect(await code(c.link.poll())).toBe('invalid_state');
+    expect(await code(c.link.request())).toBe('invalid_state');
+  });
+
+  it('a poll that fails after storing leaves the account signed in; cancel ends the request; failNext covers link calls', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'awaiting_identity' });
+    c.scriptLinkPoll({ linkedThenFail: 'network' });
+    await c.link.request();
+    expect(await code(c.link.poll())).toBe('network');
+    expect((await c.account.status()).state).toBe('signed_in');
+
+    const d = new FakeClient({ username: 'alice', state: 'awaiting_identity' });
+    d.failNext('link.request', 'rate_limited', 5);
+    await expect(d.link.request()).rejects.toMatchObject({ code: 'rate_limited' });
+    await d.link.request();
+    d.link.cancel();
+    expect(await code(d.link.poll())).toBe('invalid_state');
+    expect(d.calls.map((x) => x.method).filter((m) => m.startsWith('link.'))).toEqual(['link.request', 'link.request', 'link.cancel', 'link.poll']);
+  });
+
+  it('restore accepts the recovery code in any spelling and signs in; a wrong one is invalid_recovery_code', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'awaiting_identity' });
+    c.scriptRecoveryCode('ABCD-EFGH-JKMN-PQRS-TVWX-YZ01');
+    expect(await code(c.account.restore({ recoveryCode: 'ABCD-EFGH-JKMN-PQRS-TVWX-YZ02' }))).toBe('invalid_recovery_code');
+    expect((await c.account.status()).state).toBe('awaiting_identity');
+    await c.account.restore({ recoveryCode: ' abcd efgh jkmn pqrs tvwx yz01 ' });
+    expect((await c.account.status()).state).toBe('signed_in');
+    expect(await code(c.account.restore({ recoveryCode: 'x' }))).toBe('invalid_state');
+  });
+
+  it('devices.approveLink resolves the scripted outcomes in order, then link_not_found', async () => {
+    const c = new FakeClient({ username: 'alice' });
+    c.scriptApproveLink({ deviceId: 7 }, { fail: 'too_many_devices' });
+    expect(await c.devices.approveLink('ABCD-EFGH-JKMN')).toEqual({ deviceId: 7 });
+    expect(await code(c.devices.approveLink('ABCD-EFGH-JKMN'))).toBe('too_many_devices');
+    expect(await code(c.devices.approveLink('ABCD-EFGH-JKMN'))).toBe('link_not_found');
+  });
+
+  it('recoverBegin and recoverFinish: wrong code, wrong second factor keeps the recovery, success signs in on a new device', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'signed_out' });
+    expect(await code(c.account.recoverFinish({ password: 'new password', code: '123456' }))).toBe('invalid_state');
+    expect(await code(c.account.recoverBegin({ username: 'alice', recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8X' }))).toBe('invalid_recovery_code');
+    const { totp } = await c.account.recoverBegin({ username: 'Alice', recoveryCode: 'orbt 7k2m qx4p 9wnd 3hva lc8r' });
+    expect(totp.otpauthUri).toContain('otpauth://totp/');
+    expect(await code(c.account.recoverFinish({ password: 'new password', code: '12345' }))).toBe('invalid_credentials');
+    await c.account.recoverFinish({ password: 'new password', code: '123456' });
+    expect((await c.account.status()).state).toBe('signed_in');
+    await c.account.logout();
+    await c.account.login({ username: 'alice', password: 'new password', code: '123456' });
+    expect(await code(c.account.recoverBegin({ username: 'alice', recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' }))).toBe('invalid_state');
+  });
+
+  it('a recoverFinish failure other than invalid_credentials ends the begun recovery', async () => {
+    const c = new FakeClient({ username: 'alice', state: 'signed_out' });
+    await c.account.recoverBegin({ username: 'alice', recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' });
+    c.failNext('account.recoverFinish', 'network');
+    expect(await code(c.account.recoverFinish({ password: 'pw', code: '123456' }))).toBe('network');
+    expect(await code(c.account.recoverFinish({ password: 'pw', code: '123456' }))).toBe('invalid_state');
+  });
+
+  it('backup: state is scriptable, enableBackup checks the code and turns it on, newRecoveryCode replaces the code', async () => {
+    const c = new FakeClient({ username: 'alice' });
+    expect(await c.account.backupState()).toEqual({ state: 'on' });
+    c.scriptBackup({ state: 'off', reason: 'no_key' });
+    expect(await c.account.backupState()).toEqual({ state: 'off', reason: 'no_key' });
+    expect(await code(c.account.enableBackup({ recoveryCode: 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA' }))).toBe('invalid_recovery_code');
+    await c.account.enableBackup({ recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' });
+    expect(await c.account.backupState()).toEqual({ state: 'on' });
+    c.scriptCheckBackup({ state: 'off', reason: 'key_outdated' });
+    expect(await c.account.checkBackup()).toEqual({ state: 'off', reason: 'key_outdated' });
+    expect(await c.account.backupState()).toEqual({ state: 'off', reason: 'key_outdated' });
+    await c.account.enableBackup({ recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' });
+
+    expect(await code(c.account.newRecoveryCode({ password: 'wrong' }))).toBe('invalid_credentials');
+    c.scriptNewRecoveryCode('BBBB-BBBB-BBBB-BBBB-BBBB-BBBB');
+    expect(await c.account.newRecoveryCode({ password: 'password' })).toEqual({ recoveryCode: 'BBBB-BBBB-BBBB-BBBB-BBBB-BBBB' });
+    expect(await code(c.account.enableBackup({ recoveryCode: 'ORBT-7K2M-QX4P-9WND-3HVA-LC8R' }))).toBe('invalid_recovery_code');
+    await c.account.enableBackup({ recoveryCode: 'bbbb bbbb bbbb bbbb bbbb bbbb' });
+  });
+
+  it('logout reports whether the server was reached when scripted', async () => {
+    const c = new FakeClient({ username: 'alice' });
+    c.scriptLogoutServer(false);
+    expect(await c.account.logout()).toEqual({ server: false });
+    expect(await c.account.status()).toEqual({ state: 'signed_out', username: 'alice' });
+  });
+});

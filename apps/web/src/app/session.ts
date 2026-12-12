@@ -5,7 +5,7 @@ import type { LastReadStore } from './last-read';
 
 export type { LastReadStore } from './last-read';
 
-export type Phase = 'booting' | 'signed_out' | 'pending_signup' | 'signed_in' | 'other_tab' | 'storage_unreadable';
+export type Phase = 'booting' | 'signed_out' | 'pending_signup' | 'awaiting_identity' | 'signed_in' | 'other_tab' | 'storage_unreadable';
 
 export interface ConversationView {
   username: string;
@@ -21,7 +21,7 @@ export interface SessionState {
   connection: 'connecting' | 'online' | 'offline';
   conversations: ConversationView[];
   unreadTotal: number;
-  signedOutReason?: 'revoked' | 'replaced' | 'signed_out';
+  signedOutReason?: 'revoked' | 'replaced' | 'signed_out' | 'link_expired';
   unreadableReason?: 'missing_key' | 'decrypt_failed' | 'unavailable';
   /** Why the last `client.start()` was refused; absent once a start succeeds or the connection reports a state. */
   startError?: OrbitErrorCode;
@@ -483,7 +483,8 @@ export function createSession(deps: SessionDeps): Session {
     client.on('signedOut', () => {
       // client-core has already removed the session and stopped; stop() makes sure nothing runs on (idempotent).
       stopRetrying();
-      patch({ phase: 'signed_out', signedOutReason: 'revoked' });
+      // A browser still waiting for its identity was swept (nobody approved in time), not removed by another device.
+      patch({ phase: 'signed_out', signedOutReason: state.phase === 'awaiting_identity' ? 'link_expired' : 'revoked' });
       void client.stop().catch(() => {});
     }),
     client.on('replaced', () => {
@@ -576,6 +577,9 @@ export function createSession(deps: SessionDeps): Session {
         startClient();
       } else if (status.state === 'pending_signup') {
         enter('pending_signup');
+      } else if (status.state === 'awaiting_identity') {
+        // Signed in on this device, the identity still to come (a link or the recovery code): nothing is started.
+        enter('awaiting_identity', status.username);
       } else {
         enter('signed_out', status.username);
       }
