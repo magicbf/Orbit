@@ -493,3 +493,48 @@ describe('plan 07 api calls', () => {
     expect(await down.sealedSend('bob', token, { deviceListVersion: 1, messages: [] })).toEqual({ kind: 'network' });
   });
 });
+
+describe('blob API', () => {
+  const ID = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+  it('uploadBlob posts the bytes with the token and returns the id', async () => {
+    const f = make(() => ({ status: 200, body: { id: ID } }));
+    const bytes = new Uint8Array([1, 2]);
+    expect(await f.api.uploadBlob(bytes)).toBe(ID);
+    expect(f.calls[0]).toMatchObject({ method: 'POST', path: '/v1/blobs', token: 'tok', bytes });
+  });
+
+  it.each([{ id: 'short' }, { id: 'AAAAAAAAAAAAAAAAAAAAAB' }, { id: ID, extra: 1 }, { id: 5 }, 'x', null])(
+    'uploadBlob rejects a malformed reply %j as bad_response',
+    async (body) => {
+      const f = make(() => ({ status: 200, body }));
+      await expect(f.api.uploadBlob(new Uint8Array(1))).rejects.toMatchObject({ code: 'bad_response' });
+    },
+  );
+
+  it('uploadBlob maps too_large and rate_limited', async () => {
+    await expect(make(() => ({ status: 413, body: { error: 'too_large' } })).api.uploadBlob(new Uint8Array(1))).rejects.toMatchObject({ code: 'too_large' });
+    const f = make(() => ({ status: 429, body: { error: 'rate_limited' }, retryAfterSeconds: 7 }));
+    await expect(f.api.uploadBlob(new Uint8Array(1))).rejects.toMatchObject({ code: 'rate_limited', retryAfterSeconds: 7 });
+  });
+
+  it('downloadBlob sends no token and returns the bytes', async () => {
+    const f = make(() => ({ status: 200, body: new Uint8Array([5, 6]) }));
+    expect([...(await f.api.downloadBlob(ID))!]).toEqual([5, 6]);
+    expect(f.calls[0]!.token).toBeUndefined();
+    expect(f.calls[0]).toMatchObject({ method: 'GET', path: `/v1/blobs/${ID}`, expect: 'bytes' });
+    expect(f.calls[0]!.headers?.['authorization']).toBeUndefined();
+  });
+
+  it('downloadBlob answers null on 404 and bad_response for a non-bytes 200', async () => {
+    expect(await make(() => ({ status: 404, body: { error: 'not_found' } })).api.downloadBlob(ID)).toBeNull();
+    await expect(make(() => ({ status: 200, body: { id: 1 } })).api.downloadBlob(ID)).rejects.toMatchObject({ code: 'bad_response' });
+  });
+
+  it('downloadBlob throws network when the transport fails', async () => {
+    const f = make(() => {
+      throw new Error('down');
+    });
+    await expect(f.api.downloadBlob(ID)).rejects.toMatchObject({ code: 'network' });
+  });
+});

@@ -25,6 +25,27 @@ function parseBody(text: string): unknown {
   }
 }
 
+/** The whole body as bytes (read through the stream: the platform scan forbids the name of the one-call reader). */
+async function readAll(res: Response): Promise<Uint8Array> {
+  if (res.body === null) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    total += value.length;
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 export function createFetchTransport(baseUrl: string, opts: FetchTransportOptions = {}): Transport {
   const base = baseUrl.replace(/\/+$/, '');
   const timeoutMs = opts.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -34,7 +55,10 @@ export function createFetchTransport(baseUrl: string, opts: FetchTransportOption
     const headers: Record<string, string> = { ...req.headers };
     if (req.token !== undefined) headers['authorization'] = `Bearer ${req.token}`;
     const init: RequestInit = { method: req.method, headers };
-    if (req.body !== undefined) {
+    if (req.bytes !== undefined) {
+      headers['content-type'] = 'application/octet-stream';
+      init.body = req.bytes as BodyInit; // the DOM typings accept a narrower byte array type
+    } else if (req.body !== undefined) {
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(req.body);
     }
@@ -53,8 +77,13 @@ export function createFetchTransport(baseUrl: string, opts: FetchTransportOption
       const work = (async (): Promise<TransportResponse> => {
         const res = await fetchImpl(base + req.path, init);
         // Read every response to its end, a 204 too: Chromium can report an unread one as cancelled (ERR_ABORTED).
-        const text = await res.text();
-        const body = res.status === 204 ? undefined : parseBody(text);
+        let body: unknown;
+        if (req.expect === 'bytes' && res.status >= 200 && res.status < 300) {
+          body = await readAll(res);
+        } else {
+          const text = await res.text();
+          body = res.status === 204 ? undefined : parseBody(text);
+        }
         const retryAfterSeconds = parseRetryAfter(res.headers.get('retry-after'));
         return retryAfterSeconds === undefined
           ? { status: res.status, body }

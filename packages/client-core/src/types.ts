@@ -22,10 +22,15 @@ export interface TransportRequest {
   /** Extra request headers (lower-case names); never `authorization`, which `token` alone sets. */
   headers?: Record<string, string>;
   body?: unknown;
+  /** Raw bytes, sent as `application/octet-stream`; exclusive with `body`. */
+  bytes?: Uint8Array;
+  /** `bytes`: a 2xx reply body is returned as a `Uint8Array`; error replies are JSON either way. Default `json`. */
+  expect?: 'json' | 'bytes';
 }
 
 export interface TransportResponse {
   status: number;
+  /** A `Uint8Array` for a 2xx reply to an `expect: 'bytes'` request; else the parsed JSON (undefined when none). */
   body: unknown;
   retryAfterSeconds?: number;
 }

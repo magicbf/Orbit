@@ -47,6 +47,8 @@ export interface World {
   serverClock: ServerClock;
   /** One line (as written by the server's logger) per entry. */
   serverLog: string[];
+  /** The server's blob store (a temp-dir disk store): tests read and tamper with stored bytes through it. */
+  blobs: App['ctx']['blobs'];
   makeTransport(): ControlledTransport;
   /** Advances the server clock by 30 s, then returns the code for that instant. */
   nextTotp(secret: string): string;
@@ -149,6 +151,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
     db,
     serverClock,
     serverLog,
+    blobs: running.ctx.blobs,
     makeTransport() {
       const t = new ControlledTransport(createFetchTransport(url));
       transports.push(t);
