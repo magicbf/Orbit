@@ -55,7 +55,7 @@ export interface Message {
   body: string;
   at: number;
   cursor: string;
-  status: 'received' | 'queued' | 'sent' | 'failed';
+  status: 'received' | 'queued' | 'sent' | 'read' | 'failed';
   reason?: string;
 }
 
@@ -79,6 +79,8 @@ export interface ClientEvents {
   identityChanged: { username: string };
   requestReceived: { username: string };
   requestChanged: { username: string };
+  read: { conversation: string; ids: string[] };
+  readElsewhere: { username: string; id: string; at: number };
   settingsChanged: Record<string, never>;
   undecryptable: { reason: 'unreadable' | 'unsupported' };
   signedOut: Record<string, never>;

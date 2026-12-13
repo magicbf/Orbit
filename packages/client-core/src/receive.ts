@@ -45,6 +45,7 @@ import {
   type SignedPreKeyRecord,
 } from './state';
 import type { StoreOp } from './types';
+import { currentSettings } from './settings';
 import { repinOps } from './verify';
 
 /** `retry`: the request check could not be made; nothing was written and the envelope must NOT be acknowledged. */
@@ -297,6 +298,19 @@ async function planEnvelope(
     if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
     if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
     return settingsPlan(core, account, content, sender, deviceId, retained, d, now);
+  }
+  if (content.kind === 'read') {
+    if (own) {
+      // An own device's read sync: it names the conversation and comes from a listed device holding the account identity.
+      if (content.conversation === undefined || normalizeUsername(content.conversation) === null) return drop('unsupported');
+      if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+      if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
+      return readSyncPlan(core, content, normalizeUsername(content.conversation) as string, sender, deviceId, retained, d, now);
+    }
+    if (content.conversation !== undefined) return drop('unsupported');
+    // A receipt counts only from a trusted contact under its pin; anything else is acknowledged and dropped.
+    if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop();
+    return readReceiptPlan(core, account, content, sender, deviceId, retained, d, now);
   }
   if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
   if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');
@@ -581,6 +595,77 @@ async function settingsPlan(
     contacts: [],
     after: (c) => c.events.emit('settingsChanged', {}),
   };
+}
+
+type ReadContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'read' }>;
+
+/** The session writes every accepted or ignored `read` keeps (the ratchet advances either way). */
+function readSessionOps(sender: string, deviceId: number, retained: Session[], d: Extract<Decrypted, { kind: 'ok' }>): StoreOp[] {
+  const ops: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) ops.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  return ops;
+}
+
+/** A contact's receipt: marks our outgoing messages it names `read`. Ignored (not stored, not shown) while receipts are off. */
+async function readReceiptPlan(
+  core: Core,
+  account: AccountRecord,
+  content: ReadContent,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps = readSessionOps(sender, deviceId, retained, d);
+  const seenKey = keys.seen(sender, content.id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  if (!currentSettings(account).readReceipts) return silentDrop(sessionOps);
+  const named = new Set(content.ids);
+  const changed: string[] = [];
+  const ops: StoreOp[] = [...sessionOps, put(seenKey, { t: now } satisfies SeenRecord)];
+  for (const { value: m } of await listJson<MessageRecord>(core.store, keys.messagePrefix(sender))) {
+    if (m.direction !== 'out' || m.status === 'read' || m.status === 'failed' || !named.has(m.id)) continue;
+    ops.push(put(keys.message(sender, m.at, m.id), { ...m, status: 'read', reason: null } satisfies MessageRecord));
+    changed.push(m.id);
+  }
+  return {
+    outcome: 'stored',
+    ops,
+    contacts: [],
+    after: (c) => {
+      if (changed.length > 0) c.events.emit('read', { conversation: sender, ids: changed });
+    },
+  };
+}
+
+/**
+ * An own device's read sync: reports it and moves the receipt mark forward when the message is known here (so this
+ * device never sends a receipt the other one did). `at` is the message's time if known, else the sync's content time.
+ */
+async function readSyncPlan(
+  core: Core,
+  content: ReadContent,
+  conversation: string,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps = readSessionOps(sender, deviceId, retained, d);
+  const seenKey = keys.seen(sender, content.id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  const id = content.ids[0] as string;
+  const ops: StoreOp[] = [...sessionOps, put(seenKey, { t: now } satisfies SeenRecord)];
+  const contact = await readJson<ContactRecord>(core.store, keys.contact(conversation));
+  const known = (await listJson<MessageRecord>(core.store, keys.messagePrefix(conversation))).map((e) => e.value).find((m) => m.direction === 'in' && m.id === id);
+  const at = known?.at ?? content.t;
+  const contacts: ContactRecord[] = [];
+  if (known !== undefined && contact !== undefined && (contact.receiptedUpTo === undefined || known.at > contact.receiptedUpTo.at)) {
+    contacts.push({ ...contact, receiptedUpTo: { at: known.at, id } });
+  }
+  return { outcome: 'stored', ops, contacts, after: (c) => c.events.emit('readElsewhere', { username: conversation, id, at }) };
 }
 
 type ContactStateContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'contact_state' }>;

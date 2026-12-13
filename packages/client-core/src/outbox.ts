@@ -568,6 +568,7 @@ export class Outbox {
     if (entry.kind === 'profile_key' && account.profileKey === undefined) return this.dropLeg(key, entry, index);
     if (entry.kind === 'contact_state' && entry.contactState === undefined) return this.dropLeg(key, entry, index);
     if (entry.kind === 'settings' && entry.settings === undefined) return this.dropLeg(key, entry, index);
+    if (entry.kind === 'read' && entry.read === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
@@ -649,6 +650,14 @@ export class Outbox {
             ? encodeContent({ id: entry.id, t: entry.at, kind: 'profile_key', key: account.profileKey as string })
             : entry.kind === 'contact_state'
               ? encodeContent({ id: entry.id, t: entry.at, kind: 'contact_state', ...(entry.contactState as NonNullable<OutboxRecord['contactState']>) })
+              : entry.kind === 'read'
+                ? encodeContent({
+                    id: entry.id,
+                    t: entry.read?.upToAt ?? entry.at,
+                    kind: 'read',
+                    ids: (entry.read as NonNullable<OutboxRecord['read']>).ids,
+                    ...(entry.read?.conversation !== undefined ? { conversation: entry.read.conversation } : {}),
+                  })
               : entry.kind === 'settings'
                 ? encodeContent({ id: entry.id, t: entry.at, kind: 'settings', ...(entry.settings as NonNullable<OutboxRecord['settings']>) })
                 : encodeContent({
@@ -727,7 +736,7 @@ export class Outbox {
     const attempts = entry.attempts + 1;
     const nextAttemptAt = this.core.clock.now() + Math.max(retryDelay(attempts), minDelayMs);
     const ops: StoreOp[] = [...extra, put(key, { ...entry, attempts, nextAttemptAt, reason } satisfies OutboxRecord)];
-    const changed = message !== undefined && (message.status !== 'queued' || message.reason !== reason);
+    const changed = message !== undefined && message.status !== 'read' && (message.status !== 'queued' || message.reason !== reason);
     if (changed) ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'queued', reason } satisfies MessageRecord));
     await this.core.store.batch(ops);
     this.note(nextAttemptAt);
@@ -763,10 +772,10 @@ export class Outbox {
     const ops: StoreOp[] = [];
     let sent = false;
     // A profile_key goes to its recipient only: no copy for the own devices.
-    if (!sync && entry.kind !== 'profile_key') {
+    if (!sync && entry.kind !== 'profile_key' && entry.kind !== 'read') {
       // Whether the account has another device is settled by the sync leg itself (spec §4.7, own devices).
       legs.push({ target: account.username, syncTo: entry.to, version: 0, envelopes: [], done: false });
-      if (message !== undefined && message.status !== 'sent') {
+      if (message !== undefined && message.status !== 'sent' && message.status !== 'read') {
         ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'sent', reason: null } satisfies MessageRecord));
         sent = true;
       }
@@ -791,7 +800,7 @@ export class Outbox {
     if (message === undefined && !messageless(entry)) return;
     if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
       // A sync copy, or an entry without a message (nothing to mark failed), is dropped.
-      if (sync || message === undefined) {
+      if (sync || message === undefined || message.status === 'read') {
         await this.dropLeg(key, entry, index);
         return;
       }
@@ -825,7 +834,7 @@ async function pending(store: Store, id: unknown): Promise<{ key: string; entry:
   if (found === undefined) throw new OrbitError('invalid_state');
   const entry = found.value;
   const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-  if (message === undefined || message.direction !== 'out' || message.status === 'sent') throw new OrbitError('invalid_state');
+  if (message === undefined || message.direction !== 'out' || message.status === 'sent' || message.status === 'read') throw new OrbitError('invalid_state');
   return { key: found.key, entry, message };
 }
 
@@ -860,7 +869,7 @@ export async function discardMessage(core: Core, id: string): Promise<void> {
 
 /** Entries that carry no message record: their content is made from the account when the envelopes are. */
 function messageless(entry: OutboxRecord): boolean {
-  return entry.kind === 'backup_key' || entry.kind === 'profile_key' || entry.kind === 'contact_state' || entry.kind === 'settings';
+  return entry.kind === 'backup_key' || entry.kind === 'profile_key' || entry.kind === 'contact_state' || entry.kind === 'settings' || entry.kind === 'read';
 }
 
 /**

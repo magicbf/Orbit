@@ -16,6 +16,7 @@ import { acceptRequest, blockContact, blockedNames, deleteRequest, listRequests,
 import { ensureProfileKey } from './profile';
 import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
+import { markRead } from './receipts';
 import { getSettings, setSettings } from './settings';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -108,6 +109,8 @@ export interface OrbitClient {
    * `invalid_request` (before any request) or `not_signed_in`.
    */
   send(username: string, text: string): Promise<{ id: string }>;
+  /** Marks the incoming messages of a conversation up to `upTo` as read: a receipt to the contact (when on and trusted) and a sync to the own devices. */
+  markRead(username: string, upTo: { id: string; at: number }): Promise<void>;
   /**
    * Puts a `failed` outgoing message back to `queued` (a `sent` event reports it) and delivers it again at once,
    * re-sending its stored envelopes (unless a `429` pause of the outbox is still running, which delays it). Rejects with `invalid_state` for a message in any other state or an unknown id.
@@ -451,6 +454,13 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       const sent = await serial(() => enqueueMessage(core, v.to, v.text));
       outbox.wake();
       return sent;
+    },
+    markRead: async (username, upTo) => {
+      try {
+        await serial(() => markRead(core, username, upTo));
+      } finally {
+        outbox.wake();
+      }
     },
     retry: async (id) => {
       await serial(() => retryMessage(core, id));

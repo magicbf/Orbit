@@ -134,6 +134,8 @@ export interface ContactRecord {
   requestCount?: number;
   /** A `profile_key` with our profile key was queued to this contact. */
   profileKeySent?: boolean;
+  /** Incoming messages up to this one are covered by a read receipt (sent, or skipped while receipts were off). */
+  receiptedUpTo?: { at: number; id: string };
 }
 
 export interface MessageRecord {
@@ -170,11 +172,13 @@ export interface OutboxRecord {
   at: number;
   to: string;
   /** Absent for a text message. A `backup_key` entry has no message and only own-device sync legs. */
-  kind?: 'text' | 'backup_key' | 'profile_key' | 'contact_state' | 'settings';
+  kind?: 'text' | 'backup_key' | 'profile_key' | 'contact_state' | 'settings' | 'read';
   /** Only a `contact_state` entry: the decision it hands to the own devices (nothing secret). */
   contactState?: { username: string; identityKey: string; state: 'trusted' | 'blocked' | 'deleted'; verified: boolean };
   /** Only a `settings` entry: the switches it hands to the own devices. */
   settings?: { readReceipts: boolean; typing: boolean };
+  /** Only a `read` entry: the message ids it covers; `conversation` and `upToAt` only for the own-device sync. */
+  read?: { ids: string[]; conversation?: string; upToAt?: number };
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;
