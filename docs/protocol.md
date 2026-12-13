@@ -1179,7 +1179,7 @@ Three more kinds carry no message text (`packages/protocol/src/content.ts`); the
 | `profile_key` | `key`: 32 bytes, unpadded base64url | The sender's profile key (§10.10). From a contact it is stored on the contact record; from an own listed device it replaces the account's key (a rotation). |
 | `contact_state` | `username` (normalised), `identityKey` (32 bytes, base64url), `state` (`trusted`, `blocked` or `deleted`), `verified` (boolean) | A decision about one contact for one identity key, for the sender's own other devices (§10.13). |
 
-None of the three is shown as a message or conversation; a `profile_key` from a name in `request` state is stored but
+Three more kinds (plan 08) are listed in §10.17. None of the first three is shown as a message or conversation; a `profile_key` from a name in `request` state is stored but
 does not accept the request.
 
 **Padding.** The JSON text is encoded as UTF-8, then one `0x80` byte, then `0x00` bytes up to the next multiple of 256
@@ -1771,6 +1771,32 @@ new fields absent. The link payload's `contacts` have the same shape.
   stored as such.
 - **Pending.** The backup is marked pending (and the debounced upload scheduled) by a change of what it carries: a pin,
   a state, a verification, a contact's or the own profile key, and a rotation finishing.
+
+### 10.17 Read receipts, typing and privacy switches (plan 08)
+
+Three content kinds ride in the same encrypted envelopes; none is a message and none is shown in history.
+
+| `kind` | Fields | Meaning |
+|---|---|---|
+| `read` | `ids`: 1 to 100 content ids (22-char base64url); optional `conversation` (normalised name) | Without `conversation`: a receipt, the sender has read these messages of ours. With `conversation`: an own-device sync, "this conversation is read up to the named message". `t` is the time of the newest covered message. |
+| `typing` | none | The sender is typing. Sent with `ephemeral: true` (§8.2), so the server keeps it 10 s (`LIMITS.ephemeralTtlMs`). |
+| `settings` | `readReceipts`, `typing` (booleans) | The sender's two switches, for its own other devices only. |
+
+- **Who counts.** A receipt or a typing signal is sent only to a `trusted` contact and accepted only from a `trusted`
+  contact under its pin; one from a request, a blocked or an unpinned name is acknowledged and dropped. `settings` and
+  the own-device `read` are accepted only from a listed own device holding the account identity.
+- **Switches.** Both default to on and are carried by `settings` (last write wins) and by backup v4 (v1 to v3 restore
+  with both on). With read receipts off none is sent and an incoming one is ignored (not stored, not shown); typing off
+  is the same for typing. The own-device `read` sync is sent whatever the switch says.
+- **Receipts** go through the outbox like a message (stored, retried, sealed when the contact's profile key is held). A
+  receipt is never sent twice for a message and never covers one older than one already covered. A message marked
+  `read` never goes back to `sent`, whatever the order of arrival.
+- **Typing** never enters the outbox or history and is never retried. It is sent at most once per 5 000 ms per
+  conversation, and only when a session with every listed device of the contact exists (no bundle fetch); otherwise
+  nothing is sent. It goes sealed when the profile key is held (a `bad_delivery_token` is not retried) and
+  authenticated otherwise, and is dropped on any failure. A receiver drops a signal whose content time is more than
+  10 000 ms old; this check applies to `typing` only. The ratchet step of a signal that is lost is skipped over by the
+  receiver like any lost message.
 
 ### 10.16 Known limitations (plan 07)
 

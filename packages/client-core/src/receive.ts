@@ -83,6 +83,9 @@ function drop(reason: DropReason): Plan {
 }
 
 /** Acknowledged and dropped without a trace (a blocked name, a forgery, a full request list). */
+/** A receiver drops a typing signal older than this by its content time. */
+const TYPING_MAX_AGE_MS = 10_000;
+
 function silentDrop(ops: StoreOp[] = []): Plan {
   return { outcome: 'dropped', ops, contacts: [], after: nothing };
 }
@@ -311,6 +314,14 @@ async function planEnvelope(
     // A receipt counts only from a trusted contact under its pin; anything else is acknowledged and dropped.
     if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop();
     return readReceiptPlan(core, account, content, sender, deviceId, retained, d, now);
+  }
+  if (content.kind === 'typing') {
+    if (own) return drop('unsupported');
+    // Never stored: the ratchet moves, and a fresh signal from a trusted contact under its pin is reported.
+    const sessionOps = readSessionOps(sender, deviceId, retained, d);
+    if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop(sessionOps);
+    if (!currentSettings(account).typing || now - content.t > TYPING_MAX_AGE_MS) return silentDrop(sessionOps);
+    return { outcome: 'dropped', ops: sessionOps, contacts: [], after: (c) => c.events.emit('typing', { username: sender }) };
   }
   if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
   if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');

@@ -41,6 +41,7 @@ export type FakeMethod =
   | 'stop'
   | 'send'
   | 'markRead'
+  | 'typing'
   | 'retry'
   | 'discard'
   | 'conversations'
@@ -639,6 +640,15 @@ export class FakeClient implements OrbitClient {
 
   async markRead(username: string, upTo: { id: string; at: number }): Promise<void> {
     this.call('markRead', [username, upTo]);
+  }
+
+  async typing(username: string): Promise<void> {
+    this.call('typing', [username]);
+  }
+
+  /** Test control: `username` is typing to us. */
+  receiveTyping(username: string): void {
+    this.emit('typing', { username });
   }
 
   /** Test control: our outgoing messages `ids` of `conversation` become `read`, and `read` is emitted. */

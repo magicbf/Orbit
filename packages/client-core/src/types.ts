@@ -81,6 +81,7 @@ export interface ClientEvents {
   requestChanged: { username: string };
   read: { conversation: string; ids: string[] };
   readElsewhere: { username: string; id: string; at: number };
+  typing: { username: string };
   settingsChanged: Record<string, never>;
   undecryptable: { reason: 'unreadable' | 'unsupported' };
   signedOut: Record<string, never>;

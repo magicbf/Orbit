@@ -17,6 +17,7 @@ import { ensureProfileKey } from './profile';
 import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { markRead } from './receipts';
+import { sendTyping } from './typing';
 import { getSettings, setSettings } from './settings';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
@@ -109,6 +110,11 @@ export interface OrbitClient {
    * `invalid_request` (before any request) or `not_signed_in`.
    */
   send(username: string, text: string): Promise<{ id: string }>;
+  /**
+   * Tells a trusted contact that the user is typing: one ephemeral signal, at most one per 5 000 ms per conversation, only
+   * when a session with every listed device exists. Never rejects for a send failure; does nothing when typing is off.
+   */
+  typing(username: string): Promise<void>;
   /** Marks the incoming messages of a conversation up to `upTo` as read: a receipt to the contact (when on and trusted) and a sync to the own devices. */
   markRead(username: string, upTo: { id: string; at: number }): Promise<void>;
   /**
@@ -455,6 +461,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       outbox.wake();
       return sent;
     },
+    typing: (username) => sendTyping(core, username, serial),
     markRead: async (username, upTo) => {
       try {
         await serial(() => markRead(core, username, upTo));
