@@ -70,6 +70,8 @@ export interface AccountRecord {
   rotationPending?: boolean;
   /** Existing contacts got the profile key once. */
   profileKeyShared?: boolean;
+  /** The privacy switches; absent reads as both on. */
+  settings?: { readReceipts: boolean; typing: boolean };
 }
 
 export interface SignedPreKeyRecord {
@@ -168,9 +170,11 @@ export interface OutboxRecord {
   at: number;
   to: string;
   /** Absent for a text message. A `backup_key` entry has no message and only own-device sync legs. */
-  kind?: 'text' | 'backup_key' | 'profile_key' | 'contact_state';
+  kind?: 'text' | 'backup_key' | 'profile_key' | 'contact_state' | 'settings';
   /** Only a `contact_state` entry: the decision it hands to the own devices (nothing secret). */
   contactState?: { username: string; identityKey: string; state: 'trusted' | 'blocked' | 'deleted'; verified: boolean };
+  /** Only a `settings` entry: the switches it hands to the own devices. */
+  settings?: { readReceipts: boolean; typing: boolean };
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;

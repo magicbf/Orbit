@@ -79,6 +79,7 @@ export interface ClientEvents {
   identityChanged: { username: string };
   requestReceived: { username: string };
   requestChanged: { username: string };
+  settingsChanged: Record<string, never>;
   undecryptable: { reason: 'unreadable' | 'unsupported' };
   signedOut: Record<string, never>;
   replaced: Record<string, never>;

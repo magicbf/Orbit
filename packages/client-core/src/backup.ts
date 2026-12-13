@@ -24,7 +24,7 @@ export interface BackupContact {
 }
 
 export interface BackupContent {
-  v: 3;
+  v: 4;
   /** The 64-byte Ed25519 secret, base64url. */
   identityPrivateKey: string;
   contacts: BackupContact[];
@@ -36,6 +36,8 @@ export interface BackupContent {
   seq: number | null;
   /** v3. This account's own profile key, base64url; absent while a key rotation is pending or no key exists. */
   profileKey?: string;
+  /** v4. The privacy switches; absent (v1 to v3) reads as both on. */
+  settings?: { readReceipts: boolean; typing: boolean };
 }
 
 /** Attempts of one upload when the server's copy moves under it (the first included). */
@@ -126,7 +128,7 @@ export function backupChanges(before: ContactRecord | undefined, after: ContactR
   return project(before) !== project(after);
 }
 
-/** v1, v2 and v3 plaintexts (v1 and v2 with the v3 fields absent); anything else is `bad_response`. Never echoes the content. */
+/** v1 to v4 plaintexts (older ones with the newer fields absent); anything else is `bad_response`. Never echoes the content. */
 export function decodeBackup(plain: Bytes): BackupContent {
   let json: unknown;
   try {
@@ -136,13 +138,18 @@ export function decodeBackup(plain: Bytes): BackupContent {
   }
   if (!isRecord(json) || !keyOfLength(json['identityPrivateKey'], 64)) throw new OrbitError('bad_response');
   const identityPrivateKey = json['identityPrivateKey'];
-  if (json['v'] === 1) return { v: 3, identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
-  if ((json['v'] !== 2 && json['v'] !== 3) || !isUint(json['ownListVersion']) || !isUint(json['seq'])) throw new OrbitError('bad_response');
+  if (json['v'] === 1) return { v: 4, identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
+  if ((json['v'] !== 2 && json['v'] !== 3 && json['v'] !== 4) || !isUint(json['ownListVersion']) || !isUint(json['seq'])) throw new OrbitError('bad_response');
   const contacts = parseBackupContacts(json['contacts']);
-  const content: BackupContent = { v: 3, identityPrivateKey, contacts, ownListVersion: json['ownListVersion'], seq: json['seq'] };
-  if (json['v'] === 3 && json['profileKey'] !== undefined) {
+  const content: BackupContent = { v: 4, identityPrivateKey, contacts, ownListVersion: json['ownListVersion'], seq: json['seq'] };
+  if (json['v'] !== 2 && json['profileKey'] !== undefined) {
     if (!keyOfLength(json['profileKey'], 32)) throw new OrbitError('bad_response');
     content.profileKey = json['profileKey'];
+  }
+  const settings = json['settings'];
+  if (json['v'] === 4 && settings !== undefined) {
+    if (!isRecord(settings) || typeof settings['readReceipts'] !== 'boolean' || typeof settings['typing'] !== 'boolean') throw new OrbitError('bad_response');
+    content.settings = { readReceipts: settings['readReceipts'], typing: settings['typing'] };
   }
   return content;
 }
@@ -156,7 +163,7 @@ export function decodeBackup(plain: Bytes): BackupContent {
  * backup's.
  */
 export function mergeBackup(
-  local: { contacts: ContactRecord[]; ownListVersion: number; profileKey?: string },
+  local: { contacts: ContactRecord[]; ownListVersion: number; profileKey?: string; settings?: { readReceipts: boolean; typing: boolean } },
   remote: BackupContent,
   o: { carryBlocked: boolean } = { carryBlocked: true },
 ): { contactsToAdd: BackupContact[]; content: BackupContent } {
@@ -176,15 +183,17 @@ export function mergeBackup(
   }
   const contacts = [...byName.values()].sort((a, b) => (a.username < b.username ? -1 : a.username > b.username ? 1 : 0));
   const profileKey = local.profileKey ?? remote.profileKey;
+  const settings = local.settings ?? remote.settings;
   return {
     contactsToAdd,
     content: {
-      v: 3,
+      v: 4,
       identityPrivateKey: remote.identityPrivateKey,
       contacts,
       ownListVersion: Math.max(local.ownListVersion, remote.ownListVersion),
       seq: remote.seq,
       ...(profileKey === undefined ? {} : { profileKey }),
+      ...(settings === undefined ? {} : { settings }),
     },
   };
 }
@@ -275,6 +284,7 @@ export async function mergeWithLocal(core: Core, account: AccountRecord, remote:
       ownListVersion: account.ownListVersion ?? 0,
       // A key whose rotation is not finished is not handed on: a device restored with it would not be known to anyone.
       ...(account.profileKey === undefined || account.rotationPending === true ? {} : { profileKey: account.profileKey }),
+      ...(account.settings === undefined ? {} : { settings: account.settings }),
     },
     remote,
     { carryBlocked: false },

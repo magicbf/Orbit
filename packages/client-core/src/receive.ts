@@ -292,6 +292,12 @@ async function planEnvelope(
     if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
     return contactStatePlan(core, account, content, sender, deviceId, retained, d, now);
   }
+  if (content.kind === 'settings') {
+    if (!own) return drop('unsupported');
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
+    return settingsPlan(core, account, content, sender, deviceId, retained, d, now);
+  }
   if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
   if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');
 
@@ -545,6 +551,35 @@ async function backupKeyPlan(
     ],
     contacts: [],
     after: (c) => c.backupChanged?.(),
+  };
+}
+
+type SettingsContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'settings' }>;
+
+/** The privacy switches from another own device: stored as they are, the backup marked, nothing queued (no echo). */
+async function settingsPlan(
+  core: Core,
+  account: AccountRecord,
+  content: SettingsContent,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  const seenKey = keys.seen(sender, content.id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  return {
+    outcome: 'stored',
+    ops: [
+      ...sessionOps,
+      put(keys.account, withBackupDirty(core, { ...account, settings: { readReceipts: content.readReceipts, typing: content.typing } }) satisfies AccountRecord),
+      put(seenKey, { t: now } satisfies SeenRecord),
+    ],
+    contacts: [],
+    after: (c) => c.events.emit('settingsChanged', {}),
   };
 }
 

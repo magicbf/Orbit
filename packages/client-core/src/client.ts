@@ -16,6 +16,7 @@ import { acceptRequest, blockContact, blockedNames, deleteRequest, listRequests,
 import { ensureProfileKey } from './profile';
 import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
+import { getSettings, setSettings } from './settings';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
 import { keys, loadAccount, readJson, requireSignedIn, type AwaitingIdentityRecord, type PendingSignupRecord } from './state';
@@ -179,6 +180,14 @@ export interface OrbitClient {
     safetyCode(username: string): Promise<{ digits: string; formatted: string; qr: Uint8Array; identityKey: string }>;
     verify(username: string, o?: { expectedKey?: string }): Promise<void>;
     unverify(username: string): Promise<void>;
+  };
+  /**
+   * The privacy switches (both on until changed). `set` stores the change, sends it to this account's other devices,
+   * marks the backup pending and emits `settingsChanged` (also emitted when another device's change is applied).
+   */
+  settings: {
+    get(): Promise<{ readReceipts: boolean; typing: boolean }>;
+    set(patch: Partial<{ readReceipts: boolean; typing: boolean }>): Promise<void>;
   };
   /**
    * The account's own device list (the low-level operations plan 06 builds on). Every list read is verified with the
@@ -481,6 +490,16 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         const u = identityName(username);
         try {
           await serial(() => deleteRequest(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+    },
+    settings: {
+      get: () => serial(() => getSettings(core)),
+      set: async (patch) => {
+        try {
+          await serial(() => setSettings(core, patch));
         } finally {
           outbox.wake();
         }

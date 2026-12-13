@@ -24,7 +24,7 @@ function contact(username: string, identityKey: string | null, updatedAt = 5): C
 }
 
 function content(over: Partial<BackupContent> = {}): BackupContent {
-  return { v: 3, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: 1, ...over };
+  return { v: 4, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: 1, ...over };
 }
 
 async function code(p: Promise<unknown>): Promise<string | undefined> {
@@ -75,12 +75,12 @@ describe('codec', () => {
   it('decodes a v2 box with the new fields absent', () => {
     const k = key();
     const plain = utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [{ username: 'alice_1', identityKey: k, updatedAt: 9 }], ownListVersion: 4, seq: 3 }));
-    expect(decodeBackup(plain)).toEqual({ v: 3, identityPrivateKey: IDENTITY, contacts: [{ username: 'alice_1', identityKey: k, updatedAt: 9 }], ownListVersion: 4, seq: 3 });
+    expect(decodeBackup(plain)).toEqual({ v: 4, identityPrivateKey: IDENTITY, contacts: [{ username: 'alice_1', identityKey: k, updatedAt: 9 }], ownListVersion: 4, seq: 3 });
   });
 
   it('decodes v1 with no contacts', () => {
     const plain = utf8(JSON.stringify({ v: 1, identityPrivateKey: IDENTITY }));
-    expect(decodeBackup(plain)).toEqual({ v: 3, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: null });
+    expect(decodeBackup(plain)).toEqual({ v: 4, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: null });
   });
 
   it.each([
@@ -220,7 +220,7 @@ describe('against the server', () => {
     expect(a.backupKey).toBe(toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey));
     const got = await c.core.api.getBackup();
     const decoded = decodeBackup(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup));
-    expect(decoded).toEqual({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 });
+    expect(decoded).toEqual({ v: 4, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 });
   });
 
   it('uploads this device\'s contacts and clears the dirty mark', async () => {
@@ -342,7 +342,7 @@ describe('against the server', () => {
     const a = await account(c);
     const box = encryptBackup(
       fromBase64Url(a.backupKey!),
-      encodeBackup({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 9, seq: 2 }),
+      encodeBackup({ v: 4, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 9, seq: 2 }),
     );
     await c.core.api.putBackup(box, 1);
     await c.store.batch([put(keys.account, { ...a, backupDirty: true })]);
@@ -361,7 +361,7 @@ describe('against the server', () => {
     expect((await c.core.api.getBackup()).version).toBe(1);
   });
 
-  it('a backup written by sign-up before v2 (v1 plaintext) is merged and upgraded to v3', async () => {
+  it('a backup written by sign-up before v2 (v1 plaintext) is merged and upgraded to v4', async () => {
     const c = world.newClient('v1');
     await world.signUp(c);
     const a = await account(c);
@@ -369,7 +369,7 @@ describe('against the server', () => {
     await c.core.api.putBackup(v1, 1);
     await c.store.batch([put(keys.account, { ...a, backupVersion: 2 })]);
     expect(await c.core.queue.run(() => uploadBackup(c.core))).toBe('uploaded');
-    expect((await serverBackup(c)).content.v).toBe(3);
+    expect((await serverBackup(c)).content.v).toBe(4);
   });
 
   it('start() uploads a pending backup', async () => {

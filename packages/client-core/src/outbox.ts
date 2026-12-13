@@ -567,6 +567,7 @@ export class Outbox {
     if (entry.kind === 'backup_key' && account.backupKey === undefined) return this.dropLeg(key, entry, index);
     if (entry.kind === 'profile_key' && account.profileKey === undefined) return this.dropLeg(key, entry, index);
     if (entry.kind === 'contact_state' && entry.contactState === undefined) return this.dropLeg(key, entry, index);
+    if (entry.kind === 'settings' && entry.settings === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
@@ -648,7 +649,9 @@ export class Outbox {
             ? encodeContent({ id: entry.id, t: entry.at, kind: 'profile_key', key: account.profileKey as string })
             : entry.kind === 'contact_state'
               ? encodeContent({ id: entry.id, t: entry.at, kind: 'contact_state', ...(entry.contactState as NonNullable<OutboxRecord['contactState']>) })
-              : encodeContent({
+              : entry.kind === 'settings'
+                ? encodeContent({ id: entry.id, t: entry.at, kind: 'settings', ...(entry.settings as NonNullable<OutboxRecord['settings']>) })
+                : encodeContent({
                 id: entry.id,
                 t: entry.at,
                 kind: 'text',
@@ -857,7 +860,7 @@ export async function discardMessage(core: Core, id: string): Promise<void> {
 
 /** Entries that carry no message record: their content is made from the account when the envelopes are. */
 function messageless(entry: OutboxRecord): boolean {
-  return entry.kind === 'backup_key' || entry.kind === 'profile_key' || entry.kind === 'contact_state';
+  return entry.kind === 'backup_key' || entry.kind === 'profile_key' || entry.kind === 'contact_state' || entry.kind === 'settings';
 }
 
 /**

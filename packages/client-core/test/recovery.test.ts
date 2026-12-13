@@ -139,7 +139,7 @@ describe('recovery R1', () => {
     const got = await old.core.api.getBackup();
     const box = encryptBackup(
       deriveRecoveryKeys(recoveryCode).backupKey,
-      encodeBackup({ v: 3, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1, seq: got.version + 1 }),
+      encodeBackup({ v: 4, identityPrivateKey: strangerAccount.identityPrivateKey, contacts: [], ownListVersion: 1, seq: got.version + 1 }),
     );
     await old.core.api.putBackup(box, got.version);
     const fresh = await awaiting(old);
@@ -153,7 +153,7 @@ describe('recovery R1', () => {
     const got = await old.core.api.getBackup();
     const box = encryptBackup(
       deriveRecoveryKeys(recoveryCode).backupKey,
-      encodeBackup({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 }),
+      encodeBackup({ v: 4, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 }),
     );
     await old.core.api.putBackup(box, got.version);
     const fresh = await awaiting(old);
@@ -428,7 +428,7 @@ describe('recovery R2', () => {
     const a = (await loadAccount(old.store))!;
     const got = await old.core.api.getBackup();
     await old.core.api.putBackup(
-      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 })),
+      encryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, encodeBackup({ v: 4, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 99, seq: got.version + 1 })),
       got.version,
     );
     const c = await fresh(old);

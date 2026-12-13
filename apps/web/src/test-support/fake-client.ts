@@ -858,6 +858,19 @@ export class FakeClient implements OrbitClient {
     },
   };
 
+  private privacy = { readReceipts: true, typing: true };
+
+  readonly settings: OrbitClient['settings'] = {
+    get: async () => ({ ...this.privacy }),
+    set: async (patch) => {
+      this.privacy = {
+        readReceipts: typeof patch.readReceipts === 'boolean' ? patch.readReceipts : this.privacy.readReceipts,
+        typing: typeof patch.typing === 'boolean' ? patch.typing : this.privacy.typing,
+      };
+      this.emit('settingsChanged', {});
+    },
+  };
+
   readonly contacts: OrbitClient['contacts'] = {
     block: async (username) => {
       this.call('contacts.block', [username]);
