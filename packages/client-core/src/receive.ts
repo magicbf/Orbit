@@ -21,6 +21,7 @@ import { TIMING } from './constants';
 import type { Core } from './core';
 import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
+import { photoWipeOps, releaseRequestPhotos } from './photos';
 import { storedIdentity } from './prekeys';
 import { acceptedRecord, lookupStranger, wipeOps, type StrangerVerdict } from './requests';
 import {
@@ -385,6 +386,7 @@ async function planEnvelope(
     for (const prefix of [keys.sessionPrefix(sender), keys.heldPrefix(sender), keys.messagePrefix(sender), `${keys.seenPrefix}${sender}/`]) {
       for (const { key } of await store.list(prefix)) wipe.push(del(key));
     }
+    wipe.push(...(await photoWipeOps(core, sender)));
     const after = plan.after;
     return {
       ...plan,
@@ -473,6 +475,10 @@ async function textPlan(
     at,
     status: own ? 'sent' : 'received',
     reason: null,
+    // A stranger's photo waits for the decision; any other incoming photo is fetched in the background.
+    ...(content.photo === undefined
+      ? {}
+      : { photo: { width: content.photo.width, height: content.photo.height, state: isRequest ? 'request' : 'downloading', ref: content.photo } }),
   };
   const updated: ContactRecord = { ...contact, lastMessage: { at, id: content.id } };
   if (isRequest) updated.requestCount = heldBefore + 1;
@@ -489,6 +495,7 @@ async function textPlan(
     contacts: [updated],
     after: (c) => {
       c.events.emit('message', { message });
+      if (record.photo?.state === 'downloading') c.photos.start(conversation, at, content.id);
       if (isRequest) c.events.emit(heldBefore === 0 ? 'requestReceived' : 'requestChanged', { username: sender });
     },
   };
@@ -764,7 +771,15 @@ async function contactStatePlan(
   if (content.state === 'trusted') {
     if (local.state === 'request') {
       // The deciding device queued our profile key; this one only adopts the decision.
-      return settled([], [{ ...clearVerified(acceptedRecord(local, now)), profileKeySent: true, ...verifiedFields }], requestEvent);
+      const released = await releaseRequestPhotos(core, name);
+      return settled(
+        released.ops,
+        [{ ...clearVerified(acceptedRecord(local, now)), profileKeySent: true, ...verifiedFields }],
+        (c) => {
+          requestEvent(c);
+          released.started();
+        },
+      );
     }
     if (local.state === 'blocked') return settled();
     return settled([], [{ ...clearVerified(local), ...verifiedFields }]);

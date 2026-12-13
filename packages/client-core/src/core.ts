@@ -1,5 +1,6 @@
 import type { Api } from './api';
 import type { Emitter } from './emitter';
+import type { PhotoDownloads } from './photos';
 import type { SerialQueue } from './serial-queue';
 import type { ClientEvents, Clock, Store, Transport } from './types';
 
@@ -12,6 +13,8 @@ export interface Core {
   clock: Clock;
   events: Emitter<ClientEvents>;
   queue: SerialQueue;
+  /** Background downloads of incoming photos. */
+  photos: PhotoDownloads;
   /** Set by the client: the backup became dirty; it schedules the debounced upload while running. */
   backupChanged?: () => void;
   /** Whether the debounce timer of the backup upload is pending (tests count clock timers). */

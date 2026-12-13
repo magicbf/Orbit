@@ -673,6 +673,10 @@ export class FakeClient implements OrbitClient {
     return null;
   }
 
+  async retryPhoto(_id: string): Promise<void> {
+    throw new OrbitError('invalid_state');
+  }
+
   async send(username: string, text: string): Promise<{ id: string }> {
     this.call('send', [username, text]);
     // outbox.ts `validateSend`, then `enqueueMessage`: validation, then the account, then not to oneself.

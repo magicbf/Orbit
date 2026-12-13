@@ -16,7 +16,7 @@ import { acceptRequest, blockContact, blockedNames, deleteRequest, listRequests,
 import { ensureProfileKey } from './profile';
 import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validatePhotoSend, validateSend } from './outbox';
-import { readPhoto } from './photos';
+import { PhotoDownloads, readPhoto, resumePhotos, retryPhoto } from './photos';
 import { markRead } from './receipts';
 import { sendTyping } from './typing';
 import { getSettings, setSettings } from './settings';
@@ -120,6 +120,8 @@ export interface OrbitClient {
   sendPhoto(username: string, photo: { bytes: Uint8Array; width: number; height: number }, caption: string): Promise<{ id: string }>;
   /** The plain JPEG kept for a photo message, or `null` when there is none (not ready). */
   photo(id: string): Promise<Uint8Array | null>;
+  /** A photo that is `failed` gets 3 fresh download tries. `invalid_state` for any other message or an unknown id. */
+  retryPhoto(id: string): Promise<void>;
   /**
    * Tells a trusted contact that the user is typing: one ephemeral signal, at most one per 5 000 ms per conversation, only
    * when a session with every listed device exists. Never rejects for a send failure; does nothing when typing is off.
@@ -285,7 +287,9 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
     clock: o.clock ?? systemClock,
     events: new Emitter<ClientEvents>(),
     queue: new SerialQueue(),
+    photos: undefined as unknown as PhotoDownloads,
   };
+  core.photos = new PhotoDownloads(core);
   const outbox = new Outbox(core);
   const linking = new LinkSession();
 
@@ -387,6 +391,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         await requireSignedIn(store);
         await upkeep(core, true);
         await resumeAccepted(core);
+        await resumePhotos(core);
         await ensureProfileKey(core);
         await flushBackup();
       });
@@ -478,6 +483,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       return sent;
     },
     photo: (id) => readPhoto(store, id),
+    retryPhoto: (id) => serial(() => retryPhoto(core, id)),
     typing: (username) => sendTyping(core, username, serial),
     markRead: async (username, upTo) => {
       try {
