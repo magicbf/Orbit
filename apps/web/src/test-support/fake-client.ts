@@ -42,6 +42,9 @@ export type FakeMethod =
   | 'send'
   | 'markRead'
   | 'typing'
+  | 'sendPhoto'
+  | 'photo'
+  | 'retryPhoto'
   | 'retry'
   | 'discard'
   | 'conversations'
@@ -214,6 +217,8 @@ export class FakeClient implements OrbitClient {
   /** Per conversation, ascending by cursor. */
   private history = new Map<string, Message[]>();
   private seen = new Set<string>();
+  /** The plain JPEG of each photo message. */
+  private photoBytes = new Map<string, Uint8Array>();
   private seq = 0;
   private keySeq = 1000;
   private running = false;
@@ -664,17 +669,63 @@ export class FakeClient implements OrbitClient {
     this.emit('readElsewhere', { username, id, at });
   }
 
-  /** Photos are not simulated yet. */
-  async sendPhoto(_username: string, _photo: { bytes: Uint8Array; width: number; height: number }, _caption: string): Promise<{ id: string }> {
-    throw new OrbitError('invalid_state');
+  async sendPhoto(username: string, photo: { bytes: Uint8Array; width: number; height: number }, caption: string): Promise<{ id: string }> {
+    this.call('sendPhoto', [username, photo, caption]);
+    // Same order as `send`: validation, a blocked name, the account, not to oneself.
+    const to = nameOrInvalid(username);
+    const dim = (n: unknown): boolean => Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= 2048;
+    if (
+      !(photo.bytes instanceof Uint8Array) ||
+      photo.bytes.length < 1 ||
+      photo.bytes.length > 10_485_760 ||
+      !dim(photo.width) ||
+      !dim(photo.height) ||
+      typeof caption !== 'string' ||
+      caption.length > TIMING.maxTextUnits ||
+      !isWellFormed(caption)
+    ) {
+      throw new OrbitError('invalid_request');
+    }
+    if (this.blockedNames.has(to)) throw new OrbitError('invalid_state');
+    const account = this.requireSignedIn();
+    if (to === account.username) throw new OrbitError('invalid_request');
+    this.contact(to);
+    const stored = this.store(to, 'out', caption, this.newId(), 'queued');
+    const m = this.put(to, { ...stored, photo: { width: photo.width, height: photo.height, state: 'ready' } });
+    this.photoBytes.set(m.id, photo.bytes);
+    return { id: m.id };
   }
 
-  async photo(_id: string): Promise<Uint8Array | null> {
-    return null;
+  async photo(id: string): Promise<Uint8Array | null> {
+    this.call('photo', [id]);
+    return this.photoBytes.get(id) ?? null;
   }
 
-  async retryPhoto(_id: string): Promise<void> {
-    throw new OrbitError('invalid_state');
+  async retryPhoto(id: string): Promise<void> {
+    this.call('retryPhoto', [id]);
+    const m = this.find(id);
+    if (m === undefined || m.photo?.state !== 'failed') throw new OrbitError('invalid_state');
+    this.put(m.conversation, { ...m, photo: { ...m.photo, state: 'downloading' } });
+  }
+
+  /** Test control: `username` sends a photo; it is `downloading` until `finishPhoto`. */
+  receivePhoto(username: string, photo: { width: number; height: number }, caption = ''): Message {
+    const u = nameOrInvalid(username);
+    const c = this.contact(u);
+    if (c.identityKey === null) c.identityKey = this.newKey();
+    const stored = this.store(u, 'in', caption, this.newId(), 'received');
+    const m = this.put(u, { ...stored, photo: { ...photo, state: 'downloading' } });
+    this.emit('message', { message: m });
+    return m;
+  }
+
+  /** Test control: the download of photo `id` ends: `bytes` makes it `ready`, `null` makes it `failed`. `photo` is emitted. */
+  finishPhoto(id: string, bytes: Uint8Array | null): void {
+    const m = this.find(id);
+    if (m?.photo === undefined) throw new OrbitError('invalid_state');
+    if (bytes !== null) this.photoBytes.set(id, bytes);
+    this.put(m.conversation, { ...m, photo: { ...m.photo, state: bytes === null ? 'failed' : 'ready' } });
+    this.emit('photo', { conversation: m.conversation, id });
   }
 
   async send(username: string, text: string): Promise<{ id: string }> {

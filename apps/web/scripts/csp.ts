@@ -17,7 +17,7 @@ export function buildCsp(apiBase: string, opts: { frameAncestors: boolean } = { 
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self'",
-    "img-src 'self' data:",
+    "img-src 'self' data: blob:",
     "font-src 'self'",
     `connect-src ${connect}`,
     "object-src 'none'",

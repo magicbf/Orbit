@@ -68,6 +68,8 @@ export interface Session {
    * event for a message it has just queued (README "Events": `sent` reports status changes only).
    */
   send(username: string, text: string): Promise<{ id: string }>;
+  /** `client.sendPhoto`, then the new message is read into the lists, as `send` does. */
+  sendPhoto(username: string, photo: { bytes: Uint8Array; width: number; height: number }, caption: string): Promise<{ id: string }>;
   /** `client.discard`, then the message leaves the lists: client-core emits nothing for a discard. */
   discard(id: string): Promise<void>;
   /** The clock rows and bubbles format times against. */
@@ -166,6 +168,8 @@ interface ListInternals extends MessageList {
   applyRead(ids: readonly string[]): void;
   /** Reads the newest page again and adds what is new. */
   reloadNewest(): Promise<void>;
+  /** Photo `id` changed state (downloaded or failed): its message is read again. */
+  applyPhoto(id: string): void;
   /** True when the id was listed. */
   remove(id: string): boolean;
   newestCursor(): string | undefined;
@@ -265,6 +269,21 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
       const messages = merge(page);
       for (const id of waiting) pendingStatus.delete(id);
       set(snap.loaded ? (messages === snap.messages ? snap : { ...snap, messages }) : { messages, hasMore: page.length === PAGE_SIZE, loaded: true });
+    },
+    applyPhoto: (id) => {
+      const g = generation;
+      void client
+        .messages(username, { limit: PAGE_SIZE })
+        .then((page) => {
+          const fresh = page.find((m) => m.id === id);
+          if (g !== generation || fresh === undefined) return;
+          const i = snap.messages.findIndex((m) => m.id === id);
+          if (i === -1) return;
+          const messages = [...snap.messages];
+          messages[i] = fresh;
+          set({ ...snap, messages });
+        })
+        .catch(() => {});
     },
     remove: (id) => {
       if (!snap.messages.some((m) => m.id === id)) return false;
@@ -505,6 +524,11 @@ export function createSession(deps: SessionDeps): Session {
       dirty.add(e.conversation);
       scheduleRefresh();
     }),
+    client.on('photo', ({ conversation, id }) => {
+      lists.get(conversation)?.applyPhoto(id);
+      dirty.add(conversation);
+      scheduleRefresh();
+    }),
     client.on('read', ({ conversation, ids }) => {
       lists.get(conversation)?.applyRead(ids);
       dirty.add(conversation);
@@ -661,6 +685,15 @@ export function createSession(deps: SessionDeps): Session {
       dirty.add(u);
       scheduleRefresh();
       // The message is queued either way; a failed read-back shows it at the next event or reload.
+      await lists.get(u)?.reloadNewest().catch(() => {});
+      return sent;
+    },
+
+    async sendPhoto(username, photo, caption) {
+      const sent = await client.sendPhoto(username, photo, caption);
+      const u = nameOf(username);
+      dirty.add(u);
+      scheduleRefresh();
       await lists.get(u)?.reloadNewest().catch(() => {});
       return sent;
     },
