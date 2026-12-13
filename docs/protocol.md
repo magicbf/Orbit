@@ -865,7 +865,9 @@ codes beyond `invalid_credentials` (a bad token on a Bearer route) and `internal
 
 `ephemeral` (only the value `true`; `false` or any other value is `invalid_request`) makes the server store the envelopes
 with a lifetime of `LIMITS.ephemeralTtlMs` (10 000 ms) instead of `LIMITS.envelopeTtlMs` (30 days). It is delivered at
-once to a connected device; otherwise it is never fetched after that time and the sweeper removes it. Everything else
+once to a connected device; otherwise it is never fetched after that time. Its row carries `ephemeral = true`
+(migration `0005_ephemeral.sql`, with a partial index on `expires_at`), and a sweep of its own deletes expired ephemeral rows
+every 5 000 ms, so one is gone within about 15 s of the send, not at the 60 s sweep. Everything else
 (validation, limits, rate limiting, the sealed route `POST /v1/sealed/messages/:username`) is as for any send.
 
 With 18 routes from plan 02 (§8.2) the server has 21. `:username` is matched case-insensitively on its ASCII
@@ -1796,7 +1798,10 @@ Three content kinds ride in the same encrypted envelopes; none is a message and 
   nothing is sent. It goes sealed when the profile key is held (a `bad_delivery_token` is not retried) and
   authenticated otherwise, and is dropped on any failure. A receiver drops a signal whose content time is more than
   10 000 ms old; this check applies to `typing` only. The ratchet step of a signal that is lost is skipped over by the
-  receiver like any lost message.
+  receiver like any lost message. The cost: each expired signal to a device that stays offline is one skipped ratchet key
+  at the receiver, so more than `MAX_SKIP` (1 000) consecutive expired signals between two delivered envelopes (about
+  83 minutes of typing with no text sent) makes the next text to that device fail with `too_many_skipped`, and the
+  stored session grows by up to 2 000 skipped keys until then.
 
 ### 10.16 Known limitations (plan 07)
 

@@ -109,7 +109,7 @@ describe('sealed routes', () => {
       `SELECT column_name FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = 'envelopes' ORDER BY column_name`,
     );
-    expect(cols.rows.map((r) => r.column_name)).toEqual(['account_id', 'body', 'device_id', 'expires_at', 'id']);
+    expect(cols.rows.map((r) => r.column_name)).toEqual(['account_id', 'body', 'device_id', 'ephemeral', 'expires_at', 'id']);
   });
 
   it('answers a sealed bundle in the authenticated shape and consumes one one-time prekey', async () => {

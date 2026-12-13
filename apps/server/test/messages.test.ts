@@ -1,5 +1,5 @@
 import { Writable } from 'node:stream';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { randomBytes, toBase64Url } from '@orbit/crypto';
 import { LIMITS } from '@orbit/protocol';
@@ -174,7 +174,7 @@ describe('POST /v1/messages/:username', () => {
       const cols = await db.pool.query(
         `SELECT column_name FROM information_schema.columns WHERE table_name = 'envelopes' ORDER BY column_name`,
       );
-      expect(cols.rows.map((r) => r.column_name)).toEqual(['account_id', 'body', 'device_id', 'expires_at', 'id']);
+      expect(cols.rows.map((r) => r.column_name)).toEqual(['account_id', 'body', 'device_id', 'ephemeral', 'expires_at', 'id']);
 
       // What each device would be handed.
       expect((await fetchEnvelopes(db.pool, bobId, 1, 0, 10, 0)).map((e) => e.body)).toEqual([e1]);
@@ -204,6 +204,22 @@ describe('POST /v1/messages/:username', () => {
       expect(await fetchEnvelopes(db.pool, bobId, 1, 0, 10, clock.now())).toEqual([]);
       expect(await sweepExpiredEnvelopes(db.pool, clock.now())).toBe(2);
       expect(await count()).toBe(0);
+    });
+
+    it('removes an ephemeral envelope within seconds (a 5 s sweep of its own), and leaves a normal one', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        const { c, clock, ta } = await pair();
+        expect((await c.post('/v1/messages/bob_61', { ...msgs(2, [[1, env()], [2, env()]]), ephemeral: true }, ta)).status).toBe(204);
+        expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
+        expect(await count()).toBe(4);
+        clock.advance(10_001);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(async () => expect(await count()).toBe(2));
+        expect((await db.pool.query('SELECT ephemeral FROM envelopes')).rows).toEqual([{ ephemeral: false }, { ephemeral: false }]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it.each([false, 'yes'])('rejects ephemeral %j as invalid_request', async (ephemeral) => {

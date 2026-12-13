@@ -14,7 +14,7 @@ import { createContext, type AppContext, type AppDeps } from './context';
 import type { Pool } from './db';
 import { ApiError } from './errors';
 import { BusyError, HasherUnavailableError } from './hasher';
-import { sweepExpiredEnvelopes } from './queue';
+import { sweepExpiredEnvelopes, sweepExpiredEphemeralEnvelopes } from './queue';
 import { registerAccountRoutes } from './routes/account';
 import { registerAuthRoutes } from './routes/auth';
 import { registerBackupRoutes } from './routes/backup';
@@ -51,6 +51,8 @@ declare module 'fastify' {
 const BODY_LIMIT = 65536;
 const MAX_PARAM_LENGTH = 16384;
 const SWEEP_INTERVAL_MS = 60_000;
+/** Typing signals live 10 s, so their expired rows are swept far more often than the rest. */
+const EPHEMERAL_SWEEP_INTERVAL_MS = 5_000;
 const WS_MAX_PAYLOAD = 8192;
 /** How long a closing socket may wait for the peer's close frame before it is destroyed. */
 const WS_CLOSE_TIMEOUT_MS = 5000;
@@ -234,6 +236,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
   }, SWEEP_INTERVAL_MS);
   envelopeSweeper.unref();
+  const ephemeralSweeper = setInterval(() => {
+    sweepExpiredEphemeralEnvelopes(ctx.pool, ctx.now()).catch((err: unknown) => {
+      app.log.error({ code: safeCode(err) }, 'ephemeral envelope sweep failed');
+    });
+  }, EPHEMERAL_SWEEP_INTERVAL_MS);
+  ephemeralSweeper.unref();
   const linkSweeper = setInterval(() => {
     sweepExpiredLinkRequests(ctx.pool, ctx.now()).catch((err: unknown) => {
       app.log.error({ code: safeCode(err) }, 'link sweep failed');
@@ -255,6 +263,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     clearInterval(unlistedSweeper);
     clearInterval(sweeper);
     clearInterval(envelopeSweeper);
+    clearInterval(ephemeralSweeper);
     clearInterval(linkSweeper);
   });
 
