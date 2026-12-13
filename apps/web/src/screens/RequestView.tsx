@@ -81,9 +81,12 @@ function RequestBody({ username, titleLevel }: { username: string; titleLevel: 1
       <ul className="request-view__messages" aria-label={`Messages from ${username}`}>
         {messages.map((m) => (
           <li key={m.id} className="request-view__message">
-            <p className="request-view__text" dir="auto">
-              {m.body}
-            </p>
+            {m.photo === undefined ? null : <p className="request-view__text">Photo</p>}
+            {m.photo !== undefined && m.body === '' ? null : (
+              <p className="request-view__text" dir="auto">
+                {m.body}
+              </p>
+            )}
             <time className="request-view__time" dateTime={new Date(m.at).toISOString()}>
               {formatTime(m.at, now)}
             </time>

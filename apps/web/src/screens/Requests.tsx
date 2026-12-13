@@ -26,7 +26,7 @@ function RequestRow({ entry, now, open }: { entry: RequestEntry; now: number; op
         </span>
         <span className="chat-row__bottom">
           <span className="chat-row__preview" dir="auto">
-            {last?.body}
+            {last === null ? null : last.body === '' && last.photo !== undefined ? 'Photo' : last.body}
           </span>
           {count > 1 ? <UnreadBadge count={count} noun="messages" /> : null}
         </span>

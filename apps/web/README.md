@@ -38,11 +38,17 @@ Linking and recovery:
   "Read". Receipts go only to accepted contacts, never to requests or blocked names.
 - **Typing.** "typing…" shows under the contact's name in the conversation header for 6 seconds after their last signal,
   and clears when their message arrives. Typing signals go only to accepted contacts you already have a session with.
+- **Photos.** "Attach photo" in the composer (or paste) opens a preview with "Add a caption", "Send" and "Cancel". The photo is
+  redrawn in the browser (upright, longest side at most 2048 px, JPEG, no EXIF or other metadata, transparency on white),
+  encrypted and uploaded; the receiver downloads it in the background and keeps it on the device. A bubble shows
+  "Loading photo…" while it downloads and "Photo didn't load" with "Retry" if it fails; opening it shows the full-screen
+  viewer with "Save" (`orbit-photo-YYYY-MM-DD.jpg`) and "Close". A stranger's photo shows as "Photo" in Requests and is
+  downloaded only after Accept. The chat list previews the caption, or "Photo".
 - **Settings, Privacy.** Two switches, both on by default and kept in step on your own devices: "Send read receipts"
   (when it is off, you don't see when others read your messages either) and "Show typing" (off sends and shows no
   typing). Reading on one of your devices also marks the chat read on the others.
 
-Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): photos and files, groups, disappearing messages, push notifications, native apps,
+Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): other files, video, groups, disappearing messages, push notifications, native apps,
 change password, an emoji picker, search inside messages, display names and avatars (initials only). Their controls are not shown at all.
 Navigation is Chats, Devices and Settings.
 
