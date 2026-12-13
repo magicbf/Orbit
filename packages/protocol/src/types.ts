@@ -95,5 +95,7 @@ export interface LinkRequestsResponse {
 export interface PutLinkBundleRequest { bundle: string }
 export interface LinkBundleResponse { bundle: string }
 
+export interface BlobUploadResponse { id: string }
+
 export interface PutDeliveryTokenRequest { token: string }
 export interface IdentityResponse { identityKey: string; deviceList: BundleResponse['deviceList'] }

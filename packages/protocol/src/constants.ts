@@ -31,6 +31,8 @@ export const LIMITS = {
   linkTtlMs: 600_000,
   maxOpenLinkRequests: 5,
   deliveryTokenBytes: 16,
+  maxBlobBytes: 10_485_760,
+  blobTtlMs: 2_592_000_000,
 } as const;
 
 /** WebSocket close codes. */

@@ -1,6 +1,16 @@
-import { normalizeUsername } from './constants';
+import { LIMITS, normalizeUsername } from './constants';
 
 export const CONTENT = { version: 1, maxBodyUnits: 8000, padBucket: 256, idLength: 22 } as const;
+
+/** Points at an encrypted photo blob. `key` and `digest` are 32 bytes, unpadded base64url. */
+export interface PhotoRef {
+  blob: string;
+  key: string;
+  digest: string;
+  size: number;
+  width: number;
+  height: number;
+}
 
 export interface TextContent {
   id: string;
@@ -8,6 +18,7 @@ export interface TextContent {
   kind: 'text';
   body: string;
   syncTo?: string;
+  photo?: PhotoRef;
 }
 
 /** Carries the account backup key to a newly linked device. `key` is 32 bytes, unpadded base64url. */
@@ -73,7 +84,9 @@ export type MessageContent =
   | SettingsContent;
 
 const MAX_READ_IDS = 100;
-const NEW_FIELDS = ['ids', 'conversation', 'readReceipts', 'typing'] as const;
+const NEW_FIELDS = ['ids', 'conversation', 'readReceipts', 'typing', 'photo'] as const;
+const MAX_PHOTO_SIDE = 2048;
+const PHOTO_FIELDS = ['blob', 'key', 'digest', 'size', 'width', 'height'];
 
 const CONTACT_STATES: readonly unknown[] = ['trusted', 'blocked', 'deleted'];
 
@@ -82,6 +95,24 @@ const KEY_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const PAD_MARKER = 0x80;
 // 16 bytes in unpadded base64url: 21 free characters, then one whose low 4 bits are zero.
 const ID_PATTERN = /^[A-Za-z0-9_-]{21}[AQgw]$/;
+
+function isInt(v: unknown, min: number, max: number): boolean {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
+}
+
+function photoProblem(p: unknown): boolean {
+  if (typeof p !== 'object' || p === null || Array.isArray(p)) return true;
+  const o = p as Record<string, unknown>;
+  if (Object.keys(o).some((k) => !PHOTO_FIELDS.includes(k))) return true;
+  return (
+    typeof o.blob !== 'string' || !ID_PATTERN.test(o.blob) ||
+    typeof o.key !== 'string' || !KEY_PATTERN.test(o.key) ||
+    typeof o.digest !== 'string' || !KEY_PATTERN.test(o.digest) ||
+    !isInt(o.size, 1, LIMITS.maxBlobBytes) ||
+    !isInt(o.width, 1, MAX_PHOTO_SIDE) ||
+    !isInt(o.height, 1, MAX_PHOTO_SIDE)
+  );
+}
 
 function isWellFormed(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
@@ -113,6 +144,7 @@ function problem(c: {
   conversation?: unknown;
   readReceipts?: unknown;
   typing?: unknown;
+  photo?: unknown;
 }): string | null {
   if (typeof c.id !== 'string' || c.id.length !== CONTENT.idLength || !ID_PATTERN.test(c.id)) return 'id';
   if (typeof c.t !== 'number' || !Number.isSafeInteger(c.t) || c.t < 0) return 't';
@@ -122,7 +154,7 @@ function problem(c: {
       typing: [],
       settings: ['readReceipts', 'typing'],
     };
-    for (const k of ['body', 'syncTo', 'key', 'username', 'identityKey', 'state', 'verified', 'ids', 'conversation', 'readReceipts', 'typing'] as const) {
+    for (const k of ['body', 'syncTo', 'key', 'username', 'identityKey', 'state', 'verified', 'ids', 'conversation', 'readReceipts', 'typing', 'photo'] as const) {
       if (c[k] !== undefined && !own[c.kind]!.includes(k)) return 'extra';
     }
     if (c.kind === 'read') {
@@ -162,11 +194,12 @@ function problem(c: {
   }
   if (c.kind !== 'text') return 'kind';
   if (c.key !== undefined) return 'key';
-  if (NEW_FIELDS.some((k) => c[k] !== undefined)) return 'extra';
+  if (NEW_FIELDS.some((k) => k !== 'photo' && c[k] !== undefined)) return 'extra';
   if (c.username !== undefined || c.identityKey !== undefined || c.state !== undefined || c.verified !== undefined) {
     return 'extra';
   }
-  if (typeof c.body !== 'string' || c.body.length < 1 || c.body.length > CONTENT.maxBodyUnits || !isWellFormed(c.body)) {
+  if (c.photo !== undefined && photoProblem(c.photo)) return 'photo';
+  if (typeof c.body !== 'string' || c.body.length < (c.photo !== undefined ? 0 : 1) || c.body.length > CONTENT.maxBodyUnits || !isWellFormed(c.body)) {
     return 'body';
   }
   if (c.syncTo !== undefined && (typeof c.syncTo !== 'string' || normalizeUsername(c.syncTo) !== c.syncTo)) {
@@ -198,6 +231,10 @@ export function encodeContent(c: MessageContent): Uint8Array {
   } else {
     wire.body = c.body;
     if (c.syncTo !== undefined) wire.syncTo = c.syncTo;
+    if (c.photo !== undefined) {
+      const { blob, key, digest, size, width, height } = c.photo;
+      wire.photo = { blob, key, digest, size, width, height };
+    }
   }
   const json = new TextEncoder().encode(JSON.stringify(wire));
   const length = Math.ceil((json.length + 1) / CONTENT.padBucket) * CONTENT.padBucket;
@@ -222,7 +259,7 @@ export function decodeContent(bytes: Uint8Array): MessageContent | null {
     if (problem({
         id: o.id, t: o.t, kind: o.kind, body: o.body, syncTo: o.syncTo, key: o.key,
         username: o.username, identityKey: o.identityKey, state: o.state, verified: o.verified,
-        ids: o.ids, conversation: o.conversation, readReceipts: o.readReceipts, typing: o.typing,
+        ids: o.ids, conversation: o.conversation, readReceipts: o.readReceipts, typing: o.typing, photo: o.photo,
       }) !== null
     ) {
       return null;
@@ -258,6 +295,10 @@ export function decodeContent(bytes: Uint8Array): MessageContent | null {
     }
     const out: TextContent = { id: o.id as string, t: o.t as number, kind: 'text', body: o.body as string };
     if (o.syncTo !== undefined) out.syncTo = o.syncTo as string;
+    if (o.photo !== undefined) {
+      const p = o.photo as PhotoRef;
+      out.photo = { blob: p.blob, key: p.key, digest: p.digest, size: p.size, width: p.width, height: p.height };
+    }
     return out;
   } catch {
     return null;

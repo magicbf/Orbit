@@ -93,6 +93,8 @@ describe('LIMITS', () => {
       linkTtlMs: 600000,
       maxOpenLinkRequests: 5,
       deliveryTokenBytes: 16,
+      maxBlobBytes: 10485760,
+      blobTtlMs: 2592000000,
     });
   });
 });
