@@ -143,6 +143,12 @@ describe('loadConfig', () => {
     expect(defaultHashWorkers(64)).toBe(4);
   });
 
+  it('reads ORBIT_WEB_DIR, null when unset or empty', () => {
+    expect(loadConfig(base).webDir).toBeNull();
+    expect(loadConfig({ ...base, ORBIT_WEB_DIR: '' }).webDir).toBeNull();
+    expect(loadConfig({ ...base, ORBIT_WEB_DIR: '/app/web' }).webDir).toBe('/app/web');
+  });
+
   it('splits and trims CORS origins', () => {
     const c = loadConfig({ ...base, ORBIT_CORS_ORIGINS: 'https://a.example, https://b.example' });
     expect(c.corsOrigins).toEqual(['https://a.example', 'https://b.example']);

@@ -4,6 +4,7 @@ import { loadConfig } from './config';
 import { createPool } from './db';
 import { createPoolHasher } from './hasher';
 import { migrate } from './migrate';
+import { loadWebApp } from './web';
 
 async function main(): Promise<void> {
   // loadConfig decodes the master key with libsodium, so it must be ready first.
@@ -12,7 +13,8 @@ async function main(): Promise<void> {
   const pool = createPool(config.databaseUrl);
   await migrate(pool);
   const hasher = createPoolHasher({ workers: config.hash.workers, queueMax: config.hash.queueMax });
-  const app = await buildApp({ config, pool, hasher });
+  const web = config.webDir === null ? undefined : await loadWebApp(config.webDir);
+  const app = await buildApp({ config, pool, hasher, ...(web === undefined ? {} : { web }) });
 
   let closing = false;
   const shutdown = (): void => {

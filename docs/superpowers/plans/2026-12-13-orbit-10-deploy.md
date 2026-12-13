@@ -1,5 +1,9 @@
 # Orbit 10: Docker Compose and Deployment Implementation Plan
 
+> **Superseded.** The owner deploys on their web hosting's single-container Docker app, not a VPS with Compose. See the
+> Revision section of the spec. Only Task 1 ran, and its setup script was later removed. The work was built directly from
+> the revised design. This plan is kept for the record.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Run Orbit on one server with three commands. Postgres, the server and Caddy run under Docker Compose, with

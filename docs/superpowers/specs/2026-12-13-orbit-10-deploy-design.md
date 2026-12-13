@@ -1,4 +1,28 @@
-# Orbit 10: Docker Compose and deployment
+# Orbit 10: Deployment
+
+## Revision (2026-12-13): one container on the owner's web hosting
+
+The owner deploys on their existing hostcreators.sk **web hosting**, not a VPS. Its WebAdmin offers a beta "Docker
+kontajner" for a Git app: it builds one Dockerfile from the repository (working folder, Dockerfile path, container port,
+Docker volumes, environment variables), and PostgreSQL 17/18 databases are created in WebAdmin. The host puts its own
+HTTPS proxy in front. That replaces the Compose + Caddy design below:
+
+- **One image, `/Dockerfile`:** builds the whole workspace, builds the web app for the same origin (empty
+  `VITE_ORBIT_API`), and runs the server on port 3000 as the `node` user. Defaults: `ORBIT_WEB_DIR`,
+  `ORBIT_BLOB_DIR=/data/blobs`, `ORBIT_TRUST_PROXY=1`. The owner sets `DATABASE_URL` and `ORBIT_MASTER_KEY`.
+- **The server serves the web app** when `ORBIT_WEB_DIR` is set (`apps/server/src/web.ts`): any GET/HEAD outside
+  `/v1/` that no route matches gets the file or `index.html`, with the `headers.md` headers and cache table. The CSP
+  header is the `<meta>` policy from `index.html` plus `frame-ancestors 'none'`, so the two cannot drift.
+- **No Caddy, no setup script:** the host terminates HTTPS. The master key is made with one `openssl` line.
+- **`deploy/docker-compose.yml`** is only for local testing (the image plus PostgreSQL 17). **`deploy/smoke.sh`** checks a
+  running instance. CI runs both, plus a restart-persistence check and a check that no secret reaches the logs.
+- **Guide:** `docs/deploy.md`, written for the WebAdmin fields.
+- **Known limit:** `ORBIT_TRUST_PROXY=1` trusts one proxy; if the container's external port is reachable directly, client
+  addresses could be faked. The guide says so.
+
+The text below is the original design, kept for the record.
+
+---
 
 ## Intent
 

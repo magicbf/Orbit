@@ -67,3 +67,35 @@ jobs:
             apps/web/playwright-report
           if-no-files-found: ignore
           retention-days: 7
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Local secrets
+        run: |
+          umask 077
+          {
+            echo "POSTGRES_PASSWORD=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            echo "ORBIT_MASTER_KEY=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+          } > .env.local
+      - run: docker compose --env-file .env.local up -d --build --wait
+      - run: ./smoke.sh http://127.0.0.1:3000
+      - name: Data survives a restart
+        run: |
+          c="docker compose --env-file .env.local"
+          $c exec -T db psql -U orbit -d orbit -c "CREATE TABLE keepme(v text); INSERT INTO keepme VALUES ('kept')"
+          $c exec -T app sh -c 'echo kept > /data/blobs/keepme'
+          $c down
+          $c up -d --wait
+          test "$($c exec -T db psql -U orbit -d orbit -tAc 'SELECT v FROM keepme')" = kept
+          test "$($c exec -T app cat /data/blobs/keepme)" = kept
+          ./smoke.sh http://127.0.0.1:3000
+      - name: No secret in the logs
+        run: |
+          set -a; . ./.env.local; set +a
+          ! docker compose --env-file .env.local logs 2>&1 | grep -qF -e "$ORBIT_MASTER_KEY" -e "$POSTGRES_PASSWORD"
+      - if: always()
+        run: docker compose --env-file .env.local down -v

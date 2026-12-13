@@ -15,6 +15,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     masterKey: new Uint8Array(32).fill(7),
     port: 0,
     corsOrigins: [],
+    webDir: null,
     trustProxy: 0,
     powDifficultyBits: 4,
     powTtlMs: 300000,
