@@ -1,5 +1,6 @@
 import {
   decryptAttachment,
+  encryptAttachment,
   decryptPreKeyMessage,
   fromBase64Url,
   openSealedSender,
@@ -10,7 +11,7 @@ import { decodeContent, LIMITS, type MessageContent } from '@orbit/protocol';
 import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
-import { REUPLOAD_AFTER_MS } from '../src/photos';
+import { encryptedSize, REUPLOAD_AFTER_MS, validatePhoto } from '../src/photos';
 import { storedIdentity } from '../src/prekeys';
 import { keys, listJson, loadAccount, newContact, type OneTimePreKeyRecord, type OutboxRecord, type SignedPreKeyRecord } from '../src/state';
 import type { LogEntry } from './helpers/controlled-transport';
@@ -219,22 +220,20 @@ describe('sendPhoto', () => {
     expect(await a.store.snapshot()).toEqual(snapshot);
   });
 
-  it('accepts a photo whose encrypted size is exactly at the limit and not one bucket more', async () => {
-    const { a, b } = await pair();
-    // Find the largest plain length that passes: the check is arithmetic, no encryption.
+  it('the size check is arithmetic: the largest accepted JPEG fits the limit and one byte more is refused', () => {
     let lo = 1;
     let hi = LIMITS.maxBlobBytes;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      const r = await a.client.sendPhoto(b.username, { bytes: new Uint8Array(mid), width: 1, height: 1 }, '').then(
-        () => true,
-        () => false,
-      );
-      if (r) lo = mid;
+      if (encryptedSize(mid) <= LIMITS.maxBlobBytes) lo = mid;
       else hi = mid - 1;
     }
-    expect(lo).toBeGreaterThan(9_000_000);
-    expect(lo).toBeLessThan(LIMITS.maxBlobBytes);
+    expect(encryptedSize(lo)).toBeLessThanOrEqual(LIMITS.maxBlobBytes);
+    expect(encryptedSize(lo + 1)).toBeGreaterThan(LIMITS.maxBlobBytes);
+    expect(() => validatePhoto({ bytes: new Uint8Array(lo), width: 1, height: 1 })).not.toThrow();
+    expect(() => validatePhoto({ bytes: new Uint8Array(lo + 1), width: 1, height: 1 })).toThrow(OrbitError);
+    // Matches the real encryption.
+    expect(encryptAttachment(new Uint8Array(1234)).ciphertext.length).toBe(encryptedSize(1234));
   });
 
   it('retries an upload that fails on the network, with the normal backoff', async () => {
@@ -292,13 +291,10 @@ describe('sendPhoto', () => {
     const [entry] = await outbox(a);
     const oldRef = entry!.photo!.ref!;
     await a.client.stop();
-    // The stored envelopes of the failed attempt belong to the old pointer; a stale upload has none to keep.
+    // The failed attempt left built envelopes carrying the old pointer; only the upload's age is changed.
+    expect(entry!.legs[0]!.envelopes.length).toBeGreaterThan(0);
     const key = keys.outbox(entry!.at, entry!.id);
-    const aged: OutboxRecord = {
-      ...entry!,
-      photo: { ...entry!.photo!, uploadedAt: a.clock.now() - REUPLOAD_AFTER_MS - 1 },
-      legs: entry!.legs.map((l) => ({ ...l, envelopes: [] })),
-    };
+    const aged: OutboxRecord = { ...entry!, photo: { ...entry!.photo!, uploadedAt: a.clock.now() - REUPLOAD_AFTER_MS - 1 } };
     await a.store.seed(key, JSON.stringify(aged));
 
     const again = world.reopen(a);
@@ -308,6 +304,7 @@ describe('sendPhoto', () => {
     const content = await contentOf(b, again, b.username);
     if (content.kind !== 'text') throw new Error('not text');
     expect(content.photo!.blob).not.toBe(oldRef.blob);
+    expect(await world.blobs.get(content.photo!.blob)).not.toBeNull();
   });
 
   it('an upload just under 29 days old is kept', async () => {

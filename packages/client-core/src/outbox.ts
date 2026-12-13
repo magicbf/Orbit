@@ -533,7 +533,9 @@ export class Outbox {
         const now = await readJson<OutboxRecord>(store, key);
         // The entry went meanwhile (discarded): the blob is left to expire.
         if (now?.photo === undefined) return;
-        await store.batch([put(key, { ...now, photo: { ...now.photo, ref, uploadedAt: this.core.clock.now() }, attempts: 0, nextAttemptAt: this.core.clock.now(), reason: null } satisfies OutboxRecord)]);
+        // Stored envelopes (of any leg still to go) carry the old pointer: they are made again with the new one.
+        const legs = now.legs.map((l) => (l.done ? l : { ...l, envelopes: [] }));
+        await store.batch([put(key, { ...now, legs, photo: { ...now.photo, ref, uploadedAt: this.core.clock.now() }, attempts: 0, nextAttemptAt: this.core.clock.now(), reason: null } satisfies OutboxRecord)]);
       });
     } catch {
       // Not recorded: the next attempt uploads again.
@@ -637,11 +639,12 @@ export class Outbox {
       this.note(entry.nextAttemptAt);
       return { kind: 'wait', target };
     }
-    // The photo goes up before the first send, and again when its upload is too old; a leg that already holds its
-    // envelopes (or a sync leg, whose main leg is delivered) keeps the pointer it was made with.
-    if (!sync && entry.photo !== undefined && leg.envelopes.length === 0) {
+    // The photo goes up before the first send, and again when its upload is too old (envelopes made with the old
+    // pointer are dropped when the new one is recorded).
+    if (entry.photo !== undefined) {
       const { ref, uploadedAt } = entry.photo;
-      if (ref === undefined || uploadedAt === undefined || this.core.clock.now() - uploadedAt > REUPLOAD_AFTER_MS) return { kind: 'upload', target };
+      const stale = uploadedAt !== undefined && this.core.clock.now() - uploadedAt > REUPLOAD_AFTER_MS;
+      if ((ref === undefined && !sync) || stale) return { kind: 'upload', target };
     }
     try {
       return await this.prepareLeg(account, key, entry, index, leg, message, input, authOnly);
