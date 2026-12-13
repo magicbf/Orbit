@@ -4,7 +4,7 @@ import { toBase64Url } from '@orbit/crypto';
 import { ConfigError, defaultHashWorkers, loadConfig } from '../src/config';
 
 const key = toBase64Url(new Uint8Array(32).fill(7));
-const base = { DATABASE_URL: 'postgres://u:p@localhost:5432/orbit', ORBIT_MASTER_KEY: key };
+const base = { DATABASE_URL: 'postgres://u:p@localhost:5432/orbit', ORBIT_MASTER_KEY: key, ORBIT_BLOB_DIR: '/var/orbit/blobs' };
 
 describe('loadConfig', () => {
   it('applies defaults for a minimal valid environment', () => {
@@ -34,7 +34,11 @@ describe('loadConfig', () => {
       sealedSendsPerIpPerHour: 600,
       sealedBundlesPerIpPerHour: 120,
       sealedSendsPerRecipientPerHour: 1000,
+      blobUploadsPerAccountPerHour: 60,
+      blobBytesPerAccountPerDay: 524_288_000,
+      blobDownloadsPerIpPerHour: 2000,
     });
+    expect(c.blobs).toEqual({ kind: 'disk', dir: '/var/orbit/blobs' });
     expect(c.queueMaxPerDevice).toBe(5000);
     expect(c.ws).toEqual({ ackWindow: 100, authTimeoutMs: 5000, pingIntervalMs: 30000 });
     expect(c.hash).toEqual({
@@ -194,5 +198,64 @@ describe('loadConfig', () => {
     } catch (e) {
       expect((e as Error).message).not.toContain(bad);
     }
+  });
+});
+
+describe('blob store config', () => {
+  const { ORBIT_BLOB_DIR: _dir, ...noDir } = base;
+  const s3 = {
+    ...noDir,
+    ORBIT_BLOB_STORE: 's3',
+    ORBIT_S3_ENDPOINT: 'https://s3.example.com',
+    ORBIT_S3_BUCKET: 'orbit',
+    ORBIT_S3_ACCESS_KEY_ID: 'AKID',
+    ORBIT_S3_SECRET_ACCESS_KEY: 'secret',
+  };
+
+  it('defaults to disk and reads the limits', () => {
+    expect(loadConfig(base).blobs).toEqual({ kind: 'disk', dir: '/var/orbit/blobs' });
+    const c = loadConfig({
+      ...base,
+      ORBIT_LIMIT_BLOB_UPLOADS_PER_ACCOUNT_PER_HOUR: '1',
+      ORBIT_LIMIT_BLOB_BYTES_PER_ACCOUNT_PER_DAY: '2',
+      ORBIT_LIMIT_BLOB_DOWNLOADS_PER_IP_PER_HOUR: '3',
+    });
+    expect([
+      c.limits.blobUploadsPerAccountPerHour,
+      c.limits.blobBytesPerAccountPerDay,
+      c.limits.blobDownloadsPerIpPerHour,
+    ]).toEqual([1, 2, 3]);
+  });
+
+  it('requires ORBIT_BLOB_DIR for disk', () => {
+    expect(() => loadConfig(noDir)).toThrow(/ORBIT_BLOB_DIR/);
+    expect(() => loadConfig({ ...noDir, ORBIT_BLOB_STORE: 'disk' })).toThrow(ConfigError);
+  });
+
+  it('reads s3 with the default region', () => {
+    expect(loadConfig(s3).blobs).toEqual({
+      kind: 's3',
+      endpoint: 'https://s3.example.com',
+      bucket: 'orbit',
+      region: 'us-east-1',
+      accessKeyId: 'AKID',
+      secretAccessKey: 'secret',
+    });
+    const eu = loadConfig({ ...s3, ORBIT_S3_REGION: 'eu-west-1' }).blobs;
+    expect(eu.kind === 's3' && eu.region).toBe('eu-west-1');
+  });
+
+  it.each(['ORBIT_S3_ENDPOINT', 'ORBIT_S3_BUCKET', 'ORBIT_S3_ACCESS_KEY_ID', 'ORBIT_S3_SECRET_ACCESS_KEY'])(
+    'names %s when it is missing for s3',
+    (name) => {
+      const env: Record<string, string | undefined> = { ...s3 };
+      delete env[name];
+      expect(() => loadConfig(env)).toThrow(ConfigError);
+      expect(() => loadConfig(env)).toThrow(name);
+    },
+  );
+
+  it('rejects an unknown store', () => {
+    expect(() => loadConfig({ ...base, ORBIT_BLOB_STORE: 'ftp' })).toThrow(/ORBIT_BLOB_STORE/);
   });
 });

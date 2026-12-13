@@ -1,3 +1,4 @@
+import { createBlobStore, type BlobStore } from './blobs/store';
 import type { Config } from './config';
 import { Credentials } from './credentials';
 import type { Pool } from './db';
@@ -36,6 +37,7 @@ export interface AppContext {
   sealedBundleIpLimiter: SlidingWindowCounter;
   sealedRecipientLimiter: SlidingWindowCounter;
   notifier: DeliveryNotifier;
+  blobs: BlobStore;
 }
 
 export interface AppDeps {
@@ -45,6 +47,7 @@ export interface AppDeps {
   now?: () => number;
   logStream?: NodeJS.WritableStream;
   notifier?: DeliveryNotifier;
+  blobs?: BlobStore;
 }
 
 const MINUTE_MS = 60_000;
@@ -112,5 +115,6 @@ export function createContext(deps: AppDeps): AppContext {
     sealedBundleIpLimiter: counter(limits.sealedBundlesPerIpPerHour, HOUR_MS),
     sealedRecipientLimiter: counter(limits.sealedSendsPerRecipientPerHour, HOUR_MS),
     notifier: deps.notifier ?? new InProcessNotifier(),
+    blobs: deps.blobs ?? createBlobStore(config.blobs),
   };
 }

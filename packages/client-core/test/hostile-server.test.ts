@@ -52,6 +52,9 @@ beforeAll(async () => {
       sealedSendsPerIpPerHour: unlimited,
       sealedBundlesPerIpPerHour: unlimited,
       sealedSendsPerRecipientPerHour: unlimited,
+      blobUploadsPerAccountPerHour: unlimited,
+      blobBytesPerAccountPerDay: unlimited,
+      blobDownloadsPerIpPerHour: unlimited,
     },
     ws: base.ws,
   });
