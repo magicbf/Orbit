@@ -59,9 +59,17 @@ describe('S3BlobStore', () => {
   const stored = new Map<string, Buffer>();
   const seen: { method: string; url: string; auth: string; sha: string }[] = [];
   let fail = false;
+  let mode: 'normal' | 'hang' | 'redirect' = 'normal';
 
-  const start = async (): Promise<S3BlobStore> => {
+  const start = async (timeoutMs?: number): Promise<S3BlobStore> => {
     server = createServer((req, res) => {
+      if (mode === 'hang') return;
+      if (mode === 'redirect') {
+        res.statusCode = 302;
+        res.setHeader('location', 'http://127.0.0.1:1/elsewhere');
+        res.end();
+        return;
+      }
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
@@ -97,7 +105,7 @@ describe('S3BlobStore', () => {
       region: 'us-east-1',
       accessKeyId: 'AKID',
       secretAccessKey: 'TOP-SECRET-KEY',
-    });
+    }, timeoutMs);
   };
 
   afterEach(async () => {
@@ -105,6 +113,7 @@ describe('S3BlobStore', () => {
     stored.clear();
     seen.length = 0;
     fail = false;
+    mode = 'normal';
   });
 
   it('puts, gets and deletes with signed path-style requests', async () => {
@@ -125,6 +134,20 @@ describe('S3BlobStore', () => {
       expect(r.auth).toMatch(/^AWS4-HMAC-SHA256 Credential=AKID\//);
       expect(r.sha).toMatch(/^[0-9a-f]{64}$/);
     }
+  });
+
+  it('rejects when the store never answers', async () => {
+    const s = await start(200);
+    mode = 'hang';
+    for (const op of [() => s.put(ID, bytes(1)), () => s.get(ID), () => s.delete(ID)]) {
+      await expect(op()).rejects.toThrow();
+    }
+  });
+
+  it('does not follow a redirect', async () => {
+    const s = await start();
+    mode = 'redirect';
+    await expect(s.get(ID)).rejects.toThrow();
   });
 
   it('signs the real body hash, not UNSIGNED-PAYLOAD', async () => {

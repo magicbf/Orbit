@@ -13,6 +13,10 @@ export interface BlobStore {
 /** A 22-char content id (16 bytes in base64url, so the last char has only 4 meaningful bits). */
 const BLOB_ID = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 
+export function isBlobId(id: string): boolean {
+  return BLOB_ID.test(id);
+}
+
 export function assertBlobId(id: string): void {
   if (!BLOB_ID.test(id)) throw new Error('invalid blob id');
 }

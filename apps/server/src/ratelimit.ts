@@ -137,6 +137,19 @@ export class SlidingWindowCounter {
     return Math.max(1, Math.ceil(remainingMs / 1000));
   }
 
+  /**
+   * 0 when `weight` more events fit under `max`, else whole seconds (at least 1) until enough entries
+   * have expired. A weight above `max` never fits; it waits for the whole window.
+   */
+  retryAfterSecondsFor(key: string, weight: number): number {
+    const now = this.opts.now();
+    const list = this.live(key, now) ?? [];
+    const need = list.length + weight - this.opts.max;
+    if (need <= 0) return 0;
+    const blocking = list[Math.min(need, list.length) - 1] ?? now;
+    return Math.max(1, Math.ceil((blocking + this.opts.windowMs - now) / 1000));
+  }
+
   /** Number of keys currently held. */
   size(): number {
     return this.hits.size;

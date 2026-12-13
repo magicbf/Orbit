@@ -7,7 +7,10 @@ type S3Config = Extract<Config['blobs'], { kind: 's3' }>;
 
 /** Path-style S3 client: `<endpoint>/<bucket>/<id>`. Errors carry the status only, never the body. */
 export class S3BlobStore implements BlobStore {
-  constructor(private readonly cfg: S3Config) {}
+  constructor(
+    private readonly cfg: S3Config,
+    private readonly timeoutMs = 30_000,
+  ) {}
 
   private async call(method: string, id: string, body?: Uint8Array): Promise<Response> {
     assertBlobId(id);
@@ -30,7 +33,13 @@ export class S3BlobStore implements BlobStore {
       new Date(),
     );
     // The cast keeps this file compiling under client-core's DOM typings, where a Uint8Array is not a BodyInit.
-    const init: NonNullable<Parameters<typeof fetch>[1]> = { method, headers };
+    // A hung or redirecting store must not hold a request open or lead the signed request elsewhere.
+    const init: NonNullable<Parameters<typeof fetch>[1]> = {
+      method,
+      headers,
+      signal: AbortSignal.timeout(this.timeoutMs),
+      redirect: 'error',
+    };
     if (body) init.body = body as never;
     return fetch(url, init);
   }

@@ -36,6 +36,10 @@ export interface AppContext {
   sealedSendIpLimiter: SlidingWindowCounter;
   sealedBundleIpLimiter: SlidingWindowCounter;
   sealedRecipientLimiter: SlidingWindowCounter;
+  blobUploadLimiter: SlidingWindowCounter;
+  /** Upload volume per account per day, in whole MiB. */
+  blobBytesLimiter: SlidingWindowCounter;
+  blobDownloadLimiter: SlidingWindowCounter;
   notifier: DeliveryNotifier;
   blobs: BlobStore;
 }
@@ -50,6 +54,7 @@ export interface AppDeps {
   blobs?: BlobStore;
 }
 
+const MIB = 1024 * 1024;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -114,6 +119,9 @@ export function createContext(deps: AppDeps): AppContext {
     sealedSendIpLimiter: counter(limits.sealedSendsPerIpPerHour, HOUR_MS),
     sealedBundleIpLimiter: counter(limits.sealedBundlesPerIpPerHour, HOUR_MS),
     sealedRecipientLimiter: counter(limits.sealedSendsPerRecipientPerHour, HOUR_MS),
+    blobUploadLimiter: counter(limits.blobUploadsPerAccountPerHour, HOUR_MS),
+    blobBytesLimiter: counter(Math.max(1, Math.floor(limits.blobBytesPerAccountPerDay / MIB)), DAY_MS),
+    blobDownloadLimiter: counter(limits.blobDownloadsPerIpPerHour, HOUR_MS),
     notifier: deps.notifier ?? new InProcessNotifier(),
     blobs: deps.blobs ?? createBlobStore(config.blobs),
   };

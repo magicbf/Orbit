@@ -1147,6 +1147,30 @@ envelopes or bodies, and close reasons are fixed words.
     handshake timeout, so a burst of failed authentications can briefly exhaust the caps for that IP prefix (8) or
     for everyone (256).
 
+### 9.11 Blobs (plan 09)
+
+Photos travel as encrypted blobs the server stores without knowing what they are.
+
+| Route | Auth | Body | Reply |
+|---|---|---|---|
+| `POST /v1/blobs` | device token | raw bytes, `Content-Type: application/octet-stream` | `200 { "id": "<22-char content id>" }` |
+| `GET /v1/blobs/:id` | none | none | `200` raw bytes (`Content-Type: application/octet-stream`, `Cache-Control: no-store`), or `404 { "error": "not_found" }` |
+
+- An upload without a valid token is `401 invalid_credentials`. An empty body, or any other content type, is
+  `400 invalid_request`; a body over 10 485 760 bytes (`LIMITS.maxBlobBytes`) is `413 too_large`. The server picks the id
+  (16 random bytes, unpadded base64url).
+- `GET` takes no token and ignores an `Authorization` header: the id is the capability and the bytes are ciphertext. A
+  malformed, unknown or expired id is the same `404`.
+- A blob lives 30 days (2 592 000 000 ms, `LIMITS.blobTtlMs`) from upload on the server clock. A one-minute sweep deletes
+  expired blobs from the store and then their rows; a blob the store fails to delete keeps its row and is retried.
+- The `blobs` table holds `id`, `size` and `expires_at` only: no account and no address. The bytes live in the blob store
+  (`ORBIT_BLOB_STORE`: `disk` under `ORBIT_BLOB_DIR`, or `s3`; every S3 call has a 30 s timeout and follows no redirect).
+- Limits, each `429 rate_limited` with `Retry-After`: 60 uploads an hour per account
+  (`ORBIT_LIMIT_BLOB_UPLOADS_PER_ACCOUNT_PER_HOUR`); 524 288 000 bytes a day per account
+  (`ORBIT_LIMIT_BLOB_BYTES_PER_ACCOUNT_PER_DAY`, counted in whole MiB, rounded up per upload); 2 000 downloads an hour per
+  IP prefix (`ORBIT_LIMIT_BLOB_DOWNLOADS_PER_IP_PER_HOUR`).
+- A store failure is `500 internal`; only the error code is logged, never the id, bytes or store text.
+
 ## 10. Client behaviour (plan 04)
 
 This section describes `packages/client-core` (`@orbit/client-core`) and `packages/protocol/src/content.ts`: what the
