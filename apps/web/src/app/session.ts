@@ -162,6 +162,8 @@ interface ListInternals extends MessageList {
   readonly username: string;
   add(m: Message): void;
   applySent(e: SentEvent): void;
+  /** Our messages `ids` were read: they show "Read" (never goes back). */
+  applyRead(ids: readonly string[]): void;
   /** Reads the newest page again and adds what is new. */
   reloadNewest(): Promise<void>;
   /** True when the id was listed. */
@@ -238,10 +240,17 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
         void list.reloadNewest().catch(() => {});
         return;
       }
-      if (current.status === e.status && current.reason === e.reason) return;
+      if (current.status === 'read' || (current.status === e.status && current.reason === e.reason)) return;
       const messages = [...snap.messages];
       messages[i] = withStatus(current, e.status, e.reason);
       set({ ...snap, messages });
+    },
+    applyRead: (ids) => {
+      const wanted = new Set(ids);
+      const missing = ids.some((id) => !snap.messages.some((m) => m.id === id));
+      const messages = snap.messages.map((m) => (wanted.has(m.id) && m.direction === 'out' && m.status !== 'read' ? withStatus(m, 'read', undefined) : m));
+      if (messages.some((m, i) => m !== snap.messages[i])) set({ ...snap, messages });
+      if (missing) void list.reloadNewest().catch(() => {});
     },
     reloadNewest: async () => {
       const g = generation;
@@ -444,7 +453,35 @@ export function createSession(deps: SessionDeps): Session {
     if (previous !== undefined && previous >= newest) return Promise.resolve();
     // Not read from the store yet: `newest` is the newest message known, so it is never behind the stored cursor.
     readCursors.set(u, newest);
+    void sendReceipt(u, previous, newest).catch(() => {});
     return lastRead.set(u, newest);
+  };
+
+  /** Tells client-core the newest incoming message read (receipt to the contact, sync to own devices). */
+  const sendReceipt = async (u: string, after: string | undefined, upTo: string): Promise<void> => {
+    const e = epoch;
+    const listed = lists.get(u)?.getSnapshot();
+    const messages = listed !== undefined && listed.loaded ? listed.messages : await client.messages(u, { limit: SCAN_LIMIT });
+    if (e !== epoch || disposed) return;
+    let newest: Message | undefined;
+    for (const m of messages) if (m.direction === 'in' && m.cursor <= upTo && (newest === undefined || m.cursor > newest.cursor)) newest = m;
+    if (newest === undefined || (after !== undefined && newest.cursor <= after)) return;
+    await client.markRead(u, { id: newest.id, at: newest.at });
+  };
+
+  /** Another own device read up to message `id` (or, unknown here, up to time `at`): the marker moves, never back. */
+  const readElsewhere = async (u: string, id: string, at: number): Promise<void> => {
+    const e = epoch;
+    const messages = await client.messages(u, { limit: SCAN_LIMIT });
+    const previous = await readCursorOf(u);
+    if (e !== epoch || disposed) return;
+    let target = messages.find((m) => m.id === id);
+    if (target === undefined) for (const m of messages) if (m.at <= at && (target === undefined || m.cursor > target.cursor)) target = m;
+    if (target === undefined || (previous !== undefined && previous >= target.cursor)) return;
+    readCursors.set(u, target.cursor);
+    dirty.add(u);
+    scheduleRefresh();
+    await lastRead.set(u, target.cursor);
   };
 
   // ---- client events -----------------------------------------------------------------------
@@ -464,6 +501,12 @@ export function createSession(deps: SessionDeps): Session {
       dirty.add(e.conversation);
       scheduleRefresh();
     }),
+    client.on('read', ({ conversation, ids }) => {
+      lists.get(conversation)?.applyRead(ids);
+      dirty.add(conversation);
+      scheduleRefresh();
+    }),
+    client.on('readElsewhere', ({ username, id, at }) => void readElsewhere(username, id, at).catch(() => {})),
     client.on('connection', ({ state: connection }) => {
       // A connection state means the start went through.
       if (state.startError !== undefined) setState(withoutStartError({ ...state, connection }));

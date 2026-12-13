@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 import { StorageUnreadableError } from '../storage/errors';
 import { BackupSection } from './BackupSection';
 import { BlockedSection } from './BlockedSection';
+import { PrivacySection } from './PrivacySection';
 import { EraseDialog } from '../ui/EraseDialog';
 
 /**
@@ -68,6 +69,8 @@ export function Settings(): JSX.Element {
         <h2 id={`${titleId}-appearance`}>Appearance</h2>
         <AppearanceControls />
       </section>
+
+      <PrivacySection />
 
       <section className="settings__group" aria-labelledby={`${titleId}-account`}>
         <h2 id={`${titleId}-account`}>Account</h2>
