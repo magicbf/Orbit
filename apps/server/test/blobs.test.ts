@@ -30,7 +30,7 @@ class FakeStore implements BlobStore {
     return this.map.get(id) ?? null;
   }
   async delete(id: string): Promise<void> {
-    if (this.failDelete) throw new Error('nope');
+    if (this.failDelete) throw Object.assign(new Error('SECRET-STORE-TEXT'), { code: 'STORE_DELETE' });
     this.map.delete(id);
   }
 }
@@ -219,6 +219,19 @@ describe('blob routes', () => {
     expect(store.map.has(old)).toBe(false);
     expect(store.map.has(fresh)).toBe(true);
     expect((await db.pool.query('SELECT id FROM blobs')).rows.map((r) => r.id)).toEqual([fresh]);
+  });
+
+  it('logs a failed sweep delete with the code only, never the blob id or the store text', async () => {
+    const { app, upload, clock, store } = await setup();
+    const old = (await upload(Buffer.from('old'))).json().id as string;
+    clock.advance(LIMITS.blobTtlMs + 1);
+    store.failDelete = true;
+    expect(await sweepExpiredBlobs(db.pool, store, clock.now(), app.log)).toBe(0);
+    const all = logs.join('');
+    expect(all).toContain('blob delete failed');
+    expect(all).toContain('STORE_DELETE');
+    expect(all).not.toContain(old);
+    expect(all).not.toContain('SECRET-STORE-TEXT');
   });
 
   it('answers 500 internal on a store failure and logs only the code', async () => {

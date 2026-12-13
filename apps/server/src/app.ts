@@ -262,7 +262,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   }, SWEEP_INTERVAL_MS);
   unlistedSweeper.unref();
   const blobSweeper = setInterval(() => {
-    sweepExpiredBlobs(ctx.pool, ctx.blobs, ctx.now()).catch((err: unknown) => {
+    sweepExpiredBlobs(ctx.pool, ctx.blobs, ctx.now(), app.log).catch((err: unknown) => {
       app.log.error({ code: safeCode(err) }, 'blob sweep failed');
     });
   }, SWEEP_INTERVAL_MS);
