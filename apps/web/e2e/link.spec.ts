@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import {
+  acceptRequest,
   linkThroughUi,
   sendThroughUi,
   signInToLinkScreen,
@@ -53,10 +54,14 @@ test('link: a new browser links from a signed-in device and receives later messa
   await expect(a.page.locator('.device-row')).toHaveCount(2);
   await expect(a.page.getByText('Waiting to link')).toHaveCount(0);
 
+  // Cat is a stranger to ann: she writes, ann accepts on this browser, and the conversation is on both.
   await sendThroughUi(c.page, a.account.username, 'hello to both of your browsers');
+  await acceptRequest(a.page, c.account.username);
   await a.page.getByRole('link', { name: 'Chats' }).first().click();
   await row(a.page, c.account.username).click();
   await expect(messages(a.page).getByText('hello to both of your browsers', { exact: true })).toBeVisible();
+  // The accept reaches the linked browser too: the request is gone there and the chat is in its list.
+  await expect(b.getByRole('list', { name: 'Message requests' }).getByRole('link', { name: new RegExp(`^${c.account.username}\\b`) })).toHaveCount(0);
   await row(b, c.account.username).click();
   await expect(messages(b).getByText('hello to both of your browsers', { exact: true })).toBeVisible();
 

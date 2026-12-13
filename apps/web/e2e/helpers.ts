@@ -116,6 +116,17 @@ export async function sendThroughUi(page: Page, peer: string, text: string): Pro
   await expect(page.getByRole('article', { name: /^You, .*/ }).filter({ hasText: text }).first()).toBeVisible();
 }
 
+/**
+ * The recipient's side of a first contact: a stranger's first message arrives as a request, not a chat. Opens the
+ * request from `username` and accepts it; ends on the chat list, where the accepted conversation is now a chat and the request is gone.
+ */
+export async function acceptRequest(page: Page, username: string): Promise<void> {
+  const row = page.getByRole('list', { name: 'Message requests' }).getByRole('link', { name: new RegExp(`^${username}\\b`) });
+  await row.click();
+  await page.getByRole('button', { name: 'Accept' }).click();
+  await expect(row).toHaveCount(0);
+}
+
 /** A bubble with this text, optionally in a given delivery state ("sent", "waiting to send", "failed to send"). */
 export function bubble(page: Page, text: string, state?: string) {
   const own = page.getByRole('article').filter({ hasText: text });
