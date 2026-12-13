@@ -82,10 +82,10 @@ function drop(reason: DropReason): Plan {
   return { outcome: 'dropped', ops: [], contacts: [], after: (core) => core.events.emit('undecryptable', { reason }) };
 }
 
-/** Acknowledged and dropped without a trace (a blocked name, a forgery, a full request list). */
 /** A receiver drops a typing signal older than this by its content time. */
 const TYPING_MAX_AGE_MS = 10_000;
 
+/** Acknowledged and dropped without a trace (a blocked name, a forgery, a full request list). */
 function silentDrop(ops: StoreOp[] = []): Plan {
   return { outcome: 'dropped', ops, contacts: [], after: nothing };
 }
@@ -317,9 +317,11 @@ async function planEnvelope(
   }
   if (content.kind === 'typing') {
     if (own) return drop('unsupported');
+    // The sealed sender name is not authenticated: anything but a trusted contact under its pin is dropped with NO
+    // writes (no session, no prekey spent), or a forged PreKey signal could replace the contact's real session.
+    if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop();
     // Never stored: the ratchet moves, and a fresh signal from a trusted contact under its pin is reported.
     const sessionOps = readSessionOps(sender, deviceId, retained, d);
-    if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop(sessionOps);
     if (!currentSettings(account).typing || now - content.t > TYPING_MAX_AGE_MS) return silentDrop(sessionOps);
     return { outcome: 'dropped', ops: sessionOps, contacts: [], after: (c) => c.events.emit('typing', { username: sender }) };
   }

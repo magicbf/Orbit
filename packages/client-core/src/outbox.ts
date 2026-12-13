@@ -20,6 +20,7 @@ import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
+import { currentSettings } from './settings';
 import { canShareProfileKey, queueProfileKey } from './profile';
 import { acceptedRecord } from './requests';
 import { queueContactState } from './verify';
@@ -572,6 +573,11 @@ export class Outbox {
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
+    // A receipt toward a contact goes only while receipts are on and the contact is trusted and pinned, as when it was
+    // queued; a switch turned off (or a contact blocked or changed) since then drops it unsent. The own sync is exempt.
+    if (entry.kind === 'read' && !sync && (!currentSettings(account).readReceipts || stored?.state !== 'trusted' || stored.identityKey === null)) {
+      return this.dropLeg(key, entry, index);
+    }
     const route = routeFor(stored, sync, authOnly);
 
     // The own account's key is known; a contact's is the pin (absent before the first bundle).
@@ -711,7 +717,7 @@ export class Outbox {
     after: () => void = () => {},
   ): Promise<Step> {
     const ops = [...extra];
-    const changed = message !== undefined && message.reason !== reason;
+    const changed = message !== undefined && message.status !== 'read' && message.reason !== reason;
     if (changed) ops.push(put(keys.message(entry.to, entry.at, entry.id), { ...message, reason } satisfies MessageRecord));
     if (entry.reason !== reason) ops.push(put(key, { ...entry, reason } satisfies OutboxRecord));
     if (ops.length > 0) await this.core.store.batch(ops);

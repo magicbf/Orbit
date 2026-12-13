@@ -69,6 +69,10 @@ async function chat(name: string): Promise<{ a: TestClient; b: TestClient }> {
   await idle(a);
   await idle(b);
   await expect.poll(async () => (await contactOf(a, b.username))?.profileKey !== undefined, WAIT).toBe(true);
+  // The request's own messages are never receipted (spec 5.2); 'three' arrives once the chat is a conversation.
+  await a.client.send(b.username, 'three');
+  await expect.poll(async () => (await msgs(b, a.username)).length, WAIT).toBe(3);
+  await idle(a);
   return { a, b };
 }
 
@@ -90,16 +94,16 @@ async function queueRead(c: TestClient, to: string, ids: string[]): Promise<void
 describe('read receipts', () => {
   it('marks the sender\'s messages read, once, and a second markRead sends nothing', async () => {
     const { a, b } = await chat('rr');
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
     const events: ClientEvents['read'][] = [];
     a.client.on('read', (e) => events.push(e));
     const upTo = await last(b, a.username);
     await b.client.markRead(a.username, upTo);
-    await expect.poll(() => statusOf(a, b.username, 'two'), WAIT).toBe('read');
-    expect(await statusOf(a, b.username, 'one')).toBe('read');
+    await expect.poll(() => statusOf(a, b.username, 'three'), WAIT).toBe('read');
+    expect(await statusOf(a, b.username, 'one')).toBe('sent');
     expect(events).toHaveLength(1);
     expect(events[0]!.conversation).toBe(b.username);
-    expect(events[0]!.ids).toHaveLength(2);
+    expect(events[0]!.ids).toHaveLength(1);
     await idle(b);
     const mark = postsTo(b, a.username);
     await b.client.markRead(a.username, upTo);
@@ -117,7 +121,7 @@ describe('read receipts', () => {
     expect((await outboxOf(b)).filter((e) => e.kind === 'read' && e.to === a.username)).toEqual([]);
     await idle(b);
     expect(postsTo(b, a.username)).toBe(mark);
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
   });
 
   it('with receipts off on the sender, an incoming receipt is ignored', async () => {
@@ -129,12 +133,12 @@ describe('read receipts', () => {
     await b.client.markRead(a.username, await last(b, a.username));
     await idle(b);
     await new Promise((r) => setTimeout(r, 300));
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
     expect(events).toBe(0);
     // Switched on again, the ignored receipt does not come back.
     await a.client.settings.set({ readReceipts: true });
     await new Promise((r) => setTimeout(r, 200));
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
   });
 
   it('off, read, on: nothing is sent for what was read while off', async () => {
@@ -148,29 +152,29 @@ describe('read receipts', () => {
     expect((await outboxOf(b)).filter((e) => e.kind === 'read' && e.to === a.username)).toEqual([]);
     expect(postsTo(b, a.username)).toBe(mark);
     await new Promise((r) => setTimeout(r, 300));
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
     // A newer message read after switching on does get a receipt.
-    await a.client.send(b.username, 'three');
-    await expect.poll(async () => (await msgs(b, a.username)).length, WAIT).toBe(3);
+    await a.client.send(b.username, 'four');
+    await expect.poll(async () => (await msgs(b, a.username)).length, WAIT).toBe(4);
     await b.client.markRead(a.username, await last(b, a.username));
-    await expect.poll(() => statusOf(a, b.username, 'three'), WAIT).toBe('read');
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    await expect.poll(() => statusOf(a, b.username, 'four'), WAIT).toBe('read');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
   });
 
   it('a receipt that arrives while the message is still queued ends as read', async () => {
     const { a, b } = await chat('rq');
     // The server gets the message, the reply is lost: alice keeps it queued.
     a.transport.onRequest((r) => r.method === 'POST' && r.path.includes(`/messages/${b.username}`), 'fail-after', 1);
-    await a.client.send(b.username, 'three');
-    await expect.poll(() => statusOf(a, b.username, 'three'), WAIT).toBe('queued');
-    await expect.poll(async () => (await msgs(b, a.username)).length, WAIT).toBe(3);
+    await a.client.send(b.username, 'four');
+    await expect.poll(() => statusOf(a, b.username, 'four'), WAIT).toBe('queued');
+    await expect.poll(async () => (await msgs(b, a.username)).length, WAIT).toBe(4);
     await b.client.markRead(a.username, await last(b, a.username));
-    await expect.poll(() => statusOf(a, b.username, 'three'), WAIT).toBe('read');
+    await expect.poll(() => statusOf(a, b.username, 'four'), WAIT).toBe('read');
     // The retry now finishes; the message must not go back to sent.
     a.clock.advance(10 * 60_000);
     a.outbox.wake();
     await idle(a);
-    expect(await statusOf(a, b.username, 'three')).toBe('read');
+    expect(await statusOf(a, b.username, 'four')).toBe('read');
   });
 
   it('sends no receipt for a request or a blocked name, and drops a receipt from either', async () => {
@@ -182,7 +186,7 @@ describe('read receipts', () => {
       await b.client.markRead(a.username, await last(b, a.username));
       await idle(b);
       await new Promise((r) => setTimeout(r, 250));
-      expect(await statusOf(a, b.username, 'two')).toBe('sent');
+      expect(await statusOf(a, b.username, 'three')).toBe('sent');
       await b.store.batch([put(keys.contact(a.username), (({ receiptedUpTo: _r, ...rest }) => rest)((await contactOf(b, a.username))!))]);
     }
     // And alice reading a request or blocked name's messages sends it nothing.
@@ -206,6 +210,49 @@ describe('read receipts', () => {
     expect((await msgs(a, c.username)).every((m: Message) => m.status !== 'read')).toBe(true);
   });
 
+  it('accepting a request counts its messages as covered: no receipt follows, on this device or another', async () => {
+    const b = world.newClient('rab', { shareProfileKey: true });
+    const a1 = world.newClient('raa', { shareProfileKey: true });
+    await world.signUp(a1);
+    await world.signUp(b);
+    const a2 = await world.addDevice(a1);
+    await start(a1);
+    await start(a2);
+    await start(b);
+    await b.client.send(a1.username, 'request one');
+    await b.client.send(a1.username, 'request two');
+    await expect.poll(async () => (await msgs(a1, b.username)).length, WAIT).toBe(2);
+    await expect.poll(async () => (await msgs(a2, b.username)).length, WAIT).toBe(2);
+    await idle(b);
+    await a1.client.requests.accept(b.username);
+    await idle(a1);
+    await expect.poll(async () => (await contactOf(a2, b.username))?.state, WAIT).toBe('trusted');
+    await a1.client.markRead(b.username, await last(a1, b.username));
+    await a2.client.markRead(b.username, await last(a2, b.username));
+    await new Promise((r) => setTimeout(r, 250));
+    expect((await outboxOf(a1)).filter((e) => e.kind === 'read' && e.to === b.username)).toEqual([]);
+    expect((await outboxOf(a2)).filter((e) => e.kind === 'read' && e.to === b.username)).toEqual([]);
+    expect((await msgs(b, a1.username)).every((m: Message) => m.status !== 'read')).toBe(true);
+    // A message that arrives after the acceptance is receipted as usual.
+    await b.client.send(a1.username, 'after');
+    await expect.poll(async () => (await msgs(a1, b.username)).length, WAIT).toBe(3);
+    await a1.client.markRead(b.username, await last(a1, b.username));
+    await expect.poll(async () => (await msgs(b, a1.username)).filter((m: Message) => m.status === 'read').length, WAIT).toBe(1);
+  });
+
+  it('a receipt queued while it was unsent is dropped when receipts are switched off before it goes out', async () => {
+    const { a, b } = await chat('rd');
+    b.transport.onRequest((r) => r.method === 'POST' && r.path.includes(`/messages/${a.username}`), 'fail-before', 1);
+    await b.client.markRead(a.username, await last(b, a.username));
+    await expect.poll(async () => (await outboxOf(b)).filter((e) => e.kind === 'read' && e.to === a.username).length, WAIT).toBe(1);
+    await b.client.settings.set({ readReceipts: false });
+    b.clock.advance(10 * 60_000);
+    b.outbox.wake();
+    await expect.poll(async () => (await outboxOf(b)).filter((e) => e.kind === 'read' && e.to === a.username).length, WAIT).toBe(0);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
+  });
+
   it('a receipt naming unknown ids changes nothing', async () => {
     const { a, b } = await chat('ru');
     let events = 0;
@@ -214,7 +261,7 @@ describe('read receipts', () => {
     await idle(b);
     await new Promise((r) => setTimeout(r, 300));
     expect(events).toBe(0);
-    expect(await statusOf(a, b.username, 'two')).toBe('sent');
+    expect(await statusOf(a, b.username, 'three')).toBe('sent');
   });
 });
 

@@ -1,8 +1,10 @@
 import { testConfig } from '@orbit/server/testing/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { keys, listJson, type MessageRecord, type OutboxRecord } from '../src/state';
+import { encodeContent } from '@orbit/protocol';
+import { keys, listJson, loadSessions, type MessageRecord, type OutboxRecord } from '../src/state';
 import type { Message } from '../src/types';
-import { createWorld, type TestClient, type World } from './helpers/world';
+import { newMessageId, RawPeer } from './helpers/raw-peer';
+import { createWorld, receive, type TestClient, type World } from './helpers/world';
 
 const WAIT = { timeout: 15_000, interval: 20 };
 
@@ -177,5 +179,28 @@ describe('typing', () => {
     expect(await outboxOf(a)).toEqual([]);
     await a.client.send(b.username, 'after');
     await expect.poll(async () => (await msgs(b, a.username)).map((m) => m.body), WAIT).toContain('after');
+  });
+
+  it('a forged PreKey typing signal under a trusted name writes nothing and the next real text decrypts', async () => {
+    const { a, b } = await chat('tx');
+    const got = collect(b);
+    const sessionsBefore = JSON.stringify(await loadSessions(b.store, a.username, 1));
+    const otpBefore = JSON.stringify(await listJson(b.store, keys.oneTimePreKeyPrefix));
+    expect(sessionsBefore).not.toBe('undefined');
+    for (let i = 0; i < 4; i++) {
+      const mallory = new RawPeer(a.username, 1, { stranger: true });
+      const forged = mallory.raw(encodeContent({ id: newMessageId(), t: b.clock.now(), kind: 'typing' }), { bundle: await mallory.bundleOf(b.store) });
+      expect(await receive(b, forged, { stranger: true })).toBe('dropped');
+    }
+    expect(JSON.stringify(await loadSessions(b.store, a.username, 1))).toBe(sessionsBefore);
+    expect(JSON.stringify(await listJson(b.store, keys.oneTimePreKeyPrefix))).toBe(otpBefore);
+    expect(got).toEqual([]);
+    await a.client.send(b.username, 'still readable');
+    await expect.poll(async () => (await msgs(b, a.username)).map((m) => m.body), WAIT).toContain('still readable');
+    // A stranger name with no record gets no session either.
+    const stranger = new RawPeer('nobody_here', 1, { stranger: true });
+    const env = stranger.raw(encodeContent({ id: newMessageId(), t: b.clock.now(), kind: 'typing' }), { bundle: await stranger.bundleOf(b.store) });
+    expect(await receive(b, env, { stranger: true })).toBe('dropped');
+    expect(await loadSessions(b.store, 'nobody_here', 1)).toBeUndefined();
   });
 });

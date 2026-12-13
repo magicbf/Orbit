@@ -50,10 +50,16 @@ export async function checkStranger(core: Core, claimed: string, deviceId: numbe
 
 // ---- decisions on requests (spec 6.7) -------------------------------------------------------------
 
-/** The record of an accepted request: trusted, with no request count (the messages stay, now a conversation). */
+/**
+ * The record of an accepted request: trusted, with no request count (the messages stay, now a conversation). The
+ * request's messages count as already covered, so that no read receipt is ever sent for them (spec 5.2).
+ */
 export function acceptedRecord(contact: ContactRecord, now: number): ContactRecord {
   const { requestCount: _count, ...rest } = contact;
-  return { ...rest, state: 'trusted', updatedAt: now };
+  const mark = contact.receiptedUpTo;
+  const newest = contact.lastMessage;
+  const covered = newest !== null && newest !== undefined && (mark === undefined || newest.at > mark.at) ? { receiptedUpTo: { at: newest.at, id: newest.id } } : {};
+  return { ...rest, ...covered, state: 'trusted', updatedAt: now };
 }
 
 /** Open requests with at least one message (a request that holds only a profile key is not shown), newest first. */
