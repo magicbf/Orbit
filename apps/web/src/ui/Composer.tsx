@@ -61,6 +61,8 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
   const busy = useRef(false);
   const hintId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
+  /** Counts `attach` calls: the result of a superseded call (an older, slower redraw) is dropped. */
+  const attachCount = useRef(0);
   const [photo, setPhoto] = useState<{ bytes: Uint8Array; width: number; height: number } | null>(null);
 
   const text = value.trimEnd();
@@ -113,11 +115,13 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
 
   /** A picked or pasted image: redrawn, then shown in the preview sheet. */
   const attach = async (file: Blob): Promise<void> => {
+    const mine = (attachCount.current += 1);
     setError(null);
     try {
-      setPhoto(await redrawPhoto(file));
+      const redrawn = await redrawPhoto(file);
+      if (mine === attachCount.current) setPhoto(redrawn);
     } catch (e) {
-      setError(describePhotoError(e));
+      if (mine === attachCount.current) setError(describePhotoError(e));
     }
   };
 

@@ -223,3 +223,34 @@ export function useTyping(username: string): boolean {
   }, [session, username]);
   return typing;
 }
+
+/**
+ * An object URL for photo `id` once it is `ready`, else null. The bytes are read from the client (never stored in
+ * state longer than the URL needs them); the URL is revoked when the photo changes and on unmount.
+ */
+export function usePhotoUrl(id: string, state: 'downloading' | 'ready' | 'failed' | 'request' | undefined): string | null {
+  const session = useSession();
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (state !== 'ready') {
+      setUrl(null);
+      return;
+    }
+    let made: string | null = null;
+    let cancelled = false;
+    void session.client
+      .photo(id)
+      .then((bytes) => {
+        if (cancelled || bytes === null) return;
+        made = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/jpeg' }));
+        setUrl(made);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (made !== null) URL.revokeObjectURL(made);
+      setUrl(null);
+    };
+  }, [session, id, state]);
+  return url;
+}

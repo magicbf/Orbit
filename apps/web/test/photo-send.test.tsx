@@ -98,3 +98,28 @@ describe('attaching a photo', () => {
     expect(await screen.findByText("This photo can't be opened.")).toBeInTheDocument();
   });
 });
+
+describe('two quick picks', () => {
+  it('an older, slower redraw does not replace the newer photo', async () => {
+    const user = userEvent.setup();
+    await open();
+    const slow: { resolve: (b: unknown) => void }[] = [];
+    vi.stubGlobal('createImageBitmap', vi.fn((f: File) => new Promise((resolve) => slow.push({ resolve: (b) => resolve(b) })).then((b) => ({ ...(b as object), name: f.name }))));
+    let drawn = 0;
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(((cb: BlobCallback) => cb(new Blob([new Uint8Array([0xff, 0xd8, (drawn += 1)])]))) as never);
+    void user.upload(fileInput(), image('first.png'));
+    await act(settle);
+    void user.upload(fileInput(), image('second.png'));
+    await act(settle);
+    expect(slow).toHaveLength(2);
+    await act(async () => slow[1]!.resolve({ width: 20, height: 20, close: () => {} }));
+    await act(settle);
+    expect(drawn).toBe(1);
+    await act(async () => slow[0]!.resolve({ width: 10, height: 10, close: () => {} }));
+    await act(settle);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    const img = screen.getByRole('dialog').querySelector('img')!;
+    expect(img).toHaveAttribute('src', 'blob:test/1');
+    expect(created).toBe(1);
+  });
+});

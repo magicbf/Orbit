@@ -52,7 +52,7 @@ export function ConversationRow({ conversation, now, open }: ConversationRowProp
                   You:{' '}
                 </span>
               ) : null}
-              {last?.body}
+              {last === null ? null : last.body === '' && last.photo !== undefined ? 'Photo' : last.body}
             </span>
           )}
           <UnreadBadge count={unread} />
