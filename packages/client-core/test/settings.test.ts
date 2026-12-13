@@ -44,8 +44,9 @@ describe('settings', () => {
     expect(await c.client.settings.get()).toEqual({ readReceipts: false, typing: true });
     expect(currentSettings((await loadAccount(c.store))!)).toEqual({ readReceipts: false, typing: true });
     expect((await loadAccount(c.store))!.backupDirty).toBe(true);
-    // The restart reads the same value from the store.
-    expect(await c.client.settings.get()).toEqual({ readReceipts: false, typing: true });
+    // The app restarts over the same store.
+    const again = world.reopen(c);
+    expect(await again.client.settings.get()).toEqual({ readReceipts: false, typing: true });
   });
 
   it('a second own device applies the sync, emits settingsChanged and sends nothing back', async () => {
@@ -101,9 +102,18 @@ describe('backup v4 settings', () => {
       const c = world.newClient();
       c.username = old.username;
       const { totp } = await c.client.account.recoverBegin({ username: old.username, recoveryCode });
-      await c.client.account.recoverFinish({ password: 'new-' + old.password, code: world.nextTotp(totp.secret) });
+      c.password = 'new-' + old.password;
+      c.totpSecret = totp.secret;
+      await c.client.account.recoverFinish({ password: c.password, code: world.nextTotp(totp.secret) });
       expect(await c.client.settings.get()).toEqual(settings ?? { readReceipts: true, typing: true });
       expect(fromBase64Url((await loadAccount(c.store))!.identityPrivateKey)).toHaveLength(64);
+      if (settings !== undefined) continue;
+      // An own device's later sync wins over the restored defaults.
+      const b = await world.addDevice(c);
+      await start(c);
+      await start(b);
+      await b.client.settings.set({ readReceipts: false });
+      await expect.poll(async () => (await c.client.settings.get()).readReceipts, WAIT).toBe(false);
     }
   });
 });

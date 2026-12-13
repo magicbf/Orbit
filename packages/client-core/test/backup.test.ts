@@ -86,7 +86,7 @@ describe('codec', () => {
   it.each([
     ['not json', utf8('{')],
     ['not an object', utf8('[]')],
-    ['unknown version', utf8(JSON.stringify({ v: 4, identityPrivateKey: IDENTITY }))],
+    ['unknown version', utf8(JSON.stringify({ v: 5, identityPrivateKey: IDENTITY }))],
     ['no identity', utf8(JSON.stringify({ v: 2, contacts: [], ownListVersion: 0 }))],
     ['short identity', utf8(JSON.stringify({ v: 2, identityPrivateKey: key(), contacts: [], ownListVersion: 0 }))],
     ['no seq', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0 }))],

@@ -35,6 +35,8 @@ export interface LinkPayload {
   contacts: BackupContact[];
   /** The account's profile key, when the approver has registered one: a new device must not replace it. */
   profileKey?: string;
+  /** The account's privacy switches; absent reads as both on. */
+  settings?: { readReceipts: boolean; typing: boolean };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -71,7 +73,20 @@ function decodePayload(plain: Uint8Array): LinkPayload {
   const contacts = parseBackupContacts(json['contacts']);
   const profileKey = json['profileKey'];
   if (profileKey !== undefined && !keyOfLength(profileKey, 32)) throw new OrbitError('bad_response');
-  return { username, identityPrivateKey, backupKey, ownListVersion, backupVersion, contacts, ...(profileKey === undefined ? {} : { profileKey }) };
+  const settings = json['settings'];
+  if (settings !== undefined && (!isRecord(settings) || typeof settings['readReceipts'] !== 'boolean' || typeof settings['typing'] !== 'boolean')) {
+    throw new OrbitError('bad_response');
+  }
+  return {
+    username,
+    identityPrivateKey,
+    backupKey,
+    ownListVersion,
+    backupVersion,
+    contacts,
+    ...(profileKey === undefined ? {} : { profileKey }),
+    ...(isRecord(settings) ? { settings: { readReceipts: settings['readReceipts'] as boolean, typing: settings['typing'] as boolean } } : {}),
+  };
 }
 
 /** The link payload as the new device decodes it (`decodePayload` is its inverse). */
@@ -140,6 +155,7 @@ export class LinkSession {
       ownListVersion: list.version,
       contacts: payload.contacts,
       ...(payload.profileKey === undefined ? {} : { profileKey: payload.profileKey, profileKeyRegistered: true }),
+      ...(payload.settings === undefined ? {} : { settings: payload.settings }),
     });
     this.pending = null;
     // Publishes the list that adds this device; a failure here is resumed by `start()`.

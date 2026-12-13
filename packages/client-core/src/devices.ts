@@ -147,6 +147,7 @@ export async function approveLink(core: Core, code: unknown): Promise<{ deviceId
     ...(account.profileKey !== undefined && account.deliveryTokenRegistered === true && account.rotationPending !== true
       ? { profileKey: account.profileKey }
       : {}),
+    ...(account.settings === undefined ? {} : { settings: account.settings }),
   });
   await core.api.putLinkBundle(match.deviceId, sealLinkBundle(fromBase64Url(match.publicKey), normalized, plaintext));
   return { deviceId: match.deviceId };
