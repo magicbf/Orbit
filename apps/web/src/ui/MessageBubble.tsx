@@ -27,7 +27,7 @@ const PHOTO_MAX_WIDTH = 280;
 function PhotoBlock({ message: m, peer }: { message: Message; peer: string }): JSX.Element {
   const session = useSession();
   const photo = m.photo as NonNullable<Message['photo']>;
-  const url = usePhotoUrl(m.id, photo.state);
+  const url = usePhotoUrl(m, photo.state);
   const [viewing, setViewing] = useState(false);
   const alt = m.direction === 'out' ? 'Your photo' : `Photo from ${peer}`;
   const box = { width: Math.min(photo.width, PHOTO_MAX_WIDTH), aspectRatio: `${photo.width} / ${photo.height}` };
@@ -35,7 +35,7 @@ function PhotoBlock({ message: m, peer }: { message: Message; peer: string }): J
     return (
       <div className="bubble__photo bubble__photo--note" style={box}>
         <span>Photo didn’t load</span>
-        <Button variant="secondary" onClick={() => void session.client.retryPhoto(m.id).catch(() => {})}>
+        <Button variant="secondary" onClick={() => void session.client.retryPhoto(m).catch(() => {})}>
           Retry
         </Button>
       </div>

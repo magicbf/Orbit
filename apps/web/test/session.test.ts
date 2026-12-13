@@ -322,6 +322,21 @@ describe('session', () => {
     expect(t.session.messages('BOB')).toBe(list);
   });
 
+  it('a photo event updates a message that sits in an older loaded page', async () => {
+    const t = setup();
+    const photo = t.client.receivePhoto('bob', { width: 4, height: 4 });
+    t.client.seed('bob', Array.from({ length: 60 }, (_, i) => ({ direction: 'in' as const, body: `m${i}` })));
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await settle();
+    expect(list.getSnapshot().messages.some((m) => m.id === photo.id)).toBe(false);
+    await list.loadEarlier();
+    expect(list.getSnapshot().messages.find((m) => m.id === photo.id)?.photo?.state).toBe('downloading');
+    t.client.finishPhoto(photo.id, new Uint8Array([1]));
+    await settle();
+    expect(list.getSnapshot().messages.find((m) => m.id === photo.id)?.photo?.state).toBe('ready');
+  });
+
   it('snapshot identity is stable between unrelated events', async () => {
     const t = setup();
     t.client.seed('bob', [{ direction: 'in', body: 'hi' }]);

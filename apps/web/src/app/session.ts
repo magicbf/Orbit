@@ -272,8 +272,12 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
     },
     applyPhoto: (id) => {
       const g = generation;
+      const at = snap.messages.findIndex((m) => m.id === id);
+      if (at === -1) return;
+      // The message sits in whatever loaded page holds it: read just the one before its successor (or the newest page).
+      const next = snap.messages[at + 1];
       void client
-        .messages(username, { limit: PAGE_SIZE })
+        .messages(username, next === undefined ? { limit: PAGE_SIZE } : { before: next.cursor, limit: 1 })
         .then((page) => {
           const fresh = page.find((m) => m.id === id);
           if (g !== generation || fresh === undefined) return;

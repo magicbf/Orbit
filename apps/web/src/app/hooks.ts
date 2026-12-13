@@ -225,11 +225,12 @@ export function useTyping(username: string): boolean {
 }
 
 /**
- * An object URL for photo `id` once it is `ready`, else null. The bytes are read from the client (never stored in
+ * An object URL for the photo of message `ref` once it is `ready`, else null. The bytes are read from the client (never stored in
  * state longer than the URL needs them); the URL is revoked when the photo changes and on unmount.
  */
-export function usePhotoUrl(id: string, state: 'downloading' | 'ready' | 'failed' | 'request' | undefined): string | null {
+export function usePhotoUrl(ref: { conversation: string; id: string; direction: 'in' | 'out' }, state: 'downloading' | 'ready' | 'failed' | 'request' | undefined): string | null {
   const session = useSession();
+  const { conversation, id, direction } = ref;
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     if (state !== 'ready') {
@@ -239,7 +240,7 @@ export function usePhotoUrl(id: string, state: 'downloading' | 'ready' | 'failed
     let made: string | null = null;
     let cancelled = false;
     void session.client
-      .photo(id)
+      .photo({ conversation, id, direction })
       .then((bytes) => {
         if (cancelled || bytes === null) return;
         made = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/jpeg' }));
@@ -251,6 +252,6 @@ export function usePhotoUrl(id: string, state: 'downloading' | 'ready' | 'failed
       if (made !== null) URL.revokeObjectURL(made);
       setUrl(null);
     };
-  }, [session, id, state]);
+  }, [session, conversation, id, direction, state]);
   return url;
 }

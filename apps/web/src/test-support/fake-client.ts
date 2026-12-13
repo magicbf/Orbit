@@ -9,6 +9,7 @@ import {
   type Message,
   type OrbitClient,
   type OrbitErrorCode,
+  type PhotoMessageRef,
 } from '@orbit/client-core';
 import { normalizeUsername } from '@orbit/protocol';
 
@@ -160,6 +161,11 @@ export function fakeIdentityKey(n: number): string {
   bytes[0] = n & 0xff;
   bytes[1] = (n >> 8) & 0xff;
   return base64Url(bytes);
+}
+
+/** client-core `keys.photo`: the bytes of a photo belong to its chat and direction. */
+function photoKey(m: PhotoMessageRef): string {
+  return `${m.conversation}/${m.direction}/${m.id}`;
 }
 
 /** client-core `keys.message`: fixed-width time, then the id; string order is time order. */
@@ -692,18 +698,18 @@ export class FakeClient implements OrbitClient {
     this.contact(to);
     const stored = this.store(to, 'out', caption, this.newId(), 'queued');
     const m = this.put(to, { ...stored, photo: { width: photo.width, height: photo.height, state: 'ready' } });
-    this.photoBytes.set(m.id, photo.bytes);
+    this.photoBytes.set(photoKey(m), photo.bytes);
     return { id: m.id };
   }
 
-  async photo(id: string): Promise<Uint8Array | null> {
-    this.call('photo', [id]);
-    return this.photoBytes.get(id) ?? null;
+  async photo(ref: PhotoMessageRef): Promise<Uint8Array | null> {
+    this.call('photo', [ref]);
+    return this.photoBytes.get(photoKey(ref)) ?? null;
   }
 
-  async retryPhoto(id: string): Promise<void> {
-    this.call('retryPhoto', [id]);
-    const m = this.find(id);
+  async retryPhoto(ref: PhotoMessageRef): Promise<void> {
+    this.call('retryPhoto', [ref]);
+    const m = this.history.get(ref.conversation)?.find((x) => x.id === ref.id && x.direction === ref.direction);
     if (m === undefined || m.photo?.state !== 'failed') throw new OrbitError('invalid_state');
     this.put(m.conversation, { ...m, photo: { ...m.photo, state: 'downloading' } });
   }
@@ -723,7 +729,7 @@ export class FakeClient implements OrbitClient {
   finishPhoto(id: string, bytes: Uint8Array | null): void {
     const m = this.find(id);
     if (m?.photo === undefined) throw new OrbitError('invalid_state');
-    if (bytes !== null) this.photoBytes.set(id, bytes);
+    if (bytes !== null) this.photoBytes.set(photoKey(m), bytes);
     this.put(m.conversation, { ...m, photo: { ...m.photo, state: bytes === null ? 'failed' : 'ready' } });
     this.emit('photo', { conversation: m.conversation, id });
   }

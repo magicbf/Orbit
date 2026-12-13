@@ -72,7 +72,7 @@ describe('photo bubble', () => {
     expect(screen.getByText('Photo didn’t load')).toBeInTheDocument();
     const spy = vi.spyOn(w.client, 'retryPhoto').mockResolvedValue();
     await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }));
-    expect(spy).toHaveBeenCalledWith('m1');
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ id: 'm1', conversation: 'bob', direction: 'in' }));
   });
 
   it('a photo event re-renders the bubble: downloading, then an image from a blob URL with the caption under it', async () => {
