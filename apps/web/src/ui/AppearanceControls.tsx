@@ -63,7 +63,7 @@ export function AppearanceControls(): JSX.Element {
   );
 }
 
-function Switch({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange(v: boolean): void }): JSX.Element {
+export function Switch({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange(v: boolean): void }): JSX.Element {
   const id = useId();
   return (
     <div className="switch-row">

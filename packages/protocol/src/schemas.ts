@@ -177,6 +177,7 @@ export const schemas = {
     required: ['deviceListVersion', 'messages'],
     properties: {
       deviceListVersion: version,
+      ephemeral: { const: true },
       messages: {
         type: 'array',
         maxItems: LIMITS.maxMessagesPerSend,

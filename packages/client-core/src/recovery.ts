@@ -65,6 +65,7 @@ export async function storeRestoredAccount(
      */
     profileKey?: string;
     profileKeyRegistered?: boolean;
+    settings?: { readReceipts: boolean; typing: boolean };
   },
 ): Promise<void> {
   const identity = identityFromPrivateKey(fromBase64Url(r.identityPrivateKey));
@@ -87,12 +88,13 @@ export async function storeRestoredAccount(
     // is handed the registered key, so that it never replaces the account's single token.
     deliveryTokenRegistered: r.profileKey !== undefined && r.profileKeyRegistered === true,
     ...(r.profileKey === undefined ? {} : { profileKey: r.profileKey, profileKeyShared: true }),
+    ...(r.settings === undefined ? {} : { settings: r.settings }),
   };
   await core.store.batch([
     put(keys.account, account),
     put(keys.signedPreKey(gen.signed.id), gen.signed),
     ...gen.otps.map((k) => put(keys.oneTimePreKey(k.id), k)),
-    ...restoredContacts({ v: 3, identityPrivateKey: r.identityPrivateKey, contacts: r.contacts, ownListVersion: r.ownListVersion, seq: null }, now, { profileKeySent: r.profileKey !== undefined }).map((c) =>
+    ...restoredContacts({ v: 4, identityPrivateKey: r.identityPrivateKey, contacts: r.contacts, ownListVersion: r.ownListVersion, seq: null }, now, { profileKeySent: r.profileKey !== undefined }).map((c) =>
       put(keys.contact(c.username), c),
     ),
     del(keys.awaitingIdentity),
@@ -132,6 +134,7 @@ export async function restore(core: Core, a: { recoveryCode: string }): Promise<
     ownListVersion: list.version,
     contacts: content.contacts,
     ...(content.profileKey === undefined ? {} : { profileKey: content.profileKey, profileKeyRegistered: false }),
+    ...(content.settings === undefined ? {} : { settings: content.settings }),
   });
   await completeSetup(core);
 }
@@ -190,7 +193,7 @@ export async function newRecoveryCode(core: Core, a: { password: string }): Prom
     // A server must not replay an older backup.
     if (got.version < account.backupVersion) throw new OrbitError('bad_response');
 
-    let remote: BackupContent = { v: 3, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
+    let remote: BackupContent = { v: 4, identityPrivateKey: account.identityPrivateKey, contacts: [], ownListVersion: 0, seq: null };
     if (account.backupKey !== undefined) {
       try {
         remote = decodeBackup(decryptBackup(fromBase64Url(account.backupKey), got.backup));
@@ -379,6 +382,7 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
       contacts: local,
       ownListVersion: Math.max(account?.ownListVersion ?? 0, listVersion),
       ...(account?.profileKey === undefined || account.rotationPending === true ? {} : { profileKey: account.profileKey }),
+      ...(account?.settings === undefined ? {} : { settings: account.settings }),
     },
     r.backup,
   );
@@ -430,6 +434,7 @@ export async function recoverFinish(core: Core, a: { password: string; code: str
           ? {}
           : { profileKey: r.backup.profileKey, profileKeyShared: true }),
       deliveryTokenRegistered: false,
+      ...(merged.content.settings === undefined ? {} : { settings: merged.content.settings }),
     };
     const ops = [
       put(keys.account, next),

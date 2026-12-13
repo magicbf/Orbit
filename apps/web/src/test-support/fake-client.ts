@@ -40,6 +40,8 @@ export type FakeMethod =
   | 'start'
   | 'stop'
   | 'send'
+  | 'markRead'
+  | 'typing'
   | 'retry'
   | 'discard'
   | 'conversations'
@@ -636,6 +638,32 @@ export class FakeClient implements OrbitClient {
     this.halt();
   }
 
+  async markRead(username: string, upTo: { id: string; at: number }): Promise<void> {
+    this.call('markRead', [username, upTo]);
+  }
+
+  async typing(username: string): Promise<void> {
+    this.call('typing', [username]);
+  }
+
+  /** Test control: `username` is typing to us. */
+  receiveTyping(username: string): void {
+    this.emit('typing', { username });
+  }
+
+  /** Test control: our outgoing messages `ids` of `conversation` become `read`, and `read` is emitted. */
+  receiveRead(conversation: string, ids: string[]): void {
+    for (const m of this.history.get(conversation) ?? []) {
+      if (m.direction === 'out' && ids.includes(m.id)) this.put(conversation, withReason(m, 'read', undefined));
+    }
+    this.emit('read', { conversation, ids });
+  }
+
+  /** Test control: another own device read `username`'s conversation up to message `id` (time `at`). */
+  readOnOtherDevice(username: string, id: string, at: number): void {
+    this.emit('readElsewhere', { username, id, at });
+  }
+
   async send(username: string, text: string): Promise<{ id: string }> {
     this.call('send', [username, text]);
     // outbox.ts `validateSend`, then `enqueueMessage`: validation, then the account, then not to oneself.
@@ -681,7 +709,7 @@ export class FakeClient implements OrbitClient {
     this.call('discard', [id]);
     // outbox.ts `discardMessage`: a `queued` or `failed` outgoing message goes, silently; anything else is refused.
     const m = this.find(id);
-    if (m === undefined || m.direction !== 'out' || m.status === 'sent') throw new OrbitError('invalid_state');
+    if (m === undefined || m.direction !== 'out' || m.status === 'sent' || m.status === 'read') throw new OrbitError('invalid_state');
     this.history.set(
       m.conversation,
       (this.history.get(m.conversation) ?? []).filter((x) => x.id !== id),
@@ -855,6 +883,19 @@ export class FakeClient implements OrbitClient {
       const u = nameOrInvalid(username);
       if (!this.requestBox.delete(u)) throw new OrbitError('invalid_state');
       this.emit('requestChanged', { username: u });
+    },
+  };
+
+  private privacy = { readReceipts: true, typing: true };
+
+  readonly settings: OrbitClient['settings'] = {
+    get: async () => ({ ...this.privacy }),
+    set: async (patch) => {
+      this.privacy = {
+        readReceipts: typeof patch.readReceipts === 'boolean' ? patch.readReceipts : this.privacy.readReceipts,
+        typing: typeof patch.typing === 'boolean' ? patch.typing : this.privacy.typing,
+      };
+      this.emit('settingsChanged', {});
     },
   };
 

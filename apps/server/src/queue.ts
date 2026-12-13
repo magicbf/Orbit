@@ -21,10 +21,11 @@ export async function insertEnvelope(
   deviceId: number,
   body: Uint8Array,
   expiresAt: number,
+  ephemeral = false,
 ): Promise<number> {
   const res = await q.query(
-    'INSERT INTO envelopes (account_id, device_id, body, expires_at) VALUES ($1, $2, $3, $4) RETURNING id',
-    [accountId, deviceId, Buffer.from(body), expiresAt],
+    'INSERT INTO envelopes (account_id, device_id, body, expires_at, ephemeral) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [accountId, deviceId, Buffer.from(body), expiresAt, ephemeral],
   );
   return res.rows[0].id as number;
 }
@@ -66,5 +67,11 @@ export async function ackEnvelopes(
 /** Deletes every envelope whose lifetime has ended; returns how many. */
 export async function sweepExpiredEnvelopes(q: Queryable, now: number): Promise<number> {
   const res = await q.query('DELETE FROM envelopes WHERE expires_at <= $1', [now]);
+  return res.rowCount ?? 0;
+}
+
+/** Deletes the expired ephemeral (typing) envelopes only, through their partial index; returns how many. Runs every few seconds. */
+export async function sweepExpiredEphemeralEnvelopes(q: Queryable, now: number): Promise<number> {
+  const res = await q.query('DELETE FROM envelopes WHERE ephemeral AND expires_at <= $1', [now]);
   return res.rowCount ?? 0;
 }

@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
 import { verifyPinnedBundle } from '../src/identity';
 import { storedIdentity } from '../src/prekeys';
-import { keys, listJson, loadAccount, loadSessions, newContact, put, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
+import { keys, listJson, loadAccount, loadSessions, newContact, put, readJson, type ContactRecord, type MessageRecord, type OutboxRecord } from '../src/state';
 import type { ClientEvents, StoreOp } from '../src/types';
 import type { LogEntry } from './helpers/controlled-transport';
 import { RawPeer } from './helpers/raw-peer';
@@ -224,6 +224,21 @@ describe('identity', () => {
       .map((o) => JSON.parse((o as { value: string }).value) as OutboxRecord)
       .filter((e) => e.kind === 'profile_key');
     expect(queued.map((e) => e.to)).toEqual([b.username]);
+  });
+
+  it('a message already read is not given a reason or reported queued when the send waits on a changed bundle', async () => {
+    const { a, b, id } = await changedBySend();
+    const entry = (await outbox(a)).find((e) => e.id === id)!;
+    const messageKey = keys.message(b.username, entry.at, id);
+    const message = (await readJson<MessageRecord>(a.store, messageKey))!;
+    await a.store.batch([put(messageKey, { ...message, status: 'read', reason: null }), put(keys.outbox(entry.at, id), { ...entry, reason: null })]);
+    const events: ClientEvents['sent'][] = [];
+    a.client.on('sent', (e) => events.push(e));
+    a.clock.advance(10 * 60_000);
+    a.outbox.wake();
+    await expect.poll(async () => (await outbox(a)).find((e) => e.id === id)?.reason, WAIT).toBe('identity_changed');
+    expect(await readJson<MessageRecord>(a.store, messageKey)).toMatchObject({ status: 'read', reason: null });
+    expect(events.filter((e) => e.id === id)).toEqual([]);
   });
 
   it('send waits on a changed bundle', async () => {

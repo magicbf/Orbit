@@ -33,10 +33,10 @@ export interface MessageBubbleProps {
 export function MessageBubble({ message: m, peer, onRetry, onDiscard }: MessageBubbleProps): JSX.Element {
   const time = formatClock(m.at);
   const own = m.direction === 'out';
-  const status = m.status === 'failed' ? 'failed' : m.status === 'queued' ? 'queued' : 'sent';
-  const state = status === 'failed' ? 'failed to send' : status === 'queued' ? 'waiting to send' : 'sent';
+  const status = m.status === 'failed' ? 'failed' : m.status === 'queued' ? 'queued' : m.status === 'read' ? 'read' : 'sent';
+  const state = status === 'failed' ? 'failed to send' : status === 'queued' ? 'waiting to send' : status === 'read' ? 'read' : 'sent';
   const name = own ? `You, ${time}, ${state}` : `${peer}, ${time}`;
-  const why = own && status !== 'sent' ? reasonText(status, m.reason) : null;
+  const why = own && (status === 'queued' || status === 'failed') ? reasonText(status, m.reason) : null;
   return (
     <article className={`bubble ${own ? 'bubble--out' : 'bubble--in'}${status === 'failed' ? ' bubble--failed' : ''}`} aria-label={name}>
       <p className="bubble__text" dir="auto">

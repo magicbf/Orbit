@@ -146,6 +146,8 @@ test('a write that fails after the server accepted a message (quota, stubbed) le
   // The write that queued the message goes through, the one after the server accepted it does not: the message stays
   // waiting (it is sent again, and the recipient drops the duplicate), also after a reload.
   await page.route('**/v1/messages/*', async (route) => {
+    // A typing signal (ephemeral send) is not the message under test.
+    if (route.request().postData()?.includes('"ephemeral":true') === true) return route.continue();
     await page.evaluate(() => {
       window.name = 'orbit-quota';
     });

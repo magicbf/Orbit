@@ -12,3 +12,4 @@ export * from './recipients';
 export * from './history';
 export * from './core';
 export * from './client';
+export { currentSettings, type PrivacySettings } from './settings';

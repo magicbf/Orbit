@@ -90,6 +90,17 @@ describe('link, new-device side', () => {
     await c.client.account.logout({ wipe: true });
   });
 
+  it('a linked device gets the approver\'s settings, not the defaults', async () => {
+    await base.client.settings.set({ readReceipts: false, typing: false });
+    const c = await awaitingDevice();
+    const { code } = await c.client.link.request();
+    await base.client.devices.approveLink(code);
+    expect(await c.client.link.poll()).toBe('linked');
+    expect(await c.client.settings.get()).toEqual({ readReceipts: false, typing: false });
+    await c.client.account.logout();
+    await base.client.settings.set({ readReceipts: true, typing: true });
+  });
+
   it('happy path: the identity, backup key and contacts arrive, nothing of the link is stored', async () => {
     const c = await awaitingDevice();
     const { code } = await c.client.link.request();

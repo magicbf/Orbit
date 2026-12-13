@@ -196,6 +196,12 @@ describe('schemas.sendMessages', () => {
     expect(validate(request(Array.from({ length: 65 }, (_, i) => msg(i))))).toBe(false);
   });
 
+  it('accepts ephemeral true and rejects false or other values', () => {
+    expect(validate({ ...request([]), ephemeral: true })).toBe(true);
+    expect(validate({ ...request([]), ephemeral: false })).toBe(false);
+    expect(validate({ ...request([]), ephemeral: 1 })).toBe(false);
+  });
+
   it('rejects a missing deviceListVersion', () => {
     expect(validate({ messages: [] })).toBe(false);
   });

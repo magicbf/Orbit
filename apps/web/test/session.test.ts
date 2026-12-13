@@ -494,4 +494,78 @@ describe('session', () => {
     expect(id).toBe('m000002');
     expect(list.getSnapshot().messages.find((m) => m.id === id)).toMatchObject({ status: 'queued' });
   });
+
+  it('opening a conversation with unread messages sends markRead for the newest incoming one', async () => {
+    const t = setup();
+    const [a, b] = t.client.seed('bob', [
+      { direction: 'in', body: 'one' },
+      { direction: 'in', body: 'two' },
+    ]);
+    t.client.seed('bob', [{ direction: 'out', body: 'mine' }]);
+    await t.session.boot();
+    await settle();
+    await t.session.markRead('bob');
+    await settle();
+    const call = t.client.calls.filter((c) => c.method === 'markRead');
+    expect(call).toHaveLength(1);
+    expect(call[0]?.args).toEqual(['bob', { id: b?.id, at: b?.at }]);
+    expect(a).toBeDefined();
+    await t.session.markRead('bob');
+    await settle();
+    expect(t.client.calls.filter((c) => c.method === 'markRead')).toHaveLength(1);
+  });
+
+  it('readElsewhere clears the unread count and never moves the marker backwards', async () => {
+    const t = setup();
+    const [a, b] = t.client.seed('bob', [
+      { direction: 'in', body: 'one' },
+      { direction: 'in', body: 'two' },
+    ]);
+    await t.session.boot();
+    await settle();
+    expect(view(t.session, 'bob')?.unread).toBe(2);
+    t.client.readOnOtherDevice('bob', b!.id, b!.at);
+    await frame(t);
+    expect(view(t.session, 'bob')?.unread).toBe(0);
+    const stored = await createLastReadStore(t.store).get('bob');
+    expect(stored).toBe(b!.cursor);
+    // An older, repeated or unknown-id sync leaves the marker where it is.
+    t.client.readOnOtherDevice('bob', a!.id, a!.at);
+    t.client.readOnOtherDevice('bob', b!.id, b!.at);
+    t.client.readOnOtherDevice('bob', 'z'.repeat(22), a!.at);
+    await frame(t);
+    expect(await createLastReadStore(t.store).get('bob')).toBe(b!.cursor);
+    expect(view(t.session, 'bob')?.unread).toBe(0);
+  });
+
+  it('a read event shows Read on the listed message and a later sent does not undo it', async () => {
+    const t = setup();
+    const [m] = t.client.seed('bob', [{ direction: 'out', body: 'hi' }]);
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await list.loadEarlier();
+    await settle();
+    t.client.receiveRead('bob', [m!.id]);
+    await settle();
+    expect(list.getSnapshot().messages[0]?.status).toBe('read');
+    t.client.emit('sent', { id: m!.id, conversation: 'bob', status: 'sent' });
+    await settle();
+    expect(list.getSnapshot().messages[0]?.status).toBe('read');
+  });
+
+  it('a pending sent never overrides a store message that is already read', async () => {
+    const t = setup();
+    t.client.seed('bob', [{ direction: 'in', body: 'hello' }]);
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await list.loadEarlier();
+    await settle();
+    // An own message the list does not know yet: `sent` arrives, then `read` before the reload settles.
+    const [m] = t.client.seed('bob', [{ direction: 'out', body: 'hi', status: 'sent' }]);
+    t.client.emit('sent', { id: m!.id, conversation: 'bob', status: 'sent' });
+    t.client.receiveRead('bob', [m!.id]);
+    await settle();
+    await settle();
+    expect(list.getSnapshot().messages.find((x) => x.id === m!.id)?.status).toBe('read');
+  });
 });

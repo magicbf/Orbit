@@ -45,6 +45,7 @@ import {
   type SignedPreKeyRecord,
 } from './state';
 import type { StoreOp } from './types';
+import { currentSettings } from './settings';
 import { repinOps } from './verify';
 
 /** `retry`: the request check could not be made; nothing was written and the envelope must NOT be acknowledged. */
@@ -80,6 +81,9 @@ const nothing = (): void => {};
 function drop(reason: DropReason): Plan {
   return { outcome: 'dropped', ops: [], contacts: [], after: (core) => core.events.emit('undecryptable', { reason }) };
 }
+
+/** A receiver drops a typing signal older than this by its content time. */
+const TYPING_MAX_AGE_MS = 10_000;
 
 /** Acknowledged and dropped without a trace (a blocked name, a forgery, a full request list). */
 function silentDrop(ops: StoreOp[] = []): Plan {
@@ -291,6 +295,35 @@ async function planEnvelope(
     if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
     if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
     return contactStatePlan(core, account, content, sender, deviceId, retained, d, now);
+  }
+  if (content.kind === 'settings') {
+    if (!own) return drop('unsupported');
+    if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+    if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
+    return settingsPlan(core, account, content, sender, deviceId, retained, d, now);
+  }
+  if (content.kind === 'read') {
+    if (own) {
+      // An own device's read sync: it names the conversation and comes from a listed device holding the account identity.
+      if (content.conversation === undefined || normalizeUsername(content.conversation) === null) return drop('unsupported');
+      if (!equal(d.remoteKey, ours.signing.publicKey)) return drop('unreadable');
+      if (!(await ownDeviceListed(core, account, ours, deviceId))) return drop('unsupported');
+      return readSyncPlan(core, content, normalizeUsername(content.conversation) as string, sender, deviceId, retained, d, now);
+    }
+    if (content.conversation !== undefined) return drop('unsupported');
+    // A receipt counts only from a trusted contact under its pin; anything else is acknowledged and dropped.
+    if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop();
+    return readReceiptPlan(core, account, content, sender, deviceId, retained, d, now);
+  }
+  if (content.kind === 'typing') {
+    if (own) return drop('unsupported');
+    // The sealed sender name is not authenticated: anything but a trusted contact under its pin is dropped with NO
+    // writes (no session, no prekey spent), or a forged PreKey signal could replace the contact's real session.
+    if (existing === undefined || existing.state !== 'trusted' || existing.identityKey !== toBase64Url(d.remoteKey)) return silentDrop();
+    // Never stored: the ratchet moves, and a fresh signal from a trusted contact under its pin is reported.
+    const sessionOps = readSessionOps(sender, deviceId, retained, d);
+    if (!currentSettings(account).typing || now - content.t > TYPING_MAX_AGE_MS) return silentDrop(sessionOps);
+    return { outcome: 'dropped', ops: sessionOps, contacts: [], after: (c) => c.events.emit('typing', { username: sender }) };
   }
   if (content.kind !== 'profile_key' && content.kind !== 'text') return drop('unsupported');
   if (!own && content.kind === 'text' && content.syncTo !== undefined) return drop('unsupported');
@@ -546,6 +579,106 @@ async function backupKeyPlan(
     contacts: [],
     after: (c) => c.backupChanged?.(),
   };
+}
+
+type SettingsContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'settings' }>;
+
+/** The privacy switches from another own device: stored as they are, the backup marked, nothing queued (no echo). */
+async function settingsPlan(
+  core: Core,
+  account: AccountRecord,
+  content: SettingsContent,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) sessionOps.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  const seenKey = keys.seen(sender, content.id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  return {
+    outcome: 'stored',
+    ops: [
+      ...sessionOps,
+      put(keys.account, withBackupDirty(core, { ...account, settings: { readReceipts: content.readReceipts, typing: content.typing } }) satisfies AccountRecord),
+      put(seenKey, { t: now } satisfies SeenRecord),
+    ],
+    contacts: [],
+    after: (c) => c.events.emit('settingsChanged', {}),
+  };
+}
+
+type ReadContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'read' }>;
+
+/** The session writes every accepted or ignored `read` keeps (the ratchet advances either way). */
+function readSessionOps(sender: string, deviceId: number, retained: Session[], d: Extract<Decrypted, { kind: 'ok' }>): StoreOp[] {
+  const ops: StoreOp[] = [putSessions(sender, deviceId, nextSessions(retained, d.used, d.session))];
+  if (d.usedOneTimePreKeyId !== 0) ops.push(del(keys.oneTimePreKey(d.usedOneTimePreKeyId)));
+  return ops;
+}
+
+/** A contact's receipt: marks our outgoing messages it names `read`. Ignored (not stored, not shown) while receipts are off. */
+async function readReceiptPlan(
+  core: Core,
+  account: AccountRecord,
+  content: ReadContent,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps = readSessionOps(sender, deviceId, retained, d);
+  const seenKey = keys.seen(sender, content.id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  if (!currentSettings(account).readReceipts) return silentDrop(sessionOps);
+  const named = new Set(content.ids);
+  const changed: string[] = [];
+  const ops: StoreOp[] = [...sessionOps, put(seenKey, { t: now } satisfies SeenRecord)];
+  for (const { value: m } of await listJson<MessageRecord>(core.store, keys.messagePrefix(sender))) {
+    if (m.direction !== 'out' || m.status === 'read' || m.status === 'failed' || !named.has(m.id)) continue;
+    ops.push(put(keys.message(sender, m.at, m.id), { ...m, status: 'read', reason: null } satisfies MessageRecord));
+    changed.push(m.id);
+  }
+  return {
+    outcome: 'stored',
+    ops,
+    contacts: [],
+    after: (c) => {
+      if (changed.length > 0) c.events.emit('read', { conversation: sender, ids: changed });
+    },
+  };
+}
+
+/**
+ * An own device's read sync: reports it and moves the receipt mark forward when the message is known here (so this
+ * device never sends a receipt the other one did). `at` is the message's time if known, else the sync's content time.
+ */
+async function readSyncPlan(
+  core: Core,
+  content: ReadContent,
+  conversation: string,
+  sender: string,
+  deviceId: number,
+  retained: Session[],
+  d: Extract<Decrypted, { kind: 'ok' }>,
+  now: number,
+): Promise<Plan> {
+  const sessionOps = readSessionOps(sender, deviceId, retained, d);
+  const seenKey = keys.seen(sender, content.id);
+  if ((await core.store.get(seenKey)) !== undefined) return duplicate(sessionOps);
+  const id = content.ids[0] as string;
+  const ops: StoreOp[] = [...sessionOps, put(seenKey, { t: now } satisfies SeenRecord)];
+  const contact = await readJson<ContactRecord>(core.store, keys.contact(conversation));
+  const known = (await listJson<MessageRecord>(core.store, keys.messagePrefix(conversation))).map((e) => e.value).find((m) => m.direction === 'in' && m.id === id);
+  const at = known?.at ?? content.t;
+  const contacts: ContactRecord[] = [];
+  if (known !== undefined && contact !== undefined && (contact.receiptedUpTo === undefined || known.at > contact.receiptedUpTo.at)) {
+    contacts.push({ ...contact, receiptedUpTo: { at: known.at, id } });
+  }
+  return { outcome: 'stored', ops, contacts, after: (c) => c.events.emit('readElsewhere', { username: conversation, id, at }) };
 }
 
 type ContactStateContent = Extract<NonNullable<ReturnType<typeof decodeContent>>, { kind: 'contact_state' }>;

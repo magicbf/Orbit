@@ -930,6 +930,10 @@
   align-items: center;
 }
 
+.mark--read svg + svg {
+  margin-left: -9px;
+}
+
 .mark--failed {
   padding: 1px;
   border-radius: 50%;

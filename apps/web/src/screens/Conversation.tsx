@@ -2,7 +2,7 @@ import { normalizeUsername } from '@orbit/protocol';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { describeError } from '../app/errors';
-import { useIdentity, useMessages, useSession, useSessionState } from '../app/hooks';
+import { useIdentity, useMessages, useSession, useSessionState, useTyping } from '../app/hooks';
 import { dayKey, formatDay } from '../app/time';
 import { Avatar } from '../ui/Avatar';
 import { Button } from '../ui/Button';
@@ -58,6 +58,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
   const [actionError, setActionError] = useState<string | null>(null);
   const titleId = useId();
   const { status: identity, refresh: refreshIdentity } = useIdentity(username);
+  const typing = useTyping(username);
   const [reviewing, setReviewing] = useState(false);
   const reviewButton = useRef<HTMLButtonElement>(null);
 
@@ -168,6 +169,9 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
             {username}
           </Title>
           <ConnectionStatus className="conv__status" />
+          <p className="conv__typing" role="status">
+            {typing ? 'typing…' : ''}
+          </p>
         </div>
         {identity?.verified === true ? <Pill tone="success">Verified</Pill> : null}
         {onToggleDetails === undefined ? null : (
