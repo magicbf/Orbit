@@ -33,7 +33,7 @@ test('a message sent while offline shows queued, survives a reload, and is deliv
   const a = await newUser(browser, world, 'ann');
   const b = await newUser(browser, world, 'bob');
   await sendThroughUi(a.page, b.username, 'online one');
-  await expect(a.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await expect(a.page.locator('.bubble--out :is([data-mark="sent"], [data-mark="read"])')).toHaveCount(1);
   await acceptRequest(b.page, a.username);
   await shellCached(a.page);
 

@@ -163,6 +163,8 @@ test.describe('signed-in screens', () => {
 
     await page.goto('/settings');
     await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Privacy' })).toBeVisible();
+    await expect(page.getByRole('switch', { name: 'Send read receipts' })).toBeVisible();
     await expectClean(page, 'settings');
   });
 

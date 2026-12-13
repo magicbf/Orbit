@@ -34,8 +34,15 @@ Linking and recovery:
   QR code of them (shown only; there is no camera access). Compare the digits in person or on a call, then "I compared
   the numbers" marks the contact verified ("Mark as not verified" undoes it). A "Verified" mark shows in the details and
   the conversation header; a changed key clears it and the warning says you had verified the contact.
+- **Read receipts.** When a contact you have accepted reads your message, its mark turns into two ticks labelled
+  "Read". Receipts go only to accepted contacts, never to requests or blocked names.
+- **Typing.** "typing…" shows under the contact's name in the conversation header for 6 seconds after their last signal,
+  and clears when their message arrives. Typing signals go only to accepted contacts you already have a session with.
+- **Settings, Privacy.** Two switches, both on by default and kept in step on your own devices: "Send read receipts"
+  (when it is off, you don't see when others read your messages either) and "Show typing" (off sends and shows no
+  typing). Reading on one of your devices also marks the chat read on the others.
 
-Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): read receipts, typing indicators, photos and files, groups, disappearing messages, push notifications, native apps,
+Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): photos and files, groups, disappearing messages, push notifications, native apps,
 change password, an emoji picker, search inside messages, display names and avatars (initials only). Their controls are not shown at all.
 Navigation is Chats, Devices and Settings.
 

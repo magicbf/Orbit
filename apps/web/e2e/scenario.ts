@@ -53,13 +53,13 @@ export async function buildScenario(browser: Browser, world: World): Promise<Sce
   const rtl = await newPeer(browser, world, 'rtl');
 
   await sendThroughUi(alice.page, bob.account.username, 'Hello Bob, this is the first message.');
-  await expect(alice.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await expect(alice.page.locator('.bubble--out :is([data-mark="sent"], [data-mark="read"])')).toHaveCount(1);
   await acceptRequest(bob.page, alice.account.username);
   await sendThroughUi(bob.page, alice.account.username, 'Hi Alice. Reply with the answer.');
   await expect(alice.page.getByRole('region', { name: 'Messages' }).getByText('Hi Alice. Reply with the answer.')).toBeVisible();
   await sendThroughUi(alice.page, bob.account.username, `Unbroken: ${UNBROKEN_WORD}`);
   await sendThroughUi(alice.page, bob.account.username, MAX_MESSAGE);
-  await expect(alice.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(3);
+  await expect(alice.page.locator('.bubble--out :is([data-mark="sent"], [data-mark="read"])')).toHaveCount(3);
   await sendThroughUi(bob.page, alice.account.username, `Unbroken back: ${UNBROKEN_WORD}`);
   await expect(alice.page.getByRole('region', { name: 'Messages' }).getByText(`Unbroken back: ${UNBROKEN_WORD}`)).toBeVisible();
 

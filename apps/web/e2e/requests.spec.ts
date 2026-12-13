@@ -51,7 +51,7 @@ test('a stranger writes: one request without a chat; accept, reply on the sealed
 
   // Bob replies; it goes to the sealed route with the delivery token and no Authorization header.
   await sendThroughUi(bob.page, alice.account.username, 'hi alice, got it');
-  await expect(bob.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await expect(bob.page.locator('.bubble--out :is([data-mark="sent"], [data-mark="read"])')).toHaveCount(1);
   await expect(messages(alice.page).getByText('hi alice, got it', { exact: true })).toBeVisible();
 
   const sends = await sealedSends();

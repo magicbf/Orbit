@@ -33,7 +33,7 @@ test('two users sign up in two browser contexts, exchange messages both ways and
 
   await sendThroughUi(a.page, b.account.username, 'hello bob');
   // The server has it: the clock mark becomes a tick.
-  await expect(a.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await expect(a.page.locator('.bubble--out :is([data-mark="sent"], [data-mark="read"])')).toHaveCount(1);
   await expect(a.page.locator('.bubble--out [data-mark="queued"]')).toHaveCount(0);
 
   // Bob does not know ann: the first message is a request. Once accepted it is a conversation in his list, unread.
@@ -43,7 +43,7 @@ test('two users sign up in two browser contexts, exchange messages both ways and
   await expect(b.page.getByRole('article', { name: new RegExp(`^${a.account.username}, `) }).getByText('hello bob')).toBeVisible();
 
   await sendThroughUi(b.page, a.account.username, 'hi ann, got it');
-  await expect(b.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await expect(b.page.locator('.bubble--out :is([data-mark="sent"], [data-mark="read"])')).toHaveCount(1);
   await expect(a.page.getByRole('article', { name: new RegExp(`^${b.account.username}, `) }).getByText('hi ann, got it')).toBeVisible();
 
   expect(a.console).toEqual([]);

@@ -15,13 +15,13 @@ Parent spec: `specs/2026-12-08-orbit-design.md` (suggested build order in §8).
 | 04 | `@orbit/client-core`, the headless 1:1 client | merged (magicbf/Orbit#2) |
 | 05 | `@orbit/web`, the web client (responsive, installable PWA): sign-up, sign-in, 1:1 chat, devices, settings | merged (magicbf/Orbit#3); see `apps/web/README.md` |
 | 06 | Linking and recovery: link a new browser from a signed-in device, restore with the recovery code, recover a lost password or authenticator, new recovery code, contact backup, offline erase warning; closes the `client-core` gaps in `docs/protocol.md` §10.9 | implemented in `@orbit/crypto`, `@orbit/protocol`, `@orbit/server`, `@orbit/client-core` and `@orbit/web`, with Chromium e2e tests; merged (magicbf/Orbit#3) |
-| 07 | Sealed sender, message requests and safety codes | implemented in `@orbit/protocol`, `@orbit/server`, `@orbit/client-core` and `@orbit/web`: contacts' messages go sealed (the server never learns the sender), a stranger's first message waits in Requests after a check against the server's signed record, contacts can be blocked, and safety codes (digits and QR) mark a contact verified; Chromium e2e tests; pull request not opened yet |
+| 07 | Sealed sender, message requests and safety codes | implemented in `@orbit/protocol`, `@orbit/server`, `@orbit/client-core` and `@orbit/web`: contacts' messages go sealed (the server never learns the sender), a stranger's first message waits in Requests after a check against the server's signed record, contacts can be blocked, and safety codes (digits and QR) mark a contact verified; Chromium e2e tests; merged (magicbf/Orbit#4) |
+| 08 | Read receipts and typing indicators | implemented in `@orbit/protocol`, `@orbit/server`, `@orbit/client-core` and `@orbit/web`: "Read" ticks on own messages, a "typing…" line in the conversation header, two Privacy switches synced across own devices, and read state synced between own devices; Chromium e2e tests |
 
 ## Next (owner's order)
 
 | Plan | What | Why in this order |
 |------|------|-------------------|
-| 08 | **Read receipts and typing indicators**, each switchable off. | Privacy features that build on the plan 07 sender model (owner split them out of 07). |
 | 09 | **Photos and files** (encrypted attachments). | Integral part of the first release (owner's decision). |
 
 ## Future (owner: later, no order yet)
