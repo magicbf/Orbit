@@ -77,6 +77,12 @@ async function deliver(c: TestClient, peer: RawPeer, ref: PhotoRef, id = newMess
   return id;
 }
 
+/** Polls the state of a photo while moving the client's clock, as the waits between download tries need it. */
+const stateAfterWaits = (c: TestClient, conv: string, id: string) => async (): Promise<string | undefined> => {
+  await c.clock.advance(12_000);
+  return stateOf(c, conv, id);
+};
+
 async function receiver(): Promise<{ c: TestClient; photos: ClientEvents['photo'][] }> {
   const c = world.newClient('rcv');
   await world.signUp(c);
@@ -96,7 +102,7 @@ describe('receiving a photo from a contact', () => {
     const id = await deliver(c, peer, ref);
     expect(shown[0]!.message.photo).toEqual({ width: 5, height: 5, state: 'downloading' });
     await expect.poll(() => stateOf(c, peer.username, id), WAIT).toBe('ready');
-    expect([...(await c.client.photo(id))!]).toEqual([...plain]);
+    expect([...(await c.client.photo({ conversation: peer.username, id, direction: 'in' }))!]).toEqual([...plain]);
     expect(photos).toEqual([{ conversation: peer.username, id }]);
     expect(gets(c)).toHaveLength(1);
     expect(gets(c)[0]!.authorized).toBe(false);
@@ -123,7 +129,7 @@ describe('bad downloads', () => {
     const { ref, cipher } = await uploaded(c, jpeg());
     await tamper(ref, cipher);
     const id = await deliver(c, peer, ref);
-    await expect.poll(() => stateOf(c, peer.username, id), WAIT).toBe('failed');
+    await expect.poll(stateAfterWaits(c, peer.username, id), WAIT).toBe('failed');
     return { c, peer, id, ref, cipher, photos };
   }
 
@@ -131,11 +137,11 @@ describe('bad downloads', () => {
     const { c, peer, id, ref, cipher, photos } = await failing(async (r) => world.blobs.delete(r.blob));
     expect(gets(c)).toHaveLength(3);
     expect(await photoKeys(c)).toEqual([]);
-    expect(await c.client.photo(id)).toBeNull();
+    expect(await c.client.photo({ conversation: peer.username, id, direction: 'in' })).toBeNull();
     expect(photos).toEqual([{ conversation: peer.username, id }]);
     // The blob is back (a retry after a restore of the server); retry resets the tries.
     await world.blobs.put(ref.blob, cipher);
-    await c.client.retryPhoto(id);
+    await c.client.retryPhoto({ conversation: peer.username, id, direction: 'in' });
     await expect.poll(() => stateOf(c, peer.username, id), WAIT).toBe('ready');
     expect(gets(c)).toHaveLength(4);
     expect(photos).toHaveLength(3);
@@ -163,7 +169,7 @@ describe('bad downloads', () => {
     const { ref } = await uploaded(c, jpeg());
     c.transport.onRequest(isBlobGet, 'fail-before', 3);
     const id = await deliver(c, peer, ref);
-    await expect.poll(() => stateOf(c, peer.username, id), WAIT).toBe('failed');
+    await expect.poll(stateAfterWaits(c, peer.username, id), WAIT).toBe('failed');
     expect(gets(c)).toHaveLength(3);
     expect(await photoKeys(c)).toEqual([]);
     expect(photos).toHaveLength(1);
@@ -173,7 +179,27 @@ describe('bad downloads', () => {
     await start(again);
     await expect.poll(() => stateOf(again, peer.username, id), WAIT).toBe('ready');
     expect(photos).toHaveLength(3);
-    expect(await again.client.photo(id)).not.toBeNull();
+    expect(await again.client.photo({ conversation: peer.username, id, direction: 'in' })).not.toBeNull();
+  });
+
+  it('spaces the tries: 2 s before the second, 10 s before the third', async () => {
+    const { c } = await receiver();
+    const peer = new RawPeer('alice_spaced');
+    const { ref } = await uploaded(c, jpeg());
+    c.transport.onRequest(isBlobGet, 'fail-before', 2);
+    const id = await deliver(c, peer, ref);
+    await expect.poll(() => gets(c).length, WAIT).toBe(1);
+    await c.clock.advance(1_999);
+    await c.core.photos.idle();
+    expect(gets(c)).toHaveLength(1);
+    await c.clock.advance(1);
+    await expect.poll(() => gets(c).length, WAIT).toBe(2);
+    await c.clock.advance(9_999);
+    await c.core.photos.idle();
+    expect(gets(c)).toHaveLength(2);
+    await c.clock.advance(1);
+    await expect.poll(() => stateOf(c, peer.username, id), WAIT).toBe('ready');
+    expect(gets(c)).toHaveLength(3);
   });
 
   it('retryPhoto of a photo that is not failed is invalid_state', async () => {
@@ -182,8 +208,8 @@ describe('bad downloads', () => {
     const { ref } = await uploaded(c, jpeg(100));
     const id = await deliver(c, peer, ref);
     await expect.poll(() => stateOf(c, peer.username, id), WAIT).toBe('ready');
-    await expect(c.client.retryPhoto(id)).rejects.toMatchObject({ code: 'invalid_state' });
-    await expect(c.client.retryPhoto('nope')).rejects.toMatchObject({ code: 'invalid_state' });
+    await expect(c.client.retryPhoto({ conversation: peer.username, id, direction: 'in' })).rejects.toMatchObject({ code: 'invalid_state' });
+    await expect(c.client.retryPhoto({ conversation: peer.username, id: 'nope', direction: 'in' })).rejects.toMatchObject({ code: 'invalid_state' });
   });
 
   it('a restart resumes a download that was still running', async () => {
@@ -200,6 +226,58 @@ describe('bad downloads', () => {
     const again = world.reopen(c);
     await start(again);
     await expect.poll(() => stateOf(again, peer.username, id), WAIT).toBe('ready');
+  });
+});
+
+describe('photo bytes belong to their own chat and direction', () => {
+  const ref = (id: string, conversation: string, direction: 'in' | 'out') => ({ conversation, id, direction });
+
+  it("a contact that reuses the id of our sent photo does not replace our bytes", async () => {
+    const { c } = await receiver();
+    const peer = new RawPeer('alice_clash');
+    // The contact is known (pinned) before we write to it.
+    await deliver(c, peer, (await uploaded(c, jpeg(100))).ref);
+    const mine = jpeg(200);
+    const { id } = await c.client.sendPhoto(peer.username, { bytes: mine, width: 5, height: 5 }, '');
+    const theirs = jpeg(300);
+    const { ref: theirRef } = await uploaded(c, theirs);
+    await deliver(c, peer, theirRef, id);
+    await expect.poll(async () => (await c.client.messages(peer.username)).filter((m) => m.photo?.state === 'ready').length, WAIT).toBe(3);
+    expect([...(await c.client.photo(ref(id, peer.username, 'out')))!]).toEqual([...mine]);
+    expect([...(await c.client.photo(ref(id, peer.username, 'in')))!]).toEqual([...theirs]);
+  });
+
+  it('deleting one chat leaves the photo of another chat with the same id', async () => {
+    const { c } = await receiver();
+    const p1 = new RawPeer('alice_one');
+    const p2 = new RawPeer('alice_two');
+    const id = newMessageId();
+    const one = jpeg(200);
+    const two = jpeg(300);
+    await deliver(c, p1, (await uploaded(c, one)).ref, id);
+    await deliver(c, p2, (await uploaded(c, two)).ref, id);
+    await expect.poll(() => photoKeys(c).then((k) => k.length), WAIT).toBe(2);
+    await c.client.contacts.block(p1.username);
+    expect(await c.client.photo(ref(id, p1.username, 'in'))).toBeNull();
+    expect([...(await c.client.photo(ref(id, p2.username, 'in')))!]).toEqual([...two]);
+  });
+
+  it('retryPhoto retries the photo of the chat it names', async () => {
+    const { c } = await receiver();
+    const p1 = new RawPeer('alice_r1');
+    const p2 = new RawPeer('alice_r2');
+    const id = newMessageId();
+    const a = await uploaded(c, jpeg(200));
+    const b = await uploaded(c, jpeg(300));
+    world.blobs.delete(a.ref.blob);
+    world.blobs.delete(b.ref.blob);
+    await deliver(c, p1, a.ref, id);
+    await deliver(c, p2, b.ref, id);
+    await expect.poll(async () => `${await stateAfterWaits(c, p1.username, id)()}/${await stateAfterWaits(c, p2.username, id)()}`, WAIT).toBe('failed/failed');
+    await world.blobs.put(b.ref.blob, b.cipher);
+    await c.client.retryPhoto(ref(id, p2.username, 'in'));
+    await expect.poll(() => stateOf(c, p2.username, id), WAIT).toBe('ready');
+    expect(await stateOf(c, p1.username, id)).toBe('failed');
   });
 });
 
@@ -243,7 +321,7 @@ describe('deleting a request', () => {
     expect(await receive(c, first.raw(plaintext, { bundle: await first.bundleOf(c.store) }), { stranger: true })).toBe('stored');
     const old = (await listJson<MessageRecord>(c.store, keys.messagePrefix(s.username)))[0]!.value;
     // Pretend the bytes were kept (a request never downloads; the key must still not survive a wipe).
-    await c.store.batch([{ type: 'put', key: keys.photo(old.id), value: 'AAAA' }]);
+    await c.store.batch([{ type: 'put', key: keys.photo(s.username, 'in', old.id), value: 'AAAA' }]);
     await c.client.requests.delete(s.username);
     expect(await photoKeys(c)).toEqual([]);
   });
@@ -278,12 +356,21 @@ describe('photos from a request', () => {
     expect(await photoKeys(a1)).toEqual([]);
     await a1.client.requests.accept(b.username);
     await expect.poll(() => stateOf(a1, b.username, id), WAIT).toBe('ready');
-    expect([...(await a1.client.photo(id))!]).toEqual([...plain]);
+    expect([...(await a1.client.photo({ conversation: b.username, id, direction: 'in' }))!]).toEqual([...plain]);
     expect(gets(a1)).toHaveLength(1);
     expect(photos).toEqual([
       { conversation: b.username, id },
       { conversation: b.username, id },
     ]);
+  });
+
+  it('replying to the request accepts it and fetches the photo', async () => {
+    const { a1, b, id, plain } = await requestedPhoto(false);
+    expect(await stateOf(a1, b.username, id)).toBe('request');
+    await a1.client.send(b.username, 'hi');
+    await expect.poll(() => stateOf(a1, b.username, id), WAIT).toBe('ready');
+    expect([...(await a1.client.photo({ conversation: b.username, id, direction: 'in' }))!]).toEqual([...plain]);
+    expect(gets(a1)).toHaveLength(1);
   });
 
   it('accepting on a second own device starts the download on this device too', async () => {
@@ -292,7 +379,7 @@ describe('photos from a request', () => {
     expect(gets(a2!)).toHaveLength(0);
     await a1.client.requests.accept(b.username);
     await expect.poll(() => stateOf(a2!, b.username, id), WAIT).toBe('ready');
-    expect([...(await a2!.client.photo(id))!]).toEqual([...plain]);
+    expect([...(await a2!.client.photo({ conversation: b.username, id, direction: 'in' }))!]).toEqual([...plain]);
     expect(gets(a2!)).toHaveLength(1);
     expect(gets(a2!)[0]!.authorized).toBe(false);
   });
@@ -327,11 +414,11 @@ describe('own devices', () => {
     const plain = jpeg();
     const { id } = await a1.client.sendPhoto(b.username, { bytes: plain, width: 5, height: 5 }, 'hi');
     await expect.poll(() => stateOf(a2, b.username, id), WAIT).toBe('ready');
-    expect([...(await a2.client.photo(id))!]).toEqual([...plain]);
+    expect([...(await a2.client.photo({ conversation: b.username, id, direction: 'out' }))!]).toEqual([...plain]);
     expect((await a2.client.messages(b.username)).find((m) => m.id === id)).toMatchObject({ direction: 'out', body: 'hi' });
     expect(gets(a2)).toHaveLength(1);
     expect(gets(a1)).toHaveLength(0);
     // The sender still shows its own bytes.
-    expect([...(await a1.client.photo(id))!]).toEqual([...plain]);
+    expect([...(await a1.client.photo({ conversation: b.username, id, direction: 'out' }))!]).toEqual([...plain]);
   });
 });

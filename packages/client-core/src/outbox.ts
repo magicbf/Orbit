@@ -20,7 +20,7 @@ import type { Core } from './core';
 import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
-import { photoValue, REUPLOAD_AFTER_MS, validatePhoto } from './photos';
+import { photoValue, releaseRequestPhotos, REUPLOAD_AFTER_MS, validatePhoto } from './photos';
 import { storedIdentity } from './prekeys';
 import { currentSettings } from './settings';
 import { canShareProfileKey, queueProfileKey } from './profile';
@@ -123,7 +123,7 @@ export async function enqueueMessage(
   };
   const ops: StoreOp[] = [put(keys.message(to, at, id), message), put(keys.outbox(at, id), entry)];
   // The plain JPEG stays on the device for the bubble; it is encrypted only when it is uploaded.
-  if (photo !== undefined) ops.push({ type: 'put', key: keys.photo(id), value: photoValue(photo.bytes) });
+  if (photo !== undefined) ops.push({ type: 'put', key: keys.photo(to, 'out', id), value: photoValue(photo.bytes) });
   // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5), once its token is
   // registered; before that the key is held back and queued when the registration succeeds (`ensureProfileKey`).
   const shareKey = contact.profileKeySent !== true && canShareProfileKey(account);
@@ -133,8 +133,12 @@ export async function enqueueMessage(
     ops.push(...(await backupDirtyOps(core)));
     await queueContactState(core, account, to, contact.identityKey, 'trusted', false, ops);
   }
+  // Replying accepts the request, so the photos that waited for the decision are fetched now.
+  const released = accepting ? await releaseRequestPhotos(core, to) : undefined;
+  if (released !== undefined) ops.push(...released.ops);
   await store.batch(ops);
   if (accepting) core.events.emit('requestChanged', { username: to });
+  released?.started();
   return { id };
 }
 
@@ -450,7 +454,8 @@ export class Outbox {
           const uploaded = await this.upload(key, step.target);
           if (uploaded === 'ok') continue;
           if (uploaded === 'failed') return undefined;
-          return this.failed(key, step.target, blocked, uploaded);
+          // A rate limit on the upload backs off this entry only; texts and receipts keep going.
+          return this.failed(key, step.target, blocked, uploaded, true);
         }
         case 'post': {
           const outcome =
@@ -490,7 +495,7 @@ export class Outbox {
 
   /**
    * Encrypts the stored photo of an entry, uploads it and records `ref` and `uploadedAt` on the entry in one batch.
-   * 'ok': recorded; 'failed': the message failed for good (`too_large`); else the outcome to back off on.
+   * 'ok': recorded; 'failed': the message failed for good (`too_large` or `invalid_request`); else the outcome to back off on.
    */
   private async upload(key: string, target: string): Promise<'ok' | 'failed' | SendOutcome> {
     const { api, queue, store } = this.core;
@@ -499,7 +504,7 @@ export class Outbox {
     try {
       ({ entry, plain } = await queue.run(async () => {
         const e = await readJson<OutboxRecord>(store, key);
-        return { entry: e, plain: e === undefined ? undefined : await store.get(keys.photo(e.id)) };
+        return { entry: e, plain: e === undefined ? undefined : await store.get(keys.photo(e.to, 'out', e.id)) };
       }));
     } catch {
       return { kind: 'server' };
@@ -518,9 +523,11 @@ export class Outbox {
       blob = await api.uploadBlob(sealed.ciphertext);
       ref = { blob, key: toBase64Url(sealed.key), digest: toBase64Url(sealed.digest), size: sealed.ciphertext.length, width, height };
     } catch (e) {
-      if (e instanceof OrbitError && e.code === 'too_large') {
+      // A refused upload (too large, or not a valid request) fails the message for good (spec 5.3).
+      if (e instanceof OrbitError && (e.code === 'too_large' || e.code === 'invalid_request')) {
+        const reason = e.code;
         try {
-          await queue.run(() => this.failTooLarge(key));
+          await queue.run(() => this.failUpload(key, reason));
         } catch {
           this.retrySoon();
         }
@@ -544,14 +551,13 @@ export class Outbox {
     return 'ok';
   }
 
-  /** Inside the queue: the message of `key` becomes `failed` with `too_large` (kept, so that the user can discard it). */
-  private async failTooLarge(key: string): Promise<void> {
+  /** Inside the queue: the message of `key` becomes `failed` with `reason` (kept, so that the user can discard it). */
+  private async failUpload(key: string, reason: 'too_large' | 'invalid_request'): Promise<void> {
     const { store } = this.core;
     const entry = await readJson<OutboxRecord>(store, key);
     if (entry === undefined) return;
     const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
     if (message === undefined || message.status === 'read') return;
-    const reason = 'too_large';
     await store.batch([
       put(key, { ...entry, reason } satisfies OutboxRecord),
       put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'failed', reason } satisfies MessageRecord),
@@ -582,7 +588,7 @@ export class Outbox {
    * rest of the pass; a refusal (the message becomes `failed`) holds nothing back. A `429` pauses the loop and raises
    * `rateLimited`; a `401` ends the loop.
    */
-  private async failed(key: string, target: string, blocked: Set<string>, outcome: SendOutcome): Promise<'unauthorized' | undefined> {
+  private async failed(key: string, target: string, blocked: Set<string>, outcome: SendOutcome, entryOnly = false): Promise<'unauthorized' | undefined> {
     if (outcome.kind !== 'not_found' && outcome.kind !== 'rejected') blocked.add(target);
     if (outcome.kind === 'unauthorized') {
       // The entry stays as it is; the client signs out (`onUnauthorized`).
@@ -594,7 +600,7 @@ export class Outbox {
     } catch {
       this.retrySoon();
     }
-    if (outcome.kind === 'rate_limited') {
+    if (outcome.kind === 'rate_limited' && !entryOnly) {
       const until = this.core.clock.now() + outcome.retryAfterSeconds * 1000;
       this.pausedUntil = Math.max(this.pausedUntil, until);
       this.note(this.pausedUntil);
@@ -973,7 +979,7 @@ export async function discardMessage(core: Core, id: string): Promise<void> {
   const { store } = core;
   const { key, entry } = await pending(store, id);
   const messageKey = keys.message(entry.to, entry.at, entry.id);
-  const ops: StoreOp[] = [del(messageKey), del(key), del(keys.photo(entry.id))];
+  const ops: StoreOp[] = [del(messageKey), del(key), del(keys.photo(entry.to, 'out', entry.id))];
   const contact = await readJson<ContactRecord>(store, keys.contact(entry.to));
   if (contact !== undefined && contact.lastMessage?.id === entry.id) {
     const rest = (await listJson<MessageRecord>(store, keys.messagePrefix(entry.to))).filter((e) => e.key !== messageKey);

@@ -26,7 +26,7 @@ function parseBody(text: string): unknown {
 }
 
 /** The whole body as bytes (read through the stream: the platform scan forbids the name of the one-call reader). */
-async function readAll(res: Response): Promise<Uint8Array> {
+async function readAll(res: Response, maxBytes: number): Promise<Uint8Array> {
   if (res.body === null) return new Uint8Array(0);
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
@@ -36,6 +36,10 @@ async function readAll(res: Response): Promise<Uint8Array> {
     if (done) break;
     parts.push(value);
     total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('too_large');
+    }
   }
   const out = new Uint8Array(total);
   let at = 0;
@@ -79,7 +83,7 @@ export function createFetchTransport(baseUrl: string, opts: FetchTransportOption
         // Read every response to its end, a 204 too: Chromium can report an unread one as cancelled (ERR_ABORTED).
         let body: unknown;
         if (req.expect === 'bytes' && res.status >= 200 && res.status < 300) {
-          body = await readAll(res);
+          body = await readAll(res, req.maxBytes ?? Number.POSITIVE_INFINITY);
         } else {
           const text = await res.text();
           body = res.status === 204 ? undefined : parseBody(text);

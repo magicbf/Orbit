@@ -23,7 +23,7 @@ import { getSettings, setSettings } from './settings';
 import { SerialQueue } from './serial-queue';
 import { TIMING } from './constants';
 import { keys, loadAccount, readJson, requireSignedIn, type AwaitingIdentityRecord, type PendingSignupRecord } from './state';
-import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, Store, Transport } from './types';
+import type { ClientEvents, Clock, DeviceListing, IdentityStatus, Message, PhotoMessageRef, Store, Transport } from './types';
 
 export interface ClientOptions {
   store: Store;
@@ -118,10 +118,13 @@ export interface OrbitClient {
    * encrypted form exceeds the blob limit, or `not_signed_in`.
    */
   sendPhoto(username: string, photo: { bytes: Uint8Array; width: number; height: number }, caption: string): Promise<{ id: string }>;
-  /** The plain JPEG kept for a photo message, or `null` when there is none (not ready). */
-  photo(id: string): Promise<Uint8Array | null>;
-  /** A photo that is `failed` gets 3 fresh download tries. `invalid_state` for any other message or an unknown id. */
-  retryPhoto(id: string): Promise<void>;
+  /**
+   * The plain JPEG kept for a photo message, or `null` when there is none (not ready). A `Message` fits; the id alone
+   * is not enough, as it is chosen by the sender.
+   */
+  photo(ref: PhotoMessageRef): Promise<Uint8Array | null>;
+  /** A photo that is `failed` gets 3 fresh download tries. `invalid_state` for any other message or an unknown one. */
+  retryPhoto(ref: PhotoMessageRef): Promise<void>;
   /**
    * Tells a trusted contact that the user is typing: one ephemeral signal, at most one per 5 000 ms per conversation, only
    * when a session with every listed device exists. Never rejects for a send failure; does nothing when typing is off.
@@ -482,8 +485,8 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       outbox.wake();
       return sent;
     },
-    photo: (id) => readPhoto(store, id),
-    retryPhoto: (id) => serial(() => retryPhoto(core, id)),
+    photo: (ref) => readPhoto(store, ref),
+    retryPhoto: (ref) => serial(() => retryPhoto(core, ref)),
     typing: (username) => sendTyping(core, username, serial),
     markRead: async (username, upTo) => {
       try {

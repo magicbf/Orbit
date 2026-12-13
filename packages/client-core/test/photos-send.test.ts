@@ -150,8 +150,8 @@ describe('sendPhoto', () => {
     expect(await a.client.messages(b.username)).toMatchObject([
       { id, direction: 'out', status: 'queued', body: 'look', photo: { width: 40, height: 30, state: 'ready' } },
     ]);
-    expect([...(await a.client.photo(id))!]).toEqual([...bytes]);
-    expect(await a.client.photo('AAAAAAAAAAAAAAAAAAAAAA')).toBeNull();
+    expect([...(await a.client.photo({ conversation: b.username, id, direction: 'out' }))!]).toEqual([...bytes]);
+    expect(await a.client.photo({ conversation: b.username, id: 'AAAAAAAAAAAAAAAAAAAAAA', direction: 'out' })).toBeNull();
     // The key never lives on the entry before the upload.
     expect(JSON.stringify(await outbox(a))).not.toContain('"key"');
   });
@@ -263,6 +263,33 @@ describe('sendPhoto', () => {
     expect(a.transport.log.filter(isPost(b.username))).toHaveLength(0);
   });
 
+  it('a rate-limited upload backs off only its own entry: a text to someone else still goes', async () => {
+    const { a, b } = await pair();
+    const c = await signedUp('c');
+    await skipProfileKey(a, c);
+    a.transport.onRequest(isUpload, { respond: { status: 429, body: { error: 'rate_limited' }, retryAfterSeconds: 3600 } }, 1);
+    await start(a);
+    const { id } = await a.client.sendPhoto(b.username, { bytes: jpeg(), width: 5, height: 5 }, '');
+    await expect.poll(() => uploads(a).length, WAIT).toBe(1);
+    await a.client.send(c.username, 'hello');
+    await expect.poll(() => a.transport.log.filter(isPost(c.username)).length, WAIT).toBe(1);
+    // The photo itself waits for its Retry-After and is still queued.
+    expect(a.transport.log.filter(isPost(b.username))).toHaveLength(0);
+    expect(await a.client.messages(b.username)).toMatchObject([{ id, status: 'queued', reason: 'rate_limited' }]);
+    const entry = (await outbox(a)).find((e) => e.id === id)!;
+    expect(entry.nextAttemptAt).toBeGreaterThanOrEqual(a.clock.now() + 3_600_000);
+  });
+
+  it('invalid_request from the upload fails the message like too_large', async () => {
+    const { a, b } = await pair();
+    a.transport.onRequest(isUpload, { respond: { status: 400, body: { error: 'invalid_request' } } }, 1);
+    await start(a);
+    const { id } = await a.client.sendPhoto(b.username, { bytes: jpeg(), width: 5, height: 5 }, '');
+    await expect.poll(async () => (await a.client.messages(b.username))[0]?.status, WAIT).toBe('failed');
+    expect(await a.client.messages(b.username)).toMatchObject([{ id, status: 'failed', reason: 'invalid_request' }]);
+    expect(uploads(a)).toHaveLength(1);
+  });
+
   it('after an upload and a restart the entry sends without uploading again', async () => {
     const { a, b } = await pair();
     a.transport.onRequest(isPost(b.username), 'fail-before', 1000);
@@ -327,7 +354,7 @@ describe('sendPhoto', () => {
     const { a, b } = await pair();
     const { id } = await a.client.sendPhoto(b.username, { bytes: jpeg(), width: 5, height: 5 }, '');
     await a.client.discard(id);
-    expect(await a.client.photo(id)).toBeNull();
+    expect(await a.client.photo({ conversation: b.username, id, direction: 'out' })).toBeNull();
     expect(await a.client.messages(b.username)).toEqual([]);
   });
 });

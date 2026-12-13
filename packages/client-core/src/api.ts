@@ -418,7 +418,7 @@ export class Api {
   async downloadBlob(id: string): Promise<Uint8Array | null> {
     if (!BLOB_ID.test(id)) throw new OrbitError('bad_response');
     try {
-      return await this.call({ method: 'GET', path: `/v1/blobs/${id}`, expect: 'bytes' }, false, (v) => {
+      return await this.call({ method: 'GET', path: `/v1/blobs/${id}`, expect: 'bytes', maxBytes: LIMITS.maxBlobBytes }, false, (v) => {
         if (!(v instanceof Uint8Array)) return bad();
         return v;
       }, (res) => (res.status === 404 ? new OrbitError('not_found') : undefined));

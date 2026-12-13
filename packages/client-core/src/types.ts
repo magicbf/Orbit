@@ -26,6 +26,8 @@ export interface TransportRequest {
   bytes?: Uint8Array;
   /** `bytes`: a 2xx reply body is returned as a `Uint8Array`; error replies are JSON either way. Default `json`. */
   expect?: 'json' | 'bytes';
+  /** `expect: 'bytes'`: the reply is cut off and the request fails once more than this many bytes arrive. */
+  maxBytes?: number;
 }
 
 export interface TransportResponse {
@@ -52,6 +54,9 @@ export interface Transport {
   request(req: TransportRequest): Promise<TransportResponse>;
   connect(handlers: SocketHandlers): SocketHandle;
 }
+
+/** Names one photo message: a `Message` fits. */
+export type PhotoMessageRef = Pick<Message, 'conversation' | 'id' | 'direction'>;
 
 export interface Message {
   id: string;

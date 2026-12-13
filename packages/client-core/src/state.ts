@@ -33,8 +33,9 @@ export const keys = {
   outboxPrefix: 'outbox/',
   held: (u: string, n: number): string => `held/${u}/${pad(n, 6)}`,
   heldPrefix: (u: string): string => `held/${u}/`,
-  /** The plain JPEG of a photo message (unpadded base64url), by message id. */
-  photo: (id: string): string => `photo/${id}`,
+  /** The plain JPEG of a photo message (unpadded base64url); namespaced, as a message id is chosen by its sender. */
+  photo: (conv: string, direction: 'in' | 'out', id: string): string => `photo/${conv}/${direction}/${id}`,
+  photoPrefix: (conv: string): string => `photo/${conv}/`,
 } as const;
 
 export interface AccountRecord {

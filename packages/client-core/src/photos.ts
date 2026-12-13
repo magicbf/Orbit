@@ -35,10 +35,19 @@ export function validatePhoto(photo: unknown): { bytes: Uint8Array; width: numbe
 
 export const photoValue = (bytes: Uint8Array): string => toBase64Url(bytes);
 
+/** Which message a photo call means; anything else is `invalid_request`. */
+function photoRef(ref: unknown): { conversation: string; id: string; direction: 'in' | 'out' } {
+  const r = ref as { conversation?: unknown; id?: unknown; direction?: unknown } | null;
+  if (typeof r !== 'object' || r === null || typeof r.conversation !== 'string' || typeof r.id !== 'string' || (r.direction !== 'in' && r.direction !== 'out')) {
+    throw new OrbitError('invalid_request');
+  }
+  return { conversation: r.conversation, id: r.id, direction: r.direction };
+}
+
 /** The plain JPEG kept for a photo message, or null. */
-export async function readPhoto(store: Store, id: unknown): Promise<Uint8Array | null> {
-  if (typeof id !== 'string') throw new OrbitError('invalid_request');
-  const v = await store.get(keys.photo(id));
+export async function readPhoto(store: Store, ref: unknown): Promise<Uint8Array | null> {
+  const { conversation, id, direction } = photoRef(ref);
+  const v = await store.get(keys.photo(conversation, direction, id));
   return v === undefined ? null : fromBase64Url(v);
 }
 
@@ -74,36 +83,37 @@ export class PhotoDownloads {
   private async download(conversation: string, at: number, id: string): Promise<void> {
     const { core } = this;
     const key = keys.message(conversation, at, id);
-    for (;;) {
-      const before = await readJson<MessageRecord>(core.store, key);
-      if (before?.photo?.state !== 'downloading' || before.photo.ref === undefined) return;
-      const plain = await fetchPhoto(core, before.photo.ref);
-      // The write is re-checked inside the queue: the message may be gone (a deleted chat) or already settled.
-      const next = await core.queue.run(async (): Promise<'again' | 'done'> => {
-        const now = await readJson<MessageRecord>(core.store, key);
-        if (now?.photo?.state !== 'downloading' || now.photo.ref === undefined) return 'done';
-        const { ref: _ref, tries: _tries, ...rest } = now.photo;
-        if (plain !== null) {
-          await core.store.batch([
-            put(key, { ...now, photo: { ...rest, state: 'ready' } } satisfies MessageRecord),
-            { type: 'put', key: keys.photo(id), value: photoValue(plain) },
-          ]);
-          core.events.emit('photo', { conversation, id });
-          return 'done';
-        }
-        const tries = (now.photo.tries ?? 0) + 1;
-        if (tries >= DOWNLOAD_TRIES) {
-          await core.store.batch([put(key, { ...now, photo: { ...now.photo, state: 'failed', tries } } satisfies MessageRecord)]);
-          core.events.emit('photo', { conversation, id });
-          return 'done';
-        }
-        await core.store.batch([put(key, { ...now, photo: { ...now.photo, tries } } satisfies MessageRecord)]);
-        return 'again';
-      });
-      if (next === 'done') return;
-    }
+    const before = await readJson<MessageRecord>(core.store, key);
+    if (before?.photo?.state !== 'downloading' || before.photo.ref === undefined) return;
+    const plain = await fetchPhoto(core, before.photo.ref);
+    // The write is re-checked inside the queue: the message may be gone (a deleted chat) or already settled.
+    await core.queue.run(async (): Promise<void> => {
+      const now = await readJson<MessageRecord>(core.store, key);
+      if (now?.photo?.state !== 'downloading' || now.photo.ref === undefined) return;
+      const { ref: _ref, tries: _tries, ...rest } = now.photo;
+      if (plain !== null) {
+        await core.store.batch([
+          put(key, { ...now, photo: { ...rest, state: 'ready' } } satisfies MessageRecord),
+          { type: 'put', key: keys.photo(conversation, now.direction, id), value: photoValue(plain) },
+        ]);
+        core.events.emit('photo', { conversation, id });
+        return;
+      }
+      const tries = (now.photo.tries ?? 0) + 1;
+      if (tries >= DOWNLOAD_TRIES) {
+        await core.store.batch([put(key, { ...now, photo: { ...now.photo, state: 'failed', tries } } satisfies MessageRecord)]);
+        core.events.emit('photo', { conversation, id });
+        return;
+      }
+      await core.store.batch([put(key, { ...now, photo: { ...now.photo, tries } } satisfies MessageRecord)]);
+      // The next try waits (2 s, then 10 s) and does not hold the download queue meanwhile.
+      core.clock.setTimeout(() => this.start(conversation, at, id), TRY_DELAYS_MS[tries - 1] ?? 0);
+    });
   }
 }
+
+/** The wait before the second and before the third try. */
+const TRY_DELAYS_MS = [2_000, 10_000];
 
 /** Tries a download gets before the photo is `failed`. */
 export const DOWNLOAD_TRIES = 3;
@@ -142,9 +152,9 @@ export async function resumePhotos(core: Core): Promise<void> {
 }
 
 /** `client.retryPhoto`, inside the queue: a `failed` photo is tried again from scratch; anything else is `invalid_state`. */
-export async function retryPhoto(core: Core, id: unknown): Promise<void> {
-  if (typeof id !== 'string') throw new OrbitError('invalid_request');
-  const found = (await listJson<MessageRecord>(core.store, 'message/')).map((e) => e.value).find((m) => m.id === id);
+export async function retryPhoto(core: Core, ref: unknown): Promise<void> {
+  const { conversation, id, direction } = photoRef(ref);
+  const found = (await listJson<MessageRecord>(core.store, keys.messagePrefix(conversation))).map((e) => e.value).find((m) => m.id === id && m.direction === direction);
   if (found?.photo?.state !== 'failed' || found.photo.ref === undefined) throw new OrbitError('invalid_state');
   await restartPhotos(core, [found]);
 }
@@ -162,9 +172,5 @@ async function restartPhotos(core: Core, records: MessageRecord[]): Promise<void
 
 /** The deletes of the JPEGs of `conversation`'s photo messages (every path that deletes messages adds them). */
 export async function photoWipeOps(core: Core, conversation: string): Promise<StoreOp[]> {
-  const ops: StoreOp[] = [];
-  for (const { value } of await listJson<MessageRecord>(core.store, keys.messagePrefix(conversation))) {
-    if (value.photo !== undefined) ops.push(del(keys.photo(value.id)));
-  }
-  return ops;
+  return (await core.store.list(keys.photoPrefix(conversation))).map((e) => del(e.key));
 }
