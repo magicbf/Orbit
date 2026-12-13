@@ -109,6 +109,10 @@ export async function wipeOps(core: Core, username: string, sessions: boolean): 
   for (const prefix of prefixes) {
     for (const { key } of await core.store.list(prefix)) ops.push(del(key));
   }
+  // A photo message keeps its JPEG under its own key.
+  for (const { value } of await listJson<MessageRecord>(core.store, keys.messagePrefix(username))) {
+    if (value.photo !== undefined) ops.push(del(keys.photo(value.id)));
+  }
   return ops;
 }
 

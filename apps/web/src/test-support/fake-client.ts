@@ -664,6 +664,15 @@ export class FakeClient implements OrbitClient {
     this.emit('readElsewhere', { username, id, at });
   }
 
+  /** Photos are not simulated yet. */
+  async sendPhoto(_username: string, _photo: { bytes: Uint8Array; width: number; height: number }, _caption: string): Promise<{ id: string }> {
+    throw new OrbitError('invalid_state');
+  }
+
+  async photo(_id: string): Promise<Uint8Array | null> {
+    return null;
+  }
+
   async send(username: string, text: string): Promise<{ id: string }> {
     this.call('send', [username, text]);
     // outbox.ts `validateSend`, then `enqueueMessage`: validation, then the account, then not to oneself.

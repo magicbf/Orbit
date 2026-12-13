@@ -1,4 +1,5 @@
 import { deserializeSession, serializeSession, type Session } from '@orbit/crypto';
+import type { PhotoRef } from '@orbit/protocol';
 import { OrbitError } from './errors';
 import type { Message, Store, StoreOp } from './types';
 
@@ -32,6 +33,8 @@ export const keys = {
   outboxPrefix: 'outbox/',
   held: (u: string, n: number): string => `held/${u}/${pad(n, 6)}`,
   heldPrefix: (u: string): string => `held/${u}/`,
+  /** The plain JPEG of a photo message (unpadded base64url), by message id. */
+  photo: (id: string): string => `photo/${id}`,
 } as const;
 
 export interface AccountRecord {
@@ -147,6 +150,8 @@ export interface MessageRecord {
   at: number;
   status: Message['status'];
   reason: string | null;
+  /** A photo message; `ref` is kept for received photos and for retries. */
+  photo?: { width: number; height: number; state: 'downloading' | 'ready' | 'failed' | 'request'; ref?: PhotoRef; tries?: number };
 }
 
 export interface SeenRecord {
@@ -179,6 +184,8 @@ export interface OutboxRecord {
   settings?: { readReceipts: boolean; typing: boolean };
   /** Only a `read` entry: the message ids it covers; `conversation` and `upToAt` only for the own-device sync. */
   read?: { ids: string[]; conversation?: string; upToAt?: number };
+  /** Only a text entry with a photo: `ref` and `uploadedAt` are set once the encrypted photo is uploaded. */
+  photo?: { width: number; height: number; ref?: PhotoRef; uploadedAt?: number };
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;
@@ -250,6 +257,7 @@ export function toMessage(r: MessageRecord): Message {
     status: r.status,
   };
   if (r.reason !== null) m.reason = r.reason;
+  if (r.photo !== undefined) m.photo = { width: r.photo.width, height: r.photo.height, state: r.photo.state };
   return m;
 }
 

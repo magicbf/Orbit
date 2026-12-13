@@ -1,5 +1,6 @@
 import {
   createInitiatorSession,
+  encryptAttachment,
   deriveDeliveryToken,
   fromBase64Url,
   initCrypto,
@@ -10,7 +11,7 @@ import {
   type Bytes,
   type PreKeyBundle,
 } from '@orbit/crypto';
-import { encodeContent, normalizeUsername, type DevicesResponse, type SendMessagesRequest } from '@orbit/protocol';
+import { encodeContent, normalizeUsername, type DevicesResponse, type PhotoRef, type SendMessagesRequest } from '@orbit/protocol';
 import { readOwnList } from './account';
 import { backupDirtyOps } from './backup';
 import type { SendOutcome } from './api';
@@ -19,6 +20,7 @@ import type { Core } from './core';
 import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
+import { photoValue, REUPLOAD_AFTER_MS, validatePhoto } from './photos';
 import { storedIdentity } from './prekeys';
 import { currentSettings } from './settings';
 import { canShareProfileKey, queueProfileKey } from './profile';
@@ -73,11 +75,28 @@ export function validateSend(username: unknown, text: unknown): { to: string; te
   return { to, text };
 }
 
+/** The recipient, the caption (possibly empty) and the photo, or `invalid_request`; stores nothing. */
+export function validatePhotoSend(
+  username: unknown,
+  photo: unknown,
+  caption: unknown,
+): { to: string; photo: { bytes: Uint8Array; width: number; height: number }; caption: string } {
+  const to = normalizeUsername(username);
+  if (to === null) throw new OrbitError('invalid_request');
+  if (typeof caption !== 'string' || caption.length > TIMING.maxTextUnits || !isWellFormed(caption)) throw new OrbitError('invalid_request');
+  return { to, photo: validatePhoto(photo), caption };
+}
+
 /**
  * Writes a new outgoing message (`queued`), its outbox entry and the contact in one batch. Runs inside `core.queue`.
  * The caller wakes the outbox afterwards.
  */
-export async function enqueueMessage(core: Core, to: string, text: string): Promise<{ id: string }> {
+export async function enqueueMessage(
+  core: Core,
+  to: string,
+  text: string,
+  photo?: { bytes: Uint8Array; width: number; height: number },
+): Promise<{ id: string }> {
   const { store } = core;
   const account = await requireSignedIn(store);
   if (to === account.username) throw new OrbitError('invalid_request');
@@ -89,11 +108,13 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
   const id = toBase64Url(randomBytes(CONTENT_ID_BYTES));
   const at = nextMessageAt(contact, core.clock.now());
   const message: MessageRecord = { v: 1, id, conversation: to, direction: 'out', body: text, at, status: 'queued', reason: null };
+  if (photo !== undefined) message.photo = { width: photo.width, height: photo.height, state: 'ready' };
   const entry: OutboxRecord = {
     v: 1,
     id,
     at,
     to,
+    ...(photo !== undefined ? { photo: { width: photo.width, height: photo.height } } : {}),
     legs: [{ target: to, version: 0, envelopes: [], done: false }],
     attempts: 0,
     nextAttemptAt: at,
@@ -101,6 +122,8 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
     staleStreak: 0,
   };
   const ops: StoreOp[] = [put(keys.message(to, at, id), message), put(keys.outbox(at, id), entry)];
+  // The plain JPEG stays on the device for the bubble; it is encrypted only when it is uploaded.
+  if (photo !== undefined) ops.push({ type: 'put', key: keys.photo(id), value: photoValue(photo.bytes) });
   // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5), once its token is
   // registered; before that the key is held back and queued when the registration succeeds (`ensureProfileKey`).
   const shareKey = contact.profileKeySent !== true && canShareProfileKey(account);
@@ -156,6 +179,8 @@ type Step =
   | { kind: 'fetch'; target: string; route: Route }
   /** The own device list is needed to know whether a sync copy goes anywhere. */
   | { kind: 'devices'; target: string }
+  /** The photo of this entry is to be encrypted and uploaded before its first send. */
+  | { kind: 'upload'; target: string }
   | { kind: 'post'; target: string; leg: number; sync: boolean; request: SendMessagesRequest; route: Route };
 
 /** How a leg's requests go: with the session token, or sealed (the contact's delivery token only). */
@@ -421,6 +446,12 @@ export class Outbox {
             return this.failed(key, step.target, blocked, fetchOutcome(e));
           }
           continue;
+        case 'upload': {
+          const uploaded = await this.upload(key, step.target);
+          if (uploaded === 'ok') continue;
+          if (uploaded === 'failed') return undefined;
+          return this.failed(key, step.target, blocked, uploaded);
+        }
         case 'post': {
           const outcome =
             step.route.kind === 'sealed' ? await api.sealedSend(step.target, step.route.token, step.request) : await api.send(step.target, step.request);
@@ -455,6 +486,75 @@ export class Outbox {
     if (target !== undefined) blocked.add(target);
     this.retrySoon();
     return undefined;
+  }
+
+  /**
+   * Encrypts the stored photo of an entry, uploads it and records `ref` and `uploadedAt` on the entry in one batch.
+   * 'ok': recorded; 'failed': the message failed for good (`too_large`); else the outcome to back off on.
+   */
+  private async upload(key: string, target: string): Promise<'ok' | 'failed' | SendOutcome> {
+    const { api, queue, store } = this.core;
+    let entry: OutboxRecord | undefined;
+    let plain: string | undefined;
+    try {
+      ({ entry, plain } = await queue.run(async () => {
+        const e = await readJson<OutboxRecord>(store, key);
+        return { entry: e, plain: e === undefined ? undefined : await store.get(keys.photo(e.id)) };
+      }));
+    } catch {
+      return { kind: 'server' };
+    }
+    if (entry?.photo === undefined) return 'ok';
+    if (plain === undefined) {
+      // The bytes are gone (the message was discarded meanwhile): nothing to send.
+      return { kind: 'rejected' } as SendOutcome;
+    }
+    const { width, height } = entry.photo;
+    let blob: string;
+    let ref: PhotoRef;
+    try {
+      await initCrypto();
+      const sealed = encryptAttachment(fromBase64Url(plain));
+      blob = await api.uploadBlob(sealed.ciphertext);
+      ref = { blob, key: toBase64Url(sealed.key), digest: toBase64Url(sealed.digest), size: sealed.ciphertext.length, width, height };
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'too_large') {
+        try {
+          await queue.run(() => this.failTooLarge(key));
+        } catch {
+          this.retrySoon();
+        }
+        return 'failed';
+      }
+      return fetchOutcome(e);
+    }
+    try {
+      await queue.run(async () => {
+        const now = await readJson<OutboxRecord>(store, key);
+        // The entry went meanwhile (discarded): the blob is left to expire.
+        if (now?.photo === undefined) return;
+        await store.batch([put(key, { ...now, photo: { ...now.photo, ref, uploadedAt: this.core.clock.now() }, attempts: 0, nextAttemptAt: this.core.clock.now(), reason: null } satisfies OutboxRecord)]);
+      });
+    } catch {
+      // Not recorded: the next attempt uploads again.
+      return { kind: 'server' };
+    }
+    return 'ok';
+  }
+
+  /** Inside the queue: the message of `key` becomes `failed` with `too_large` (kept, so that the user can discard it). */
+  private async failTooLarge(key: string): Promise<void> {
+    const { store } = this.core;
+    const entry = await readJson<OutboxRecord>(store, key);
+    if (entry === undefined) return;
+    const message = await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined || message.status === 'read') return;
+    const reason = 'too_large';
+    await store.batch([
+      put(key, { ...entry, reason } satisfies OutboxRecord),
+      put(keys.message(entry.to, entry.at, entry.id), { ...message, status: 'failed', reason } satisfies MessageRecord),
+    ]);
+    this.core.events.emit('sent', { id: entry.id, conversation: entry.to, status: 'failed', reason });
   }
 
   /**
@@ -536,6 +636,12 @@ export class Outbox {
     if (!this.due(entry)) {
       this.note(entry.nextAttemptAt);
       return { kind: 'wait', target };
+    }
+    // The photo goes up before the first send, and again when its upload is too old; a leg that already holds its
+    // envelopes (or a sync leg, whose main leg is delivered) keeps the pointer it was made with.
+    if (!sync && entry.photo !== undefined && leg.envelopes.length === 0) {
+      const { ref, uploadedAt } = entry.photo;
+      if (ref === undefined || uploadedAt === undefined || this.core.clock.now() - uploadedAt > REUPLOAD_AFTER_MS) return { kind: 'upload', target };
     }
     try {
       return await this.prepareLeg(account, key, entry, index, leg, message, input, authOnly);
@@ -671,6 +777,7 @@ export class Outbox {
                 t: entry.at,
                 kind: 'text',
                 body: (message as MessageRecord).body,
+                ...(entry.photo?.ref !== undefined ? { photo: entry.photo.ref } : {}),
                 ...(sync ? { syncTo: leg.syncTo } : {}),
               });
       for (const id of need) {
@@ -863,7 +970,7 @@ export async function discardMessage(core: Core, id: string): Promise<void> {
   const { store } = core;
   const { key, entry } = await pending(store, id);
   const messageKey = keys.message(entry.to, entry.at, entry.id);
-  const ops: StoreOp[] = [del(messageKey), del(key)];
+  const ops: StoreOp[] = [del(messageKey), del(key), del(keys.photo(entry.id))];
   const contact = await readJson<ContactRecord>(store, keys.contact(entry.to));
   if (contact !== undefined && contact.lastMessage?.id === entry.id) {
     const rest = (await listJson<MessageRecord>(store, keys.messagePrefix(entry.to))).filter((e) => e.key !== messageKey);

@@ -62,6 +62,7 @@ export interface Message {
   cursor: string;
   status: 'received' | 'queued' | 'sent' | 'read' | 'failed';
   reason?: string;
+  photo?: { width: number; height: number; state: 'downloading' | 'ready' | 'failed' | 'request' };
 }
 
 /** `client.identity.status`: the pinned key of a username, the new key while it is `changed`, the held envelopes, the verification. */
@@ -84,6 +85,7 @@ export interface ClientEvents {
   identityChanged: { username: string };
   requestReceived: { username: string };
   requestChanged: { username: string };
+  photo: { conversation: string; id: string };
   read: { conversation: string; ids: string[] };
   readElsewhere: { username: string; id: string; at: number };
   typing: { username: string };
