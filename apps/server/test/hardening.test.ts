@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Writable } from 'node:stream';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -903,6 +906,7 @@ describe('hardening', () => {
           PATH: process.env['PATH'] ?? '',
           DATABASE_URL: db.url,
           ORBIT_MASTER_KEY: b(randomBytes(32)),
+          ORBIT_BLOB_DIR: mkdtempSync(join(tmpdir(), 'orbit-blobs-')),
           PORT: String(port),
           ORBIT_HASH_WORKERS: '1',
         },

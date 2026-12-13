@@ -1,9 +1,11 @@
 import { type JSX, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { describeError } from '../app/errors';
+import { describePhotoError, redrawPhoto } from '../app/photo';
 import { useSession, useSessionState } from '../app/hooks';
 import type { Session } from '../app/session';
+import { PhotoPreviewSheet } from '../screens/PhotoPreviewSheet';
 import { Button } from './Button';
-import { IconSend } from './icons';
+import { IconPhoto, IconSend } from './icons';
 
 /** The text limit of client-core (UTF-16 code units, protocol §6). */
 export const MAX_UNITS = 8000;
@@ -58,6 +60,10 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
   const hintId = useId();
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** Counts `attach` calls: the result of a superseded call (an older, slower redraw) is dropped. */
+  const attachCount = useRef(0);
+  const [photo, setPhoto] = useState<{ bytes: Uint8Array; width: number; height: number } | null>(null);
 
   const text = value.trimEnd();
   const units = text.length;
@@ -107,7 +113,25 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
     }
   };
 
+  /** A picked or pasted image: redrawn, then shown in the preview sheet. */
+  const attach = async (file: Blob): Promise<void> => {
+    const mine = (attachCount.current += 1);
+    setError(null);
+    try {
+      const redrawn = await redrawPhoto(file);
+      if (mine === attachCount.current) setPhoto(redrawn);
+    } catch (e) {
+      if (mine === attachCount.current) setError(describePhotoError(e));
+    }
+  };
+
+  const closePreview = (): void => {
+    setPhoto(null);
+    area.current?.focus();
+  };
+
   return (
+    <>
     <form
       className="composer"
       onSubmit={(e) => {
@@ -117,6 +141,21 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
     >
       {connection === 'offline' ? <p className="composer__note">Offline. Messages will send when you’re back.</p> : null}
       <div className="composer__row">
+        <Button variant="ghost" icon aria-label="Attach photo" onClick={() => fileInput.current?.click()}>
+          <IconPhoto />
+        </Button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/*"
+          hidden
+          tabIndex={-1}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file !== undefined) void attach(file);
+          }}
+        />
         <textarea
           ref={area}
           className="composer__input"
@@ -129,6 +168,12 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
           enterKeyHint="enter"
           value={value}
           onChange={(e) => change(e.target.value)}
+          onPaste={(e) => {
+            const file = Array.from(e.clipboardData.files).find((f) => f.type.startsWith('image/'));
+            if (file === undefined) return;
+            e.preventDefault();
+            void attach(file);
+          }}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || coarsePointer()) return;
             e.preventDefault();
@@ -154,5 +199,7 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
         )}
       </div>
     </form>
+    <PhotoPreviewSheet username={username} photo={photo} onClose={closePreview} {...(onSending === undefined ? {} : { onSending })} {...(onSendFailed === undefined ? {} : { onSendFailed })} />
+    </>
   );
 }

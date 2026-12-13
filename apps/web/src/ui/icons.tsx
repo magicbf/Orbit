@@ -112,6 +112,16 @@ export function IconSend(props: IconProps): JSX.Element {
   );
 }
 
+export function IconPhoto(props: IconProps): JSX.Element {
+  return (
+    <Icon {...props}>
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+      <circle cx="9" cy="10" r="1.6" />
+      <path d="M4 17l5-4.5 3.5 3 3-2.5L20 16" />
+    </Icon>
+  );
+}
+
 export function IconSearch(props: IconProps): JSX.Element {
   return (
     <Icon {...props}>

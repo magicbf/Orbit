@@ -71,6 +71,9 @@ function isB64(v: unknown): v is string {
   return decodeB64(v) !== undefined;
 }
 
+/** A blob id: 22 chars of base64url for 16 bytes (the last char has only 4 meaningful bits). */
+const BLOB_ID = /^[A-Za-z0-9_-]{21}[AQgw]$/;
+
 function bad(): never {
   throw new OrbitError('bad_response');
 }
@@ -399,6 +402,28 @@ export class Api {
       );
     } catch (e) {
       if (e instanceof OrbitError && e.code === 'link_not_found') return null;
+      throw e;
+    }
+  }
+
+  /** Stores `ciphertext` as a blob and returns its id. */
+  uploadBlob(ciphertext: Uint8Array): Promise<string> {
+    return this.call({ method: 'POST', path: '/v1/blobs', bytes: ciphertext }, true, (v) => {
+      if (!isRec(v) || Object.keys(v).length !== 1 || typeof v['id'] !== 'string' || !BLOB_ID.test(v['id'])) return bad();
+      return v['id'];
+    });
+  }
+
+  /** The blob's bytes, or `null` when it does not exist (any more). Sends no token. */
+  async downloadBlob(id: string): Promise<Uint8Array | null> {
+    if (!BLOB_ID.test(id)) throw new OrbitError('bad_response');
+    try {
+      return await this.call({ method: 'GET', path: `/v1/blobs/${id}`, expect: 'bytes', maxBytes: LIMITS.maxBlobBytes }, false, (v) => {
+        if (!(v instanceof Uint8Array)) return bad();
+        return v;
+      }, (res) => (res.status === 404 ? new OrbitError('not_found') : undefined));
+    } catch (e) {
+      if (e instanceof OrbitError && e.code === 'not_found') return null;
       throw e;
     }
   }

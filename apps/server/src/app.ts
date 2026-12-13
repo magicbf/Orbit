@@ -9,6 +9,7 @@ import Fastify, {
 } from 'fastify';
 import { sha256 } from '@orbit/crypto';
 import { ERROR_STATUS, type ErrorCode } from '@orbit/protocol';
+import { sweepExpiredBlobs } from './blobs/sweep';
 import { sweepExpiredLinkRequests, sweepExpiredPending, sweepUnlistedDevices } from './accounts';
 import { createContext, type AppContext, type AppDeps } from './context';
 import type { Pool } from './db';
@@ -18,6 +19,7 @@ import { sweepExpiredEnvelopes, sweepExpiredEphemeralEnvelopes } from './queue';
 import { registerAccountRoutes } from './routes/account';
 import { registerAuthRoutes } from './routes/auth';
 import { registerBackupRoutes } from './routes/backup';
+import { registerBlobRoutes } from './routes/blobs';
 import { registerBundleRoutes } from './routes/bundles';
 import { registerLinkRoutes } from './routes/link';
 import { registerDeviceRoutes } from './routes/devices';
@@ -259,7 +261,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       });
   }, SWEEP_INTERVAL_MS);
   unlistedSweeper.unref();
+  const blobSweeper = setInterval(() => {
+    sweepExpiredBlobs(ctx.pool, ctx.blobs, ctx.now(), app.log).catch((err: unknown) => {
+      app.log.error({ code: safeCode(err) }, 'blob sweep failed');
+    });
+  }, SWEEP_INTERVAL_MS);
+  blobSweeper.unref();
   app.addHook('onClose', async () => {
+    clearInterval(blobSweeper);
     clearInterval(unlistedSweeper);
     clearInterval(sweeper);
     clearInterval(envelopeSweeper);
@@ -280,6 +289,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await registerAccountRoutes(app);
   await registerRecoveryRoutes(app);
   await registerLinkRoutes(app);
+  await registerBlobRoutes(app);
 
   return app;
 }

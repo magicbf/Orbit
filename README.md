@@ -1,6 +1,18 @@
+<p align="center">
+  <img src="docs/assets/readme-hero.svg" alt="Orbit — end-to-end encrypted messaging. No phone number, no email, just a username." width="100%">
+</p>
+
 # Orbit
 
 Orbit is an end-to-end encrypted messenger. The cryptographic core is a pure TypeScript library built on libsodium, developed in a pnpm monorepo.
+
+<p align="center">
+  <img src="docs/assets/readme-features.svg" alt="Private by design, sealed sender, verified contacts, clean photos" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/assets/readme-app.svg" alt="The Orbit web app: a chat with a photo, a Read tick, a verified contact and the privacy switches" width="100%">
+</p>
 
 ## Layout
 
@@ -99,6 +111,13 @@ because the password-hashing worker threads load it by that relative path.
 | `ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR` | no | bundle fetches per IP prefix per hour, default `300` |
 | `ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE` | no | message sends per sender account per minute, default `120` |
 | `ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR` | no | distinct recipient usernames per sender account per hour, default `50` |
+| `ORBIT_BLOB_STORE` | no | where photo blobs are kept: `disk` (default) or `s3` |
+| `ORBIT_BLOB_DIR` | with `disk` | directory for blob files |
+| `ORBIT_S3_ENDPOINT`, `ORBIT_S3_BUCKET`, `ORBIT_S3_ACCESS_KEY_ID`, `ORBIT_S3_SECRET_ACCESS_KEY` | with `s3` | S3-compatible store (path-style URLs) |
+| `ORBIT_S3_REGION` | no | signing region, default `us-east-1` |
+| `ORBIT_LIMIT_BLOB_UPLOADS_PER_ACCOUNT_PER_HOUR` | no | blob uploads per account per hour, default `60` |
+| `ORBIT_LIMIT_BLOB_BYTES_PER_ACCOUNT_PER_DAY` | no | blob bytes per account per day, default `524288000` |
+| `ORBIT_LIMIT_BLOB_DOWNLOADS_PER_IP_PER_HOUR` | no | blob downloads per IP prefix per hour, default `2000` |
 | `ORBIT_QUEUE_MAX_PER_DEVICE` | no | envelopes queued for one device; a send that would exceed it gets `429 queue_full`, default `5000` |
 | `ORBIT_WS_ACK_WINDOW` | no | unacknowledged envelopes in flight per WebSocket, 1 to 1000, default `100` |
 | `ORBIT_WS_AUTH_TIMEOUT_MS` | no | time a WebSocket has to send its auth frame, default `5000` |

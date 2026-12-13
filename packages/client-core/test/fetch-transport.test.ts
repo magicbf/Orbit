@@ -232,3 +232,55 @@ describe('createFetchTransport connect', () => {
     expect(ws.closedWith).toEqual({});
   });
 });
+
+describe('createFetchTransport bytes', () => {
+  it('sends bytes as application/octet-stream', async () => {
+    const { fn, calls } = fakeFetch(() => new Response('{"id":"x"}', { status: 200 }));
+    const t = createFetchTransport('http://h:1', { fetch: fn });
+    const bytes = new Uint8Array([1, 2, 3]);
+    await t.request({ method: 'POST', path: '/v1/blobs', token: 'tok', bytes });
+    expect(headerOf(calls[0]!, 'content-type')).toBe('application/octet-stream');
+    expect(calls[0]!.init.body).toBe(bytes);
+  });
+
+  it('returns a Uint8Array for a 2xx reply when bytes are expected', async () => {
+    const { fn } = fakeFetch(() => new Response(new Uint8Array([9, 8, 7]), { status: 200 }));
+    const res = await createFetchTransport('http://h:1', { fetch: fn }).request({ method: 'GET', path: '/v1/blobs/x', expect: 'bytes' });
+    expect(res.body).toBeInstanceOf(Uint8Array);
+    expect([...(res.body as Uint8Array)]).toEqual([9, 8, 7]);
+  });
+
+  it('fails and stops reading once a reply passes maxBytes', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(10));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { fn } = fakeFetch(() => new Response(body, { status: 200 }));
+    const t = createFetchTransport('http://h:1', { fetch: fn });
+    await expect(t.request({ method: 'GET', path: '/v1/blobs/x', expect: 'bytes', maxBytes: 25 })).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+
+  it('accepts a reply of exactly maxBytes', async () => {
+    const { fn } = fakeFetch(() => new Response(new Uint8Array(25), { status: 200 }));
+    const res = await createFetchTransport('http://h:1', { fetch: fn }).request({ method: 'GET', path: '/v1/blobs/x', expect: 'bytes', maxBytes: 25 });
+    expect((res.body as Uint8Array).length).toBe(25);
+  });
+
+  it('parses an error reply as JSON even when bytes are expected', async () => {
+    const { fn } = fakeFetch(() => new Response('{"error":"not_found"}', { status: 404 }));
+    const res = await createFetchTransport('http://h:1', { fetch: fn }).request({ method: 'GET', path: '/v1/blobs/x', expect: 'bytes' });
+    expect(res).toEqual({ status: 404, body: { error: 'not_found' } });
+  });
+
+  it('still parses JSON by default', async () => {
+    const { fn } = fakeFetch(() => new Response('{"a":1}', { status: 200 }));
+    const res = await createFetchTransport('http://h:1', { fetch: fn }).request({ method: 'GET', path: '/p' });
+    expect(res.body).toEqual({ a: 1 });
+  });
+});

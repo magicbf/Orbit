@@ -39,7 +39,13 @@ export interface Config {
     sealedSendsPerIpPerHour: number;
     sealedBundlesPerIpPerHour: number;
     sealedSendsPerRecipientPerHour: number;
+    blobUploadsPerAccountPerHour: number;
+    blobBytesPerAccountPerDay: number;
+    blobDownloadsPerIpPerHour: number;
   };
+  blobs:
+    | { kind: 'disk'; dir: string }
+    | { kind: 's3'; endpoint: string; bucket: string; region: string; accessKeyId: string; secretAccessKey: string };
   /** Most envelopes queued for one device; a send that would exceed it is `queue_full`. */
   queueMaxPerDevice: number;
   /** `closeTimeoutMs` is not configurable from the environment; tests lower it. */
@@ -79,6 +85,28 @@ function parseTrustProxy(raw: string | undefined): number {
   if (raw === undefined || raw === '' || raw === '0' || raw === 'false') return 0;
   if (/^[1-9]$/.test(raw) && Number(raw) <= MAX_PROXY_HOPS) return Number(raw);
   throw new ConfigError(`ORBIT_TRUST_PROXY must be 0, false or a proxy hop count from 1 to ${MAX_PROXY_HOPS}`);
+}
+
+function required(env: Env, name: string): string {
+  const v = env[name];
+  if (v === undefined || v === '') throw new ConfigError(`${name} is required`);
+  return v;
+}
+
+function parseBlobs(env: Env): Config['blobs'] {
+  const kind = env['ORBIT_BLOB_STORE'] || 'disk';
+  if (kind === 'disk') return { kind, dir: required(env, 'ORBIT_BLOB_DIR') };
+  if (kind === 's3') {
+    return {
+      kind,
+      endpoint: required(env, 'ORBIT_S3_ENDPOINT'),
+      bucket: required(env, 'ORBIT_S3_BUCKET'),
+      region: env['ORBIT_S3_REGION'] || 'us-east-1',
+      accessKeyId: required(env, 'ORBIT_S3_ACCESS_KEY_ID'),
+      secretAccessKey: required(env, 'ORBIT_S3_SECRET_ACCESS_KEY'),
+    };
+  }
+  throw new ConfigError('ORBIT_BLOB_STORE must be disk or s3');
 }
 
 /** Default hashing pool size: the available parallelism, capped at 4, and never below 1. */
@@ -154,7 +182,11 @@ export function loadConfig(env: Env): Config {
       sealedSendsPerIpPerHour: intVar(env, 'ORBIT_LIMIT_SEALED_SENDS_PER_IP_PER_HOUR', 600, 1, INT_MAX),
       sealedBundlesPerIpPerHour: intVar(env, 'ORBIT_LIMIT_SEALED_BUNDLES_PER_IP_PER_HOUR', 120, 1, INT_MAX),
       sealedSendsPerRecipientPerHour: intVar(env, 'ORBIT_LIMIT_SEALED_SENDS_PER_RECIPIENT_PER_HOUR', 1000, 1, INT_MAX),
+      blobUploadsPerAccountPerHour: intVar(env, 'ORBIT_LIMIT_BLOB_UPLOADS_PER_ACCOUNT_PER_HOUR', 60, 1, INT_MAX),
+      blobBytesPerAccountPerDay: intVar(env, 'ORBIT_LIMIT_BLOB_BYTES_PER_ACCOUNT_PER_DAY', 524_288_000, 1, INT_MAX),
+      blobDownloadsPerIpPerHour: intVar(env, 'ORBIT_LIMIT_BLOB_DOWNLOADS_PER_IP_PER_HOUR', 2000, 1, INT_MAX),
     },
+    blobs: parseBlobs(env),
     queueMaxPerDevice: intVar(env, 'ORBIT_QUEUE_MAX_PER_DEVICE', 5000, 1, INT_MAX),
     ws: {
       ackWindow: intVar(env, 'ORBIT_WS_ACK_WINDOW', 100, 1, 1000),

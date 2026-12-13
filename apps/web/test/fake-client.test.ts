@@ -19,7 +19,7 @@ function recorder(c: FakeClient): { [K in keyof ClientEvents]: ClientEvents[K][]
   const r = { message: [], sent: [], connection: [], identityChanged: [], requestReceived: [], requestChanged: [], settingsChanged: [],
     read: [],
     readElsewhere: [],
-    typing: [], undecryptable: [], signedOut: [], replaced: [], rateLimited: [] } as {
+    typing: [], undecryptable: [], signedOut: [], replaced: [], rateLimited: [], photo: [] } as {
     [K in keyof ClientEvents]: ClientEvents[K][];
   };
   for (const k of Object.keys(r) as (keyof ClientEvents)[]) c.on(k, (e) => (r[k] as unknown[]).push(e));

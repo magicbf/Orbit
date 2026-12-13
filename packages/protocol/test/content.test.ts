@@ -245,3 +245,57 @@ describe('read, typing and settings content', () => {
     expect(() => encodeContent({ ...typing, extra: 1, readReceipts: true } as unknown as MessageContent)).toThrow(RangeError);
   });
 });
+
+describe('photo', () => {
+  const KEY = 'A'.repeat(43);
+  const photo = { blob: ID, key: KEY, digest: KEY, size: 1000, width: 640, height: 480 };
+  const withPhoto = (over: Record<string, unknown> = {}) => ({ ...validObject(), body: '', photo: { ...photo, ...over } });
+
+  it('round-trips a photo with an empty and a non-empty caption', () => {
+    const c: MessageContent = { id: ID, t: 5, kind: 'text', body: '', photo };
+    expect(decodeContent(encodeContent(c))).toEqual(c);
+    const d: MessageContent = { ...c, body: 'look', syncTo: 'bob' };
+    expect(decodeContent(encodeContent(d))).toEqual(d);
+  });
+
+  it('keeps an empty body invalid without a photo', () => {
+    expect(decodeContent(padJson({ ...validObject(), body: '' }))).toBeNull();
+    expect(() => encodeContent({ ...base, body: '' })).toThrow(RangeError);
+  });
+
+  it('rejects photo on other kinds', () => {
+    const p = photo;
+    expect(decodeContent(padJson({ v: 1, id: ID, t: 1, kind: 'typing', photo: p }))).toBeNull();
+    expect(decodeContent(padJson({ v: 1, id: ID, t: 1, kind: 'read', ids: [ID], photo: p }))).toBeNull();
+    expect(decodeContent(padJson({ v: 1, id: ID, t: 1, kind: 'settings', readReceipts: true, typing: true, photo: p }))).toBeNull();
+    expect(decodeContent(padJson({ v: 1, id: ID, t: 1, kind: 'backup_key', key: KEY, photo: p }))).toBeNull();
+    expect(decodeContent(padJson({ v: 1, id: ID, t: 1, kind: 'profile_key', key: KEY, photo: p }))).toBeNull();
+    expect(
+      decodeContent(padJson({ v: 1, id: ID, t: 1, kind: 'contact_state', username: 'bob', identityKey: KEY, state: 'trusted', verified: false, photo: p })),
+    ).toBeNull();
+  });
+
+  it('rejects a photo with a missing, mistyped, out-of-range or malformed field', () => {
+    expect(decodeContent(padJson(withPhoto()))).not.toBeNull();
+    for (const k of Object.keys(photo)) {
+      expect(decodeContent(padJson(withPhoto({ [k]: undefined })))).toBeNull();
+    }
+    expect(decodeContent(padJson(withPhoto({ size: '5' })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ blob: 5 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ size: 0 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ size: 1.5 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ size: 10_485_760 })))).not.toBeNull();
+    expect(decodeContent(padJson(withPhoto({ size: 10_485_761 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ width: 0 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ width: 2048 })))).not.toBeNull();
+    expect(decodeContent(padJson(withPhoto({ width: 2049 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ height: 0 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ height: 2049 })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ blob: 'short' })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ key: 'short' })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ digest: ID })))).toBeNull();
+    expect(decodeContent(padJson(withPhoto({ extra: 1 })))).toBeNull();
+    expect(decodeContent(padJson({ ...validObject(), photo: null }))).toBeNull();
+    expect(() => encodeContent({ ...base, body: '', photo: { ...photo, width: 0 } })).toThrow(RangeError);
+  });
+});

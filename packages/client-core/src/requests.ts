@@ -2,6 +2,7 @@ import { fromBase64Url, equal, verifyDeviceList, type Bytes } from '@orbit/crypt
 import { backupChanges, backupDirtyOps, withBackupDirty } from './backup';
 import type { Core } from './core';
 import { OrbitError } from './errors';
+import { photoWipeOps, releaseRequestPhotos } from './photos';
 import { canShareProfileKey, finishRotation, queueProfileKey, startRotation } from './profile';
 import { del, keys, listJson, put, readJson, requireSignedIn, toMessage, type ContactRecord, type MessageRecord } from './state';
 import type { Message, StoreOp } from './types';
@@ -93,8 +94,12 @@ export async function acceptRequest(core: Core, username: string): Promise<void>
   if (share) queueProfileKey(core, username, ops, now);
   await queueContactState(core, account, username, contact.identityKey, 'trusted', false, ops);
   ops.push(...(await backupDirtyOps(core)));
+  // The photos that waited for this decision are fetched now.
+  const released = await releaseRequestPhotos(core, username);
+  ops.push(...released.ops);
   await core.store.batch(ops);
   core.events.emit('requestChanged', { username });
+  released.started();
 }
 
 /**
@@ -109,6 +114,8 @@ export async function wipeOps(core: Core, username: string, sessions: boolean): 
   for (const prefix of prefixes) {
     for (const { key } of await core.store.list(prefix)) ops.push(del(key));
   }
+  // A photo message keeps its JPEG under its own key.
+  ops.push(...(await photoWipeOps(core, username)));
   return ops;
 }
 

@@ -10,7 +10,7 @@ import { buildSw } from '../scripts/build-sw';
 const API = 'https://api.orbit.example';
 /** The CSP of the Global Constraints (api origin filled in), minus `frame-ancestors`, which a meta tag cannot carry. */
 const EXPECTED_CSP =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; " +
   `connect-src 'self' ${API} wss://api.orbit.example; object-src 'none'; base-uri 'none'; form-action 'none'`;
 
 /** `url` is `allowed`, or goes on from it at a boundary: an origin must not continue as a longer host or a port. */

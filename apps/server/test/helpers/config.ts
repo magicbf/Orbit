@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Config } from '../../src/config';
 
 const MIB = 1024 * 1024;
@@ -33,7 +36,11 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
       sealedSendsPerIpPerHour: 600,
       sealedBundlesPerIpPerHour: 120,
       sealedSendsPerRecipientPerHour: 1000,
+      blobUploadsPerAccountPerHour: 60,
+      blobBytesPerAccountPerDay: 524_288_000,
+      blobDownloadsPerIpPerHour: 2000,
     },
+    blobs: { kind: 'disk', dir: mkdtempSync(join(tmpdir(), 'orbit-blobs-')) },
     queueMaxPerDevice: 5000,
     ws: { ackWindow: 100, authTimeoutMs: 300, pingIntervalMs: 200 },
     hash: { opsLimit: 1, memLimitBytes: 8 * MIB, workers: 1, queueMax: 64 },
