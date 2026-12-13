@@ -1,0 +1,268 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="The Orbit web app: a chat with a photo, read ticks and a verified contact">
+<title>The Orbit web app</title>
+<defs>
+<radialGradient id="neb1" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#6A3DE8" stop-opacity=".55"/><stop offset=".55" stop-color="#4B25B8" stop-opacity=".18"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+<radialGradient id="neb2" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#C25FD6" stop-opacity=".45"/><stop offset=".6" stop-color="#8A3DB0" stop-opacity=".12"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+<radialGradient id="neb3" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#4B6BFF" stop-opacity=".4"/><stop offset=".6" stop-color="#2A3DB8" stop-opacity=".1"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+<linearGradient id="grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3A1C9A"/><stop offset=".52" stop-color="#6A3DE8"/><stop offset="1" stop-color="#A84BC9"/></linearGradient>
+<linearGradient id="gradText" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#B79CFF"/><stop offset=".5" stop-color="#E7DCFF"/><stop offset="1" stop-color="#E9A8F5"/></linearGradient>
+<linearGradient id="hair" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#A88BFF" stop-opacity="0"/><stop offset=".5" stop-color="#A88BFF" stop-opacity=".55"/><stop offset="1" stop-color="#A88BFF" stop-opacity="0"/></linearGradient>
+<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>
+
+<linearGradient id="out" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6A3DE8"/><stop offset="1" stop-color="#A84BC9"/></linearGradient>
+<clipPath id="win"><rect x="20" y="20" width="1240" height="720" rx="22"/></clipPath>
+<clipPath id="convo"><rect x="420" y="108" width="500" height="632"/></clipPath>
+<filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="14"/></filter>
+</defs>
+<rect width="1280" height="760" fill="none"/>
+<rect x="30" y="34" width="1220" height="710" rx="22" fill="#6A3DE8" opacity=".25" filter="url(#shadow)"/>
+<g clip-path="url(#win)">
+<rect x="20" y="20" width="1240" height="720" fill="#000"/>
+<!-- title bar -->
+<rect x="20" y="20" width="1240" height="44" fill="#0B0813"/>
+<circle cx="46" cy="42" r="6" fill="#2A2540"/><circle cx="66" cy="42" r="6" fill="#2A2540"/><circle cx="86" cy="42" r="6" fill="#2A2540"/>
+<rect x="560" y="30" width="160" height="24" rx="12" fill="#16122A"/>
+<text x="640" y="47" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#A39BC2" text-anchor="middle">orbit.example</text>
+<!-- rail -->
+<rect x="20" y="64" width="64" height="676" fill="#0B0813"/>
+<svg x="30" y="76" width="44" height="44" viewBox="0 0 200 200">
+<defs>
+<linearGradient id="c-om-ring" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4B6BFF"/><stop offset=".5" stop-color="#6A3DE8"/><stop offset="1" stop-color="#C25FD6"/></linearGradient>
+<linearGradient id="c-om-front" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4B6BFF"/><stop offset=".45" stop-color="#6A3DE8"/><stop offset="1" stop-color="#C25FD6"/></linearGradient>
+<linearGradient id="c-om-back" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#C25FD6" stop-opacity=".75"/><stop offset=".5" stop-color="#8F63FF" stop-opacity=".45"/><stop offset="1" stop-color="#4B6BFF" stop-opacity=".75"/></linearGradient>
+<radialGradient id="c-om-base" cx="36%" cy="30%" r="78%"><stop offset="0" stop-color="#CBB6FF"/><stop offset=".35" stop-color="#7E52F5"/><stop offset=".75" stop-color="#4D25C9"/><stop offset="1" stop-color="#22106A"/></radialGradient>
+<radialGradient id="c-om-shade" cx="34%" cy="28%" r="80%"><stop offset=".45" stop-color="#1A0B4F" stop-opacity="0"/><stop offset="1" stop-color="#140840" stop-opacity=".6"/></radialGradient>
+<radialGradient id="c-om-atmo" cx="50%" cy="50%" r="50%"><stop offset=".8" stop-color="#9C6BFF" stop-opacity="0"/><stop offset=".88" stop-color="#9C6BFF" stop-opacity=".35"/><stop offset="1" stop-color="#C25FD6" stop-opacity="0"/></radialGradient>
+<radialGradient id="c-om-gloss" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="c-om-rim" x1="0" y1="0" x2="1" y2="1"><stop offset=".7" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#7FA0FF" stop-opacity=".9"/></linearGradient>
+<clipPath id="c-om-clip"><circle cx="100" cy="100" r="46"/></clipPath>
+<filter id="c-om-soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2"/></filter>
+</defs>
+<path d="M28 33Q28 40 35 40Q28 40 28 47Q28 40 21 40Q28 40 28 33Z" fill="#B79CFF" opacity="0.9"/><path d="M172 157.5Q172 162 176.5 162Q172 162 172 166.5Q172 162 167.5 162Q172 162 172 157.5Z" fill="#C25FD6" opacity="0.75"/><path d="M160 33.4Q160 36 162.6 36Q160 36 160 38.6Q160 36 157.4 36Q160 36 160 33.4Z" fill="#B79CFF" opacity="0.6"/><path d="M44 163.8Q44 166 46.2 166Q44 166 44 168.2Q44 166 41.8 166Q44 166 44 163.8Z" fill="#9C6BFF" opacity="0.5"/>
+<g transform="translate(100 100) rotate(-24)"><path d="M-95 0A95 27 0 0 1 95 0L87.5 0A87.5 24.5 0 0 0 -87.5 0Z" fill="url(#c-om-back)"/></g>
+<circle cx="100" cy="100" r="53" fill="url(#c-om-atmo)"/>
+<g clip-path="url(#c-om-clip)">
+<circle cx="100" cy="100" r="46" fill="url(#c-om-base)"/>
+<g transform="translate(100 100) rotate(-20)" fill="none" stroke="#fff" stroke-width=".8"><ellipse cx="0" cy="37.8" rx="23" ry="7.22" opacity=".16"/><path d="M-23 37.8A23 7.22 0 0 0 23 37.8" opacity=".42"/><ellipse cx="0" cy="25" rx="37.7" ry="11.84" opacity=".16"/><path d="M-37.7 25A37.7 11.84 0 0 0 37.7 25" opacity=".42"/><ellipse cx="0" cy="9.1" rx="45" ry="14.13" opacity=".16"/><path d="M-45 9.1A45 14.13 0 0 0 45 9.1" opacity=".42"/><ellipse cx="0" cy="-9.1" rx="45" ry="14.13" opacity=".16"/><path d="M-45 -9.1A45 14.13 0 0 0 45 -9.1" opacity=".42"/><ellipse cx="0" cy="-25" rx="37.7" ry="11.84" opacity=".16"/><path d="M-37.7 -25A37.7 11.84 0 0 0 37.7 -25" opacity=".42"/><ellipse cx="0" cy="-37.8" rx="23" ry="7.22" opacity=".16"/><path d="M-23 -37.8A23 7.22 0 0 0 23 -37.8" opacity=".42"/><ellipse cx="0" cy="0" rx="23" ry="43.7" opacity=".28"/><ellipse cx="0" cy="0" rx="39.8" ry="43.7" opacity=".28"/><path d="M0 -46V46" opacity=".28"/></g>
+<g transform="translate(100 100) rotate(-20)"><path d="M-26.6 -16.7L-9.8 -13.6" stroke="#F3D7FF" stroke-width="1" opacity=".75"/><path d="M-6 -30.8L9.8 -13.6" stroke="#F3D7FF" stroke-width="1" opacity=".75"/><path d="M9.8 -13.6L11.6 4.6" stroke="#F3D7FF" stroke-width="1" opacity=".75"/><path d="M11.6 4.6L31.8 0.9" stroke="#F3D7FF" stroke-width="1" opacity=".75"/><circle cx="-26.6" cy="-16.7" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="-26.6" cy="-16.7" r="1.5" fill="#fff"/><circle cx="-9.8" cy="-13.6" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="-9.8" cy="-13.6" r="1.5" fill="#fff"/><circle cx="-6" cy="-30.8" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="-6" cy="-30.8" r="1.5" fill="#fff"/><circle cx="9.8" cy="-13.6" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="9.8" cy="-13.6" r="1.5" fill="#fff"/><circle cx="16.3" cy="-32.7" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="16.3" cy="-32.7" r="1.5" fill="#fff"/><circle cx="11.6" cy="4.6" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="11.6" cy="4.6" r="1.5" fill="#fff"/><circle cx="31.8" cy="0.9" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="31.8" cy="0.9" r="1.5" fill="#fff"/><circle cx="-9.8" cy="36.5" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="-9.8" cy="36.5" r="1.5" fill="#fff"/><circle cx="9.8" cy="36.5" r="3.2" fill="#F3C6F7" opacity=".3"/><circle cx="9.8" cy="36.5" r="1.5" fill="#fff"/></g>
+<circle cx="100" cy="100" r="46" fill="url(#c-om-shade)"/>
+<ellipse cx="84" cy="79" rx="14" ry="8" fill="url(#c-om-gloss)" transform="rotate(-32 84 79)" opacity=".7"/>
+<g transform="translate(100 100) rotate(-24) translate(0 -5)"><path d="M-96 0A96 47.5 0 0 0 96 0L86.5 0A86.5 32.5 0 0 1 -86.5 0Z" fill="#120634" opacity=".4" filter="url(#c-om-soft)"/></g>
+</g>
+<circle cx="100" cy="100" r="45.2" fill="none" stroke="url(#c-om-rim)" stroke-width="1.6"/>
+<g transform="translate(100 100) rotate(-24)">
+<path d="M-95 0A95 46.5 0 0 0 95 0L87.5 0A87.5 33.5 0 0 1 -87.5 0Z" fill="url(#c-om-front)"/>
+<path d="M-91.25 3A91.25 40 0 0 0 91.25 3" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round" opacity=".4"/>
+<path d="M8.9 0L-6.5 -8.1L-6.5 8.1Z" transform="translate(87.72 11.03) rotate(303.19)" fill="url(#c-om-ring)"/>
+<path d="M8.9 0L-6.5 -8.1L-6.5 8.1Z" transform="translate(-87.72 11.03) rotate(-123.19)" fill="url(#c-om-ring)"/>
+<circle cx="12.7" cy="39.61" r="2.6" fill="#fff" opacity="0.9"/><circle cx="-4.78" cy="39.95" r="1.95" fill="#fff" opacity="0.68"/><circle cx="-20.53" cy="38.97" r="1.3" fill="#fff" opacity="0.46"/>
+<g transform="translate(34.18 37.09) rotate(349.96) scale(1.1)"><rect x="-14" y="-9.5" width="28" height="19" rx="3.5" fill="#fff" stroke="url(#c-om-ring)" stroke-width="2.6"/><path d="M-11.5 -6.5L0 2.4L11.5 -6.5" fill="none" stroke="url(#c-om-ring)" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></g>
+</g>
+</svg>
+<rect x="34" y="138" width="36" height="36" rx="10" fill="#16122A"/>
+<path d="M44 148h16v11h-9l-4 4v-4h-3z" fill="none" stroke="#C9BCFF" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M42 199l3.5-9h13l3.5 9v6h-20z M42 199h6l1.5 3h5l1.5-3h6" fill="none" stroke="#7E76A0" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="64" cy="188" r="7" fill="#6A3DE8"/><text x="64" y="191.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<rect x="44" y="232" width="16" height="11" rx="2" fill="none" stroke="#7E76A0" stroke-width="1.6"/><path d="M48 247h8" stroke="#7E76A0" stroke-width="1.6" stroke-linecap="round"/>
+<circle cx="52" cy="700" r="15" fill="url(#out)"/><text x="52" y="705" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">YOU</text>
+<!-- chat list -->
+<rect x="84" y="64" width="324" height="676" fill="#05030A"/>
+<rect x="408" y="64" width="1" height="676" fill="#fff" opacity=".07"/>
+<text x="104" y="106" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#EEEAFB" text-anchor="start">Chats</text>
+<rect x="356" y="84" width="34" height="34" rx="11" fill="url(#out)"/><path d="M373 94v14M366 101h14" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<rect x="100" y="128" width="292" height="34" rx="11" fill="#131020"/>
+<circle cx="120" cy="144" r="5.5" fill="none" stroke="#7E76A0" stroke-width="1.5"/><path d="M124 148l4 4" stroke="#7E76A0" stroke-width="1.5" stroke-linecap="round"/>
+<text x="136" y="149.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#7E76A0" text-anchor="start">Search</text>
+<rect x="96" y="170" width="300" height="64" rx="14" fill="#16122A"/><defs><linearGradient id="av0" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8F63FF"/><stop offset="1" stop-color="#C25FD6"/></linearGradient></defs><circle cx="132" cy="202" r="22" fill="url(#av0)"/><text x="132" y="209.9" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19.8" font-weight="700" fill="#fff">MC</text><text x="166" y="197" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#EEEAFB" text-anchor="start">Maya Chen</text><text x="166" y="219" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#A39BC2" text-anchor="start">Photo · The view from the rooftop</text><text x="384" y="197" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#7E76A0" text-anchor="end">18:42</text><defs><linearGradient id="av1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4B6BFF"/><stop offset="1" stop-color="#8F63FF"/></linearGradient></defs><circle cx="132" cy="274" r="22" fill="url(#av1)"/><text x="132" y="281.9" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19.8" font-weight="700" fill="#fff">JR</text><text x="166" y="269" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#EEEAFB" text-anchor="start">Jonas Reed</text><text x="166" y="291" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#A88BFF" text-anchor="start">typing…</text><text x="384" y="269" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#7E76A0" text-anchor="end">18:10</text><circle cx="374" cy="286" r="10" fill="#6A3DE8"/><text x="374" y="290.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#fff" text-anchor="middle">2</text><defs><linearGradient id="av2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3FA7E0"/><stop offset="1" stop-color="#6A3DE8"/></linearGradient></defs><circle cx="132" cy="346" r="22" fill="url(#av2)"/><text x="132" y="353.9" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19.8" font-weight="700" fill="#fff">AK</text><text x="166" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#EEEAFB" text-anchor="start">Aiko</text><text x="166" y="363" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#A39BC2" text-anchor="start">Thanks! That worked</text><text x="384" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#7E76A0" text-anchor="end">16:20</text><defs><linearGradient id="av3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2FB59A"/><stop offset="1" stop-color="#4B6BFF"/></linearGradient></defs><circle cx="132" cy="418" r="22" fill="url(#av3)"/><text x="132" y="425.9" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19.8" font-weight="700" fill="#fff">SV</text><text x="166" y="413" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#EEEAFB" text-anchor="start">Sam Vega</text><text x="166" y="435" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#A39BC2" text-anchor="start">Voice of reason, as always</text><text x="384" y="413" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#7E76A0" text-anchor="end">Mon</text><defs><linearGradient id="av4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E06A9E"/><stop offset="1" stop-color="#A84BC9"/></linearGradient></defs><circle cx="132" cy="490" r="22" fill="url(#av4)"/><text x="132" y="497.9" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19.8" font-weight="700" fill="#fff">LN</text><text x="166" y="485" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" fill="#EEEAFB" text-anchor="start">Lena</text><text x="166" y="507" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#A39BC2" text-anchor="start">See you on Saturday</text><text x="384" y="485" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#7E76A0" text-anchor="end">Sun</text>
+<text x="246" y="716" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#7E76A0" text-anchor="middle">🔒 Your chats are end-to-end encrypted</text>
+<!-- conversation -->
+<g clip-path="url(#convo)">
+<rect x="409" y="64" width="520" height="676" fill="#000"/>
+<ellipse cx="660" cy="420" rx="300" ry="260" fill="url(#neb1)" opacity=".5"/>
+<g opacity=".8"><circle cx="579.0" cy="425.4" r="0.8" fill="#E9C8FF" opacity="0.54"/>
+<circle cx="243.1" cy="611.0" r="0.8" fill="#FFFFFF" opacity="0.66"/>
+<circle cx="120.5" cy="230.6" r="0.5" fill="#FFFFFF" opacity="0.60"/>
+<circle cx="762.2" cy="301.1" r="0.8" fill="#E9C8FF" opacity="0.68"/>
+<circle cx="832.1" cy="473.6" r="1.0" fill="#FFFFFF" opacity="0.29"/>
+<circle cx="243.5" cy="183.9" r="0.5" fill="#D9CCFF" opacity="0.76"/>
+<circle cx="563.9" cy="640.2" r="1.0" fill="#D9CCFF" opacity="0.40"/>
+<circle cx="639.7" cy="503.5" r="0.8" fill="#B79CFF" opacity="0.68"/>
+<circle cx="1277.0" cy="756.7" r="0.5" fill="#D9CCFF" opacity="0.71"/>
+<circle cx="970.2" cy="389.8" r="0.5" fill="#FFFFFF" opacity="0.30"/>
+<circle cx="512.5" cy="643.4" r="0.8" fill="#FFFFFF" opacity="0.29"/>
+<circle cx="1084.6" cy="0.4" r="0.6" fill="#FFFFFF" opacity="0.85"/>
+<circle cx="601.6" cy="745.1" r="0.8" fill="#E9C8FF" opacity="0.52"/>
+<circle cx="805.7" cy="591.7" r="0.7" fill="#D9CCFF" opacity="0.47"/>
+<circle cx="425.7" cy="732.7" r="0.5" fill="#FFFFFF" opacity="0.34"/>
+<circle cx="14.0" cy="353.4" r="0.8" fill="#E9C8FF" opacity="0.37"/>
+<circle cx="241.1" cy="386.7" r="1.0" fill="#B79CFF" opacity="0.75"/>
+<circle cx="824.0" cy="88.5" r="0.8" fill="#FFFFFF" opacity="0.89"/>
+<circle cx="345.3" cy="737.9" r="1.0" fill="#FFFFFF" opacity="0.45"/>
+<circle cx="269.7" cy="299.6" r="1.0" fill="#FFFFFF" opacity="0.67"/>
+<circle cx="53.9" cy="111.2" r="0.8" fill="#E9C8FF" opacity="0.42"/>
+<circle cx="421.1" cy="225.2" r="0.5" fill="#FFFFFF" opacity="0.30"/>
+<circle cx="745.9" cy="184.7" r="1.0" fill="#E9C8FF" opacity="0.49"/>
+<circle cx="580.1" cy="728.9" r="0.8" fill="#FFFFFF" opacity="0.79"/>
+<circle cx="1109.2" cy="138.9" r="0.6" fill="#FFFFFF" opacity="0.45"/>
+<circle cx="1046.8" cy="189.6" r="0.6" fill="#E9C8FF" opacity="0.35"/>
+<circle cx="251.6" cy="722.1" r="0.8" fill="#B79CFF" opacity="0.64"/>
+<circle cx="60.7" cy="82.9" r="1.0" fill="#FFFFFF" opacity="0.88"/>
+<circle cx="947.0" cy="297.6" r="0.8" fill="#E9C8FF" opacity="0.79"/>
+<circle cx="628.5" cy="395.3" r="1.0" fill="#FFFFFF" opacity="0.89"/>
+<circle cx="292.3" cy="425.1" r="1.0" fill="#D9CCFF" opacity="0.65"/>
+<circle cx="271.9" cy="695.4" r="1.0" fill="#D9CCFF" opacity="0.26"/>
+<circle cx="526.6" cy="189.3" r="0.5" fill="#D9CCFF" opacity="0.36"/>
+<circle cx="679.7" cy="739.5" r="0.5" fill="#B79CFF" opacity="0.49"/>
+<circle cx="1255.0" cy="499.3" r="1.0" fill="#FFFFFF" opacity="0.59"/>
+<circle cx="755.0" cy="701.9" r="0.8" fill="#D9CCFF" opacity="0.84"/>
+<circle cx="1232.3" cy="16.2" r="1.0" fill="#FFFFFF" opacity="0.30"/>
+<circle cx="935.0" cy="242.4" r="0.5" fill="#E9C8FF" opacity="0.30"/>
+<circle cx="470.8" cy="33.8" r="1.0" fill="#FFFFFF" opacity="0.73"/>
+<circle cx="1015.4" cy="695.4" r="0.7" fill="#B79CFF" opacity="0.31"/>
+<circle cx="1153.1" cy="662.0" r="0.8" fill="#FFFFFF" opacity="0.86"/>
+<circle cx="1105.2" cy="435.3" r="1.0" fill="#B79CFF" opacity="0.68"/>
+<circle cx="745.8" cy="462.7" r="0.5" fill="#FFFFFF" opacity="0.31"/>
+<circle cx="1271.5" cy="668.6" r="1.0" fill="#E9C8FF" opacity="0.46"/>
+<circle cx="585.9" cy="351.6" r="1.0" fill="#E9C8FF" opacity="0.30"/>
+<circle cx="38.1" cy="457.0" r="0.8" fill="#FFFFFF" opacity="0.26"/>
+<circle cx="636.5" cy="467.0" r="0.8" fill="#FFFFFF" opacity="0.42"/>
+<circle cx="471.0" cy="108.8" r="1.0" fill="#FFFFFF" opacity="0.38"/>
+<circle cx="964.8" cy="260.3" r="0.8" fill="#FFFFFF" opacity="0.57"/>
+<circle cx="418.5" cy="506.1" r="0.6" fill="#FFFFFF" opacity="0.66"/>
+<circle cx="1126.7" cy="292.2" r="1.0" fill="#FFFFFF" opacity="0.85"/>
+<circle cx="174.3" cy="377.3" r="0.5" fill="#D9CCFF" opacity="0.71"/>
+<circle cx="1052.0" cy="85.8" r="0.8" fill="#FFFFFF" opacity="0.43"/>
+<circle cx="1063.5" cy="290.7" r="1.0" fill="#D9CCFF" opacity="0.57"/>
+<circle cx="916.8" cy="639.8" r="1.0" fill="#FFFFFF" opacity="0.54"/>
+<circle cx="1060.8" cy="211.4" r="1.0" fill="#D9CCFF" opacity="0.28"/>
+<circle cx="730.3" cy="234.9" r="1.0" fill="#FFFFFF" opacity="0.26"/>
+<circle cx="518.6" cy="144.3" r="0.7" fill="#FFFFFF" opacity="0.40"/>
+<circle cx="1020.0" cy="747.8" r="0.5" fill="#E9C8FF" opacity="0.54"/>
+<circle cx="838.5" cy="613.6" r="0.5" fill="#FFFFFF" opacity="0.69"/>
+<circle cx="1054.5" cy="194.6" r="1.0" fill="#B79CFF" opacity="0.26"/>
+<circle cx="684.6" cy="27.5" r="0.6" fill="#D9CCFF" opacity="0.43"/>
+<circle cx="690.8" cy="719.6" r="1.0" fill="#FFFFFF" opacity="0.65"/>
+<circle cx="503.7" cy="601.9" r="0.6" fill="#B79CFF" opacity="0.31"/>
+<circle cx="166.3" cy="344.7" r="1.0" fill="#FFFFFF" opacity="0.83"/>
+<circle cx="482.3" cy="432.3" r="1.0" fill="#D9CCFF" opacity="0.77"/>
+<circle cx="593.5" cy="495.0" r="0.6" fill="#FFFFFF" opacity="0.31"/>
+<circle cx="273.0" cy="684.0" r="0.5" fill="#E9C8FF" opacity="0.89"/>
+<circle cx="1250.2" cy="708.5" r="0.7" fill="#FFFFFF" opacity="0.84"/>
+<circle cx="446.1" cy="62.9" r="0.8" fill="#B79CFF" opacity="0.47"/>
+<circle cx="983.3" cy="370.5" r="0.5" fill="#FFFFFF" opacity="0.39"/>
+<circle cx="549.0" cy="26.7" r="1.0" fill="#FFFFFF" opacity="0.47"/>
+<circle cx="602.3" cy="759.9" r="1.0" fill="#B79CFF" opacity="0.59"/>
+<circle cx="1210.6" cy="374.4" r="1.0" fill="#FFFFFF" opacity="0.31"/>
+<circle cx="562.5" cy="424.7" r="1.0" fill="#FFFFFF" opacity="0.61"/>
+<circle cx="669.2" cy="641.2" r="1.0" fill="#B79CFF" opacity="0.42"/>
+<circle cx="1222.1" cy="661.3" r="1.0" fill="#FFFFFF" opacity="0.39"/>
+<circle cx="1239.6" cy="398.4" r="1.0" fill="#B79CFF" opacity="0.57"/>
+<circle cx="686.0" cy="382.4" r="1.0" fill="#E9C8FF" opacity="0.50"/>
+<circle cx="1240.8" cy="392.2" r="0.8" fill="#E9C8FF" opacity="0.60"/>
+<circle cx="156.1" cy="70.8" r="0.6" fill="#E9C8FF" opacity="0.29"/>
+<circle cx="587.4" cy="699.8" r="0.8" fill="#B79CFF" opacity="0.42"/>
+<circle cx="631.1" cy="258.2" r="0.8" fill="#FFFFFF" opacity="0.59"/>
+<circle cx="245.1" cy="469.6" r="0.7" fill="#FFFFFF" opacity="0.33"/>
+<circle cx="45.6" cy="118.2" r="0.5" fill="#D9CCFF" opacity="0.70"/>
+<circle cx="926.2" cy="185.8" r="0.8" fill="#E9C8FF" opacity="0.32"/>
+<circle cx="157.2" cy="388.0" r="0.7" fill="#E9C8FF" opacity="0.72"/>
+<circle cx="1124.8" cy="17.7" r="1.0" fill="#E9C8FF" opacity="0.52"/>
+<circle cx="788.2" cy="409.0" r="1.0" fill="#FFFFFF" opacity="0.60"/>
+<circle cx="677.9" cy="647.0" r="1.0" fill="#FFFFFF" opacity="0.63"/>
+<circle cx="297.8" cy="563.0" r="0.7" fill="#D9CCFF" opacity="0.84"/>
+<circle cx="772.0" cy="676.9" r="0.6" fill="#FFFFFF" opacity="0.39"/>
+<circle cx="1136.1" cy="101.8" r="0.6" fill="#FFFFFF" opacity="0.34"/>
+<circle cx="332.2" cy="73.7" r="0.8" fill="#FFFFFF" opacity="0.60"/>
+<circle cx="256.8" cy="477.3" r="0.5" fill="#E9C8FF" opacity="0.31"/>
+<circle cx="873.5" cy="692.6" r="0.7" fill="#E9C8FF" opacity="0.33"/>
+<circle cx="812.4" cy="261.1" r="1.0" fill="#FFFFFF" opacity="0.79"/>
+<circle cx="617.1" cy="18.5" r="1.0" fill="#E9C8FF" opacity="0.65"/>
+<circle cx="616.0" cy="144.1" r="0.5" fill="#FFFFFF" opacity="0.38"/>
+<circle cx="1267.6" cy="704.4" r="0.5" fill="#FFFFFF" opacity="0.63"/>
+<circle cx="1217.9" cy="351.2" r="0.5" fill="#B79CFF" opacity="0.46"/>
+<circle cx="545.8" cy="269.5" r="0.6" fill="#FFFFFF" opacity="0.64"/>
+<circle cx="811.5" cy="31.1" r="0.6" fill="#B79CFF" opacity="0.37"/>
+<circle cx="460.2" cy="281.3" r="0.6" fill="#FFFFFF" opacity="0.64"/>
+<circle cx="656.1" cy="11.7" r="0.5" fill="#B79CFF" opacity="0.77"/>
+<circle cx="729.2" cy="145.1" r="1.0" fill="#D9CCFF" opacity="0.89"/>
+<circle cx="357.8" cy="88.4" r="1.0" fill="#B79CFF" opacity="0.76"/>
+<circle cx="170.5" cy="250.7" r="1.0" fill="#B79CFF" opacity="0.70"/>
+<circle cx="979.5" cy="308.4" r="1.0" fill="#D9CCFF" opacity="0.37"/>
+<circle cx="386.2" cy="76.7" r="0.7" fill="#E9C8FF" opacity="0.89"/>
+<circle cx="63.4" cy="207.5" r="1.0" fill="#FFFFFF" opacity="0.44"/>
+<circle cx="844.5" cy="432.9" r="1.0" fill="#E9C8FF" opacity="0.30"/>
+<circle cx="1279.9" cy="488.1" r="1.0" fill="#B79CFF" opacity="0.33"/>
+<circle cx="1254.5" cy="17.3" r="1.0" fill="#FFFFFF" opacity="0.32"/>
+<circle cx="328.5" cy="305.2" r="0.5" fill="#B79CFF" opacity="0.74"/>
+<circle cx="13.8" cy="196.5" r="0.7" fill="#E9C8FF" opacity="0.84"/>
+<circle cx="691.8" cy="315.9" r="1.0" fill="#FFFFFF" opacity="0.62"/>
+<circle cx="816.7" cy="615.2" r="0.5" fill="#FFFFFF" opacity="0.61"/>
+<circle cx="494.6" cy="713.3" r="0.8" fill="#FFFFFF" opacity="0.56"/>
+<circle cx="1095.3" cy="411.9" r="1.0" fill="#B79CFF" opacity="0.29"/>
+<circle cx="538.5" cy="400.3" r="1.0" fill="#E9C8FF" opacity="0.45"/>
+<circle cx="365.8" cy="497.9" r="1.0" fill="#D9CCFF" opacity="0.85"/>
+<circle cx="34.4" cy="587.1" r="1.0" fill="#FFFFFF" opacity="0.28"/>
+<circle cx="523.3" cy="520.1" r="0.5" fill="#B79CFF" opacity="0.83"/>
+<circle cx="64.2" cy="751.5" r="0.7" fill="#FFFFFF" opacity="0.30"/>
+<circle cx="549.8" cy="363.0" r="0.6" fill="#FFFFFF" opacity="0.28"/>
+<circle cx="1199.7" cy="549.3" r="0.8" fill="#FFFFFF" opacity="0.34"/>
+<circle cx="772.6" cy="87.5" r="1.0" fill="#FFFFFF" opacity="0.52"/>
+<circle cx="260.7" cy="39.6" r="1.0" fill="#D9CCFF" opacity="0.35"/>
+<circle cx="566.9" cy="507.6" r="0.8" fill="#E9C8FF" opacity="0.64"/>
+<circle cx="873.0" cy="276.7" r="1.0" fill="#FFFFFF" opacity="0.59"/>
+<circle cx="1219.4" cy="558.1" r="0.6" fill="#E9C8FF" opacity="0.56"/>
+<circle cx="1142.7" cy="596.1" r="1.0" fill="#D9CCFF" opacity="0.80"/>
+<circle cx="347.5" cy="520.6" r="1.0" fill="#FFFFFF" opacity="0.70"/>
+<circle cx="810.4" cy="572.5" r="0.6" fill="#E9C8FF" opacity="0.87"/>
+<circle cx="1254.0" cy="695.9" r="1.0" fill="#FFFFFF" opacity="0.28"/>
+<circle cx="12.1" cy="197.2" r="0.5" fill="#FFFFFF" opacity="0.66"/>
+<circle cx="284.9" cy="211.5" r="0.5" fill="#FFFFFF" opacity="0.84"/>
+<circle cx="704.8" cy="479.6" r="0.7" fill="#D9CCFF" opacity="0.56"/>
+<circle cx="269.6" cy="261.2" r="1.0" fill="#FFFFFF" opacity="0.34"/></g>
+</g>
+<rect x="409" y="64" width="520" height="64" fill="#05030A" opacity=".92"/>
+<defs><linearGradient id="avh" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8F63FF"/><stop offset="1" stop-color="#C25FD6"/></linearGradient></defs><circle cx="448" cy="96" r="20" fill="url(#avh)"/><text x="448" y="103.2" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18.0" font-weight="700" fill="#fff">MC</text>
+<text x="478" y="92" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#EEEAFB" text-anchor="start">Maya Chen</text>
+<path d="M582 81l6 2.4v4c0 3.4-2.6 5.8-6 6.8-3.4-1-6-3.4-6-6.8v-4z" fill="none" stroke="#A88BFF" stroke-width="1.4"/><path d="M579.4 87.6l1.8 1.8 3.4-3.6" fill="none" stroke="#A88BFF" stroke-width="1.4" stroke-linecap="round"/>
+<text x="478" y="112" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#A39BC2" text-anchor="start">@maya · Verified</text>
+<rect x="512" y="144" width="314" height="26" rx="13" fill="#131020" stroke="#fff" stroke-opacity=".06"/>
+<text x="669" y="161.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#A39BC2" text-anchor="middle">🔒 Messages are end-to-end encrypted.</text>
+<rect x="632" y="186" width="74" height="24" rx="12" fill="#131020"/><text x="669" y="202.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="500" fill="#A39BC2" text-anchor="middle">Today</text>
+<rect x="436" y="226" width="268" height="44" rx="18" fill="#16122A"/><text x="454" y="253" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#EEEAFB" text-anchor="start">Are we still on for tonight?</text>
+<text x="446" y="288" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#7E76A0" text-anchor="start">18:31</text>
+<rect x="610" y="300" width="292" height="66" rx="18" fill="url(#out)"/>
+<text x="628" y="327" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#fff" text-anchor="start">Yes! Just finishing up here.</text><text x="628" y="350" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#fff" text-anchor="start">Sending you a photo of the view</text>
+<text x="862" y="384" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#7E76A0" text-anchor="end">18:33</text><path d="M868 380l3 3 6-6.5M873 383l1 0.2 6-6.7" fill="none" stroke="#A88BFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><text x="886" y="384" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#A88BFF" text-anchor="start">Read</text>
+<rect x="460" y="422" width="316" height="234" rx="18" fill="#16122A"/>
+<defs><radialGradient id="ph1" cx="35%" cy="45%" r="60%"><stop offset="0" stop-color="#E07BE8"/><stop offset=".45" stop-color="#7E52F5"/><stop offset="1" stop-color="#1B1150"/></radialGradient>
+<radialGradient id="ph2" cx="75%" cy="70%" r="45%"><stop offset="0" stop-color="#4B6BFF" stop-opacity=".9"/><stop offset="1" stop-color="#4B6BFF" stop-opacity="0"/></radialGradient>
+<clipPath id="phc"><rect x="468" y="430" width="300" height="180" rx="14"/></clipPath></defs>
+<g clip-path="url(#phc)"><rect x="468" y="430" width="300" height="180" fill="url(#ph1)"/><rect x="468" y="430" width="300" height="180" fill="url(#ph2)"/>
+<path d="M468 590 L540 548 L590 572 L660 520 L768 584 L768 610 L468 610Z" fill="#0B0820" opacity=".85"/>
+<circle cx="700" cy="468" r="2" fill="#fff"/><circle cx="560" cy="476" r="1.4" fill="#fff"/><circle cx="628" cy="452" r="1.1" fill="#fff" opacity=".8"/><circle cx="742" cy="500" r="1.2" fill="#fff" opacity=".7"/></g>
+<text x="476" y="640" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#EEEAFB" text-anchor="start">The view from the rooftop 🌌</text>
+<text x="470" y="674" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#7E76A0" text-anchor="start">18:40</text>
+<rect x="436" y="698" width="420" height="40" rx="20" fill="#0B0813" stroke="#fff" stroke-opacity=".08"/>
+<path d="M461 712l-6.5 6.5a4 4 0 0 0 5.6 5.6l8-8a6.5 6.5 0 0 0-9.2-9.2l-8 8" fill="none" stroke="#A39BC2" stroke-width="1.5" stroke-linecap="round" transform="translate(0 4)"/>
+<text x="484" y="723" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#7E76A0" text-anchor="start">Message Maya</text>
+<circle cx="884" cy="718" r="22" fill="url(#out)"/><path d="M876 718l16-7-5 15-3-6z" fill="#fff"/>
+<!-- contact panel -->
+<rect x="929" y="64" width="1" height="676" fill="#fff" opacity=".07"/>
+<rect x="930" y="64" width="330" height="676" fill="#05030A"/>
+<defs><linearGradient id="avp" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8F63FF"/><stop offset="1" stop-color="#C25FD6"/></linearGradient></defs><circle cx="1095" cy="150" r="44" fill="url(#avp)"/><text x="1095" y="165.8" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="39.6" font-weight="700" fill="#fff">MC</text>
+<text x="1095" y="222" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#EEEAFB" text-anchor="middle">Maya Chen</text><text x="1095" y="244" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#A39BC2" text-anchor="middle">@maya</text>
+<rect x="954" y="266" width="282" height="150" rx="18" fill="#0B0813" stroke="#fff" stroke-opacity=".07"/>
+<path d="M977 282l7 2.8v4.6c0 4-3 6.8-7 7.8-4-1-7-3.8-7-7.8v-4.6z" fill="none" stroke="#A88BFF" stroke-width="1.5"/><path d="M974 289.6l2 2 4-4.2" fill="none" stroke="#A88BFF" stroke-width="1.5" stroke-linecap="round"/>
+<text x="994" y="295" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#EEEAFB" text-anchor="start">Verified contact</text>
+<text x="972" y="320" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#A39BC2" text-anchor="start">You compared safety codes in person.</text>
+<rect x="970" y="334" width="250" height="60" rx="10" fill="#131020"/>
+<text x="986" y="359" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="15" font-weight="500" fill="#D9D1F5" text-anchor="start">37145 90821 44027</text><text x="986" y="382" font-family="'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="15" font-weight="500" fill="#D9D1F5" text-anchor="start">66193 05582 71830</text>
+<text x="958" y="452" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#7E76A0" text-anchor="start">PRIVACY</text>
+<text x="958" y="486" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#EEEAFB" text-anchor="start">Send read receipts</text><rect x="1192" y="472" width="40" height="22" rx="11" fill="#6A3DE8"/><circle cx="1221" cy="483" r="8" fill="#fff"/>
+<rect x="958" y="506" width="274" height="1" fill="#fff" opacity=".07"/>
+<text x="958" y="536" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#EEEAFB" text-anchor="start">Show typing</text><rect x="1192" y="522" width="40" height="22" rx="11" fill="#6A3DE8"/><circle cx="1221" cy="533" r="8" fill="#fff"/>
+<rect x="958" y="556" width="274" height="1" fill="#fff" opacity=".07"/>
+<text x="1095" y="596" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#FF7A99" text-anchor="middle">Block Maya</text>
+</g>
+<rect x="20.5" y="20.5" width="1239" height="719" rx="21.5" fill="none" stroke="#fff" stroke-opacity=".1"/>
+</svg>

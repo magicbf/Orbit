@@ -1,6 +1,18 @@
+<p align="center">
+  <img src="docs/assets/readme-hero.svg" alt="Orbit — end-to-end encrypted messaging. No phone number, no email, just a username." width="100%">
+</p>
+
 # Orbit
 
 Orbit is an end-to-end encrypted messenger. The cryptographic core is a pure TypeScript library built on libsodium, developed in a pnpm monorepo.
+
+<p align="center">
+  <img src="docs/assets/readme-features.svg" alt="Private by design, sealed sender, verified contacts, clean photos" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/assets/readme-app.svg" alt="The Orbit web app: a chat with a photo, a Read tick, a verified contact and the privacy switches" width="100%">
+</p>
 
 ## Layout
 
