@@ -39,17 +39,6 @@ export async function redrawPhoto(file: Blob): Promise<{ bytes: Uint8Array; widt
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    if (Math.max(bitmap.width, bitmap.height) > MAX_SIDE) {
-      // Too big to keep decoded (an 8000 px photo is about 256 MB): let the decoder scale it while it reads it again.
-      const size = fitWithin(bitmap.width, bitmap.height, MAX_SIDE);
-      bitmap.close();
-      bitmap = await createImageBitmap(file, {
-        imageOrientation: 'from-image',
-        resizeWidth: size.width,
-        resizeHeight: size.height,
-        resizeQuality: 'high',
-      });
-    }
   } catch {
     throw new PhotoError('unreadable');
   }

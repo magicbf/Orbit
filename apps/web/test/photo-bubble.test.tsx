@@ -129,7 +129,7 @@ describe('photo viewer', () => {
   it('opens on a tap, saves with the message date, and Close and Escape close it', async () => {
     const user = userEvent.setup();
     const { m } = await ready();
-    await user.click(screen.getByRole('button', { name: 'Open photo' }));
+    await user.click(screen.getByRole('button', { name: 'Photo from bob' }));
     const dialog = screen.getByRole('dialog');
     const d = new Date(m.at);
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -139,7 +139,7 @@ describe('photo viewer', () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Open photo' }));
+    await user.click(screen.getByRole('button', { name: 'Photo from bob' }));
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -147,7 +147,7 @@ describe('photo viewer', () => {
   it('keeps Tab inside the viewer', async () => {
     const user = userEvent.setup();
     await ready();
-    await user.click(screen.getByRole('button', { name: 'Open photo' }));
+    await user.click(screen.getByRole('button', { name: 'Photo from bob' }));
     const dialog = screen.getByRole('dialog');
     for (let i = 0; i < 4; i += 1) {
       await user.tab();

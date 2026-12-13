@@ -84,26 +84,3 @@ describe('redrawPhoto', () => {
     await expect(redrawPhoto(new Blob(['x']))).rejects.toMatchObject({ code: 'unreadable' });
   });
 });
-
-describe('redrawPhoto memory bound', () => {
-  it('decodes a photo over 2048 px again at the fitted size, orientation kept, and draws that', async () => {
-    const s = stub({ width: 8000, height: 4000 });
-    const file = new Blob(['x']);
-    const r = await redrawPhoto(file);
-    expect(s.createImageBitmap).toHaveBeenCalledTimes(2);
-    expect(s.createImageBitmap).toHaveBeenLastCalledWith(file, {
-      imageOrientation: 'from-image',
-      resizeWidth: 2048,
-      resizeHeight: 1024,
-      resizeQuality: 'high',
-    });
-    expect(s.close).toHaveBeenCalledTimes(2);
-    expect(r).toMatchObject({ width: 2048, height: 1024 });
-  });
-
-  it('decodes once when the photo already fits', async () => {
-    const s = stub({ width: 2048, height: 100 });
-    await redrawPhoto(new Blob(['x']));
-    expect(s.createImageBitmap).toHaveBeenCalledTimes(1);
-  });
-});

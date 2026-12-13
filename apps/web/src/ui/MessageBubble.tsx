@@ -52,7 +52,7 @@ function PhotoBlock({ message: m, peer }: { message: Message; peer: string }): J
     <div className="bubble__photo" style={box}>
       {photo.state === 'downloading' ? <span className="sr-only">Loading photo…</span> : null}
       {url === null ? null : (
-        <button type="button" className="bubble__photo-open" aria-label="Open photo" onClick={() => setViewing(true)}>
+        <button type="button" className="bubble__photo-open" onClick={() => setViewing(true)}>
           <img src={url} alt={alt} width={photo.width} height={photo.height} />
         </button>
       )}
