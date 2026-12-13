@@ -6,6 +6,7 @@ import { DELIVERY_TOKEN_HEADER, type BundleResponse } from '@orbit/protocol';
 import { buildApp } from '../src/app';
 import type { Config } from '../src/config';
 import { createInlineHasher } from '../src/hasher';
+import { fetchEnvelopes, sweepExpiredEnvelopes } from '../src/queue';
 import { FakeClock } from './helpers/clock';
 import { testConfig } from './helpers/config';
 import { makeFixture, signUp, type Fixture } from './helpers/fixture';
@@ -191,6 +192,36 @@ describe('sealed routes', () => {
     for (let i = 0; i < 3; i += 1) expect((await sealed(app, 'GET', 'bob_sealed', b(token))).status).toBe(200);
     expect((await sealed(app, 'GET', 'bob_sealed', b(token))).status).toBe(429);
     expect((await sealed(app, 'POST', 'bob_sealed', b(token), { payload: send(1) })).status).toBe(204);
+  });
+
+  it('delivers an ephemeral sealed send to a connected socket', async () => {
+    const { app, tb, token } = await setup();
+    const sock = await openSocket(app, { token: tb });
+    await sock.opened;
+    const env = randomBytes(100);
+    expect((await sealed(app, 'POST', 'bob_sealed', b(token), { payload: { ...send(1, env), ephemeral: true } })).status).toBe(204);
+    await sock.waitFor((s) => s.envelopes().length === 1);
+    expect(sock.envelopes()[0]!.envelope).toBe(b(env));
+  });
+
+  it('keeps an ephemeral sealed send for 10 s only, then the sweeper removes it', async () => {
+    const { app, clock, token } = await setup();
+    const at = clock.now();
+    expect((await sealed(app, 'POST', 'bob_sealed', b(token), { payload: { ...send(1), ephemeral: true } })).status).toBe(204);
+    const row = (await db.pool.query('SELECT account_id, expires_at FROM envelopes')).rows[0];
+    expect(row.expires_at).toBe(at + 10_000);
+    clock.advance(10_001);
+    expect(await fetchEnvelopes(db.pool, row.account_id, 1, 0, 10, clock.now())).toEqual([]);
+    expect(await sweepExpiredEnvelopes(db.pool, clock.now())).toBe(1);
+    expect(await count()).toBe(0);
+  });
+
+  it.each([false, 'yes'])('rejects a sealed ephemeral %j as invalid_request', async (ephemeral) => {
+    const { app, token } = await setup();
+    const res = await sealed(app, 'POST', 'bob_sealed', b(token), { payload: { ...send(1), ephemeral } });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'invalid_request' });
+    expect(await count()).toBe(0);
   });
 
   it('limits sealed sends per recipient', async () => {

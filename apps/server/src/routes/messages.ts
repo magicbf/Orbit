@@ -133,7 +133,7 @@ export async function sendToUsername(
         }
       }
 
-      const expiresAt = ctx.now() + LIMITS.envelopeTtlMs;
+      const expiresAt = ctx.now() + (request.ephemeral === true ? LIMITS.ephemeralTtlMs : LIMITS.envelopeTtlMs);
       for (const t of targets) await insertEnvelope(tx, account.id, t.deviceId, t.body, expiresAt);
       return { accountId: account.id as string, deviceIds: wanted };
     });

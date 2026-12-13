@@ -860,8 +860,13 @@ codes beyond `invalid_credentials` (a bad token on a Bearer route) and `internal
 | Method and path | Auth | Request | Response | Errors |
 |---|---|---|---|---|
 | `GET /v1/bundles/:username` | Bearer | none | `200 BundleResponse` (`identityKey`, `deviceList`, `devices`) | `not_found` 404, `rate_limited` 429 |
-| `POST /v1/messages/:username` | Bearer | `SendMessagesRequest` (`deviceListVersion`, `messages: [{deviceId, envelope}]`) | `204` | `invalid_request` 400, `too_large` 413, `not_found` 404, `stale_device_list` 409, `queue_full` 429, `rate_limited` 429 |
+| `POST /v1/messages/:username` | Bearer | `SendMessagesRequest` (`deviceListVersion`, `messages: [{deviceId, envelope}]`, optional `ephemeral: true`) | `204` | `invalid_request` 400, `too_large` 413, `not_found` 404, `stale_device_list` 409, `queue_full` 429, `rate_limited` 429 |
 | `GET /v1/messages/ws` | first frame | WebSocket upgrade, then `WsClientFrame` | `WsServerFrame` frames (§9.5) | `rate_limited` 429 before the upgrade; a request that is not an upgrade is `404 invalid_request` |
+
+`ephemeral` (only the value `true`; `false` or any other value is `invalid_request`) makes the server store the envelopes
+with a lifetime of `LIMITS.ephemeralTtlMs` (10 000 ms) instead of `LIMITS.envelopeTtlMs` (30 days). It is delivered at
+once to a connected device; otherwise it is never fetched after that time and the sweeper removes it. Everything else
+(validation, limits, rate limiting, the sealed route `POST /v1/sealed/messages/:username`) is as for any send.
 
 With 18 routes from plan 02 (§8.2) the server has 21. `:username` is matched case-insensitively on its ASCII
 letters (`Bob` finds `bob`). Any value that is not a valid username (`^[A-Za-z0-9_]{3,32}$`), including one thousands

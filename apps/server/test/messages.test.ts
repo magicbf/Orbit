@@ -8,7 +8,7 @@ import type { Config } from '../src/config';
 import type { Pool, PoolClient } from '../src/db';
 import type { DeliveryNotifier } from '../src/delivery';
 import { createInlineHasher } from '../src/hasher';
-import { fetchEnvelopes, insertEnvelope } from '../src/queue';
+import { fetchEnvelopes, insertEnvelope, sweepExpiredEnvelopes } from '../src/queue';
 import { FakeClock } from './helpers/clock';
 import { testConfig } from './helpers/config';
 import { beginSignup, login, makeFixture, signedListWire, signedPreKeyWire, signUp, totpCode, type Fixture } from './helpers/fixture';
@@ -191,6 +191,27 @@ describe('POST /v1/messages/:username', () => {
       expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
       expect(LIMITS.envelopeTtlMs).toBe(30 * 24 * HOUR_MS);
       expect((await stored()).map((r) => r.expiresAt)).toEqual([at + 30 * 24 * HOUR_MS, at + 30 * 24 * HOUR_MS]);
+    });
+
+    it('stores an ephemeral send for 10 s; it is not fetched after that and the sweeper removes it', async () => {
+      const { c, clock, ta, bobId } = await pair();
+      const at = clock.now();
+      expect((await c.post('/v1/messages/bob_61', { ...msgs(2, [[1, env()], [2, env()]]), ephemeral: true }, ta)).status).toBe(204);
+      expect((await stored()).map((r) => r.expiresAt)).toEqual([at + LIMITS.ephemeralTtlMs, at + LIMITS.ephemeralTtlMs]);
+      expect(LIMITS.ephemeralTtlMs).toBe(10_000);
+      expect(await fetchEnvelopes(db.pool, bobId, 1, 0, 10, clock.now())).toHaveLength(1);
+      clock.advance(10_001);
+      expect(await fetchEnvelopes(db.pool, bobId, 1, 0, 10, clock.now())).toEqual([]);
+      expect(await sweepExpiredEnvelopes(db.pool, clock.now())).toBe(2);
+      expect(await count()).toBe(0);
+    });
+
+    it.each([false, 'yes'])('rejects ephemeral %j as invalid_request', async (ephemeral) => {
+      const { c, ta } = await pair();
+      const res = await c.post('/v1/messages/bob_61', { ...msgs(2, [[1, env()], [2, env()]]), ephemeral }, ta);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_request' });
+      expect(await count()).toBe(0);
     });
 
     it('accepts the smallest and largest envelope', async () => {
@@ -520,6 +541,14 @@ describe('POST /v1/messages/:username', () => {
   });
 
   describe('limits', () => {
+    it('counts an ephemeral send against the same account limit', async () => {
+      const { c, ta } = await pair();
+      for (let i = 0; i < 120; i++) expect((await c.post('/v1/messages/nobody_61', { ...msgs(0, []), ephemeral: true }, ta)).status).toBe(404);
+      const res = await c.post('/v1/messages/bob_61', { ...msgs(2, [[1, env()], [2, env()]]), ephemeral: true }, ta);
+      expect(res.status).toBe(429);
+      expect(await count()).toBe(0);
+    });
+
     it('limits one account to 120 sends a minute, with Retry-After, whatever the outcome', async () => {
       const { c, clock, ta } = await pair();
       for (let i = 0; i < 120; i++) expect((await c.post('/v1/messages/nobody_61', msgs(0, []), ta)).status).toBe(404);
