@@ -91,6 +91,9 @@ export async function serveWeb(web: WebApp, req: FastifyRequest, reply: FastifyR
   if (target !== null && target.file !== web.dir && (await isFile(target.file))) {
     file = target.file;
     path = target.path;
+  } else if (target !== null && (target.path.startsWith('/assets/') || target.path.startsWith('/icons/'))) {
+    // A file that is gone (an old page asking for a replaced hash) is a plain 404, not the app's HTML.
+    return reply.code(404).header('cache-control', 'no-cache').send({ error: 'invalid_request' });
   }
   reply
     .header('content-security-policy', web.csp)

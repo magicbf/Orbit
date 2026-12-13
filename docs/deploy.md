@@ -45,7 +45,8 @@ cannot be recovered. Never commit it or paste it into a chat.
 
    If the password contains characters such as `@ : / ? # %`, write them URL-encoded (`@` → `%40`, `:` → `%3A`,
    `/` → `%2F`, `?` → `%3F`, `#` → `%23`, `%` → `%25`). If the database requires SSL, add `?sslmode=require` to the end of
-   `DATABASE_URL`.
+   `DATABASE_URL`. That also checks the database's certificate. If the log then shows `self-signed certificate`, use
+   `?sslmode=require&uselibpqcompat=true` instead, which encrypts without checking the certificate.
 
 4. Click **Build a spustenie**. The first build takes a few minutes. **Zobraziť logy** should end with
    `listening on port 3000`.
@@ -77,7 +78,9 @@ Premenné prostredia and rebuild. The image already sets `PORT=3000`, `ORBIT_WEB
 
 `ORBIT_TRUST_PROXY=1` assumes the container is reached only through the host's proxy, which adds the client's address.
 If the container's external port is also reachable directly from the internet, a client could send a fake address and
-dodge the per-address rate limits; in that case ask the host to close the port to the outside.
+dodge the per-address rate limits; in that case ask the host to close the port to the outside. The opposite case: if
+sign-ups or logins start failing with "too many attempts" for everyone at once, the host has more than one proxy in
+front. Set `ORBIT_TRUST_PROXY=2` under Premenné prostredia and rebuild.
 
 ## Troubleshooting
 
@@ -88,6 +91,9 @@ dodge the per-address rate limits; in that case ask the host to close the port t
 | `ENOTFOUND` / `ECONNREFUSED` / `ETIMEDOUT` | the database host or port in `DATABASE_URL` is wrong, or the container may not reach it |
 | `28P01` | wrong database user or password (check the URL-encoding) |
 | `3D000` | the database name does not exist |
+| `self-signed certificate` | see the SSL note in step 3 |
+| `the photo folder /data/blobs is not writable` | the Docker volume is missing or read-only: add the `/data` volume in step 3 |
+| `setpriv: ... Operation not permitted` | the host forbids switching users: ask their support, or report it here |
 
 If the app loads but messages only arrive after a reload, the host does not pass WebSocket connections through to the
 container: ask their support to enable WebSockets for the Docker app.

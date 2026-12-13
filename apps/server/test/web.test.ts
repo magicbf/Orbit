@@ -101,6 +101,15 @@ describe('web app serving', () => {
     expect(manifest.headers['cache-control']).toBe('no-cache');
   });
 
+  it('a missing file under /assets/ or /icons/ is a 404, not the app', async () => {
+    const app = await make();
+    for (const url of ['/assets/index-gone.js', '/icons/gone.png']) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode, url).toBe(404);
+      expect(res.body, url).not.toContain('<html');
+    }
+  });
+
   it('answers HEAD with the headers and no body', async () => {
     const app = await make();
     const res = await app.inject({ method: 'HEAD', url: '/' });
