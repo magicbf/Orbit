@@ -552,4 +552,20 @@ describe('session', () => {
     await settle();
     expect(list.getSnapshot().messages[0]?.status).toBe('read');
   });
+
+  it('a pending sent never overrides a store message that is already read', async () => {
+    const t = setup();
+    t.client.seed('bob', [{ direction: 'in', body: 'hello' }]);
+    await t.session.boot();
+    const list = t.session.messages('bob');
+    await list.loadEarlier();
+    await settle();
+    // An own message the list does not know yet: `sent` arrives, then `read` before the reload settles.
+    const [m] = t.client.seed('bob', [{ direction: 'out', body: 'hi', status: 'sent' }]);
+    t.client.emit('sent', { id: m!.id, conversation: 'bob', status: 'sent' });
+    t.client.receiveRead('bob', [m!.id]);
+    await settle();
+    await settle();
+    expect(list.getSnapshot().messages.find((x) => x.id === m!.id)?.status).toBe('read');
+  });
 });

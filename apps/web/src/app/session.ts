@@ -178,6 +178,8 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
   const subscribers = new Set<() => void>();
   /** `sent` events for ids not listed yet: a read already in flight may return the older status. */
   const pendingStatus = new Map<string, SentEvent>();
+  /** Ids reported read before they were listed: a read in flight may return an older status. */
+  const readIds = new Set<string>();
   let earlier: Promise<void> | null = null;
   /** Bumped by `reset`: a read started before it no longer applies. */
   let generation = 0;
@@ -197,7 +199,8 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
       ids.add(m.id);
       const pending = pendingStatus.get(m.id);
       pendingStatus.delete(m.id);
-      added.push(pending === undefined ? m : withStatus(m, pending.status, pending.reason));
+      const settled = pending === undefined || m.status === 'read' ? m : withStatus(m, pending.status, pending.reason);
+      added.push(readIds.has(m.id) && m.direction === 'out' && settled.status !== 'read' ? withStatus(settled, 'read', undefined) : settled);
     }
     return added.length === 0 ? snap.messages : [...snap.messages, ...added].sort(byCursor);
   };
@@ -248,6 +251,7 @@ function createMessageList(client: OrbitClient, username: string): ListInternals
     applyRead: (ids) => {
       const wanted = new Set(ids);
       const missing = ids.some((id) => !snap.messages.some((m) => m.id === id));
+      if (missing) for (const id of ids) readIds.add(id);
       const messages = snap.messages.map((m) => (wanted.has(m.id) && m.direction === 'out' && m.status !== 'read' ? withStatus(m, 'read', undefined) : m));
       if (messages.some((m, i) => m !== snap.messages[i])) set({ ...snap, messages });
       if (missing) void list.reloadNewest().catch(() => {});
