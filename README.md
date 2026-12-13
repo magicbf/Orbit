@@ -68,6 +68,10 @@ production build served by `vite preview` on port 4173 (built with `VITE_ORBIT_A
 the single Playwright worker, the Orbit server on `127.0.0.1:8787` with its own `orbit_test_*` database and a fake
 clock. Those three ports must be free.
 
+## Putting Orbit online
+
+To run Orbit on your own hosting (one Docker container plus a PostgreSQL database), follow [docs/deploy.md](docs/deploy.md).
+
 ## Running the server
 
 The server needs Node 22 and a Postgres 16 database it may create tables in. It applies its migrations itself,
@@ -98,6 +102,7 @@ because the password-hashing worker threads load it by that relative path.
 | `ORBIT_MASTER_KEY` | yes | 32 random bytes as base64url (43 characters, no padding) |
 | `PORT` | no | 1 to 65535, default `8080` |
 | `ORBIT_CORS_ORIGINS` | no | comma-separated origins, default none |
+| `ORBIT_WEB_DIR` | no | folder of the built web app (`apps/web/dist`); when set, the server also serves the app, with its security headers, on every path outside `/v1/` |
 | `ORBIT_TRUST_PROXY` | no | unset, `0` or `false`: off, the client address is the socket address. `1` to `8`: the number of reverse proxies in front of the server that append to `X-Forwarded-For`; the client address is the entry that many hops from the right. Anything else (`true` included) stops the server. |
 | `ORBIT_POW_DIFFICULTY_BITS` | no | sign-up proof of work, 0 to 256, default `20` |
 | `ORBIT_POW_TTL_MS` | no | sign-up challenge lifetime, default `300000` |

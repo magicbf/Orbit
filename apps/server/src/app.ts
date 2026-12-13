@@ -14,6 +14,7 @@ import { sweepExpiredLinkRequests, sweepExpiredPending, sweepUnlistedDevices } f
 import { createContext, type AppContext, type AppDeps } from './context';
 import type { Pool } from './db';
 import { ApiError } from './errors';
+import { serveWeb } from './web';
 import { BusyError, HasherUnavailableError } from './hasher';
 import { sweepExpiredEnvelopes, sweepExpiredEphemeralEnvelopes } from './queue';
 import { registerAccountRoutes } from './routes/account';
@@ -206,8 +207,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     );
   });
 
-  app.setNotFoundHandler((_req, reply) => {
-    reply.code(404).send({ error: 'invalid_request' });
+  const web = deps.web;
+  app.setNotFoundHandler((req, reply) => {
+    const isApi = req.url === '/v1' || req.url.startsWith('/v1/') || req.url.startsWith('/v1?');
+    if (web !== undefined && !isApi && (req.method === 'GET' || req.method === 'HEAD')) {
+      return serveWeb(web, req, reply);
+    }
+    return reply.code(404).send({ error: 'invalid_request' });
   });
 
   app.setErrorHandler((err: unknown, req, reply) => {

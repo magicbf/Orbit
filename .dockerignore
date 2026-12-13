@@ -1,0 +1,10 @@
+**/node_modules
+.git
+apps/web/dist
+apps/web/test-dist
+apps/web/test-results
+.superpowers
+deploy/.env.local
+**/.env*
+**/*.pem
+**/*.key

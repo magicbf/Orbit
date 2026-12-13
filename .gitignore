@@ -1,3 +1,5 @@
 .superpowers/
 node_modules/
 .claude/handoff/
+deploy/.ca.crt
+deploy/.env.local

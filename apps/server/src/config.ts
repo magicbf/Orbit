@@ -13,6 +13,8 @@ export interface Config {
   masterKey: Uint8Array;
   port: number;
   corsOrigins: string[];
+  /** ORBIT_WEB_DIR: the built web app to serve on paths outside `/v1/`; null serves only the API. */
+  webDir: string | null;
   /**
    * Reverse proxies in front of the server that append to `X-Forwarded-For`. The client address
    * is the entry this many hops from the right; 0 means the socket address.
@@ -155,6 +157,7 @@ export function loadConfig(env: Env): Config {
     masterKey: parseMasterKey(env['ORBIT_MASTER_KEY']),
     port: intVar(env, 'PORT', 8080, 1, 65535),
     corsOrigins: origins,
+    webDir: env['ORBIT_WEB_DIR'] || null,
     trustProxy: parseTrustProxy(env['ORBIT_TRUST_PROXY']),
     powDifficultyBits: intVar(env, 'ORBIT_POW_DIFFICULTY_BITS', 20, 0, 256),
     powTtlMs: intVar(env, 'ORBIT_POW_TTL_MS', 300000, 1, INT_MAX),

@@ -44,12 +44,16 @@ export interface AppContext {
   blobs: BlobStore;
 }
 
+import type { WebApp } from './web';
+
 export interface AppDeps {
   config: Config;
   pool: Pool;
   hasher: PasswordHasher;
   now?: () => number;
   logStream?: NodeJS.WritableStream;
+  /** The built web app to serve on paths outside `/v1/` (ORBIT_WEB_DIR), if any. */
+  web?: WebApp;
   notifier?: DeliveryNotifier;
   blobs?: BlobStore;
 }
