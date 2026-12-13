@@ -922,6 +922,12 @@ html[data-hidden] .splash__mark {
   margin-top: var(--space-1);
 }
 
+.conv__typing:not(:empty) {
+  margin-top: var(--space-1);
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+
 .conv__body {
   position: relative;
   display: flex;

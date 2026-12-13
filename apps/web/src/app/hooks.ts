@@ -189,3 +189,37 @@ export function useBlocked(): BlockedView {
   }, [session, refresh]);
   return useMemo(() => ({ names, refresh }), [names, refresh]);
 }
+
+/** How long "typing…" stays after the last typing signal. */
+const TYPING_SHOWN_MS = 6_000;
+
+/** Whether `username` is typing: on for 6 s after each signal, off at once when a message from them arrives. */
+export function useTyping(username: string): boolean {
+  const session = useSession();
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = (): void => {
+      clearTimeout(timer);
+      timer = undefined;
+      setTyping(false);
+    };
+    stop();
+    const offs = [
+      session.client.on('typing', (e) => {
+        if (e.username !== username) return;
+        clearTimeout(timer);
+        setTyping(true);
+        timer = setTimeout(stop, TYPING_SHOWN_MS);
+      }),
+      session.client.on('message', ({ message }) => {
+        if (message.conversation === username && message.direction === 'in') stop();
+      }),
+    ];
+    return () => {
+      clearTimeout(timer);
+      for (const off of offs) off();
+    };
+  }, [session, username]);
+  return typing;
+}

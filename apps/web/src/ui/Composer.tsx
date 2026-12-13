@@ -82,6 +82,7 @@ export function Composer({ username, onSending, onSendFailed, inputRef }: Compos
     latest.current = next;
     setValue(next);
     setError(null);
+    if (next.trim() !== '') void session.client.typing(username);
     const map = draftsOf(session);
     if (next === '') map.delete(username);
     else map.set(username, next);
