@@ -4,15 +4,15 @@ import type { JSX } from 'react';
 const BADGE_MAX = 99;
 
 /**
- * An unread count in a round badge (chat rows, the Chats tab). Nothing for 0. Screen readers get "N unread" in full;
+ * A count in a round badge (unread on chat rows and the Chats tab, `noun` "waiting" on the Requests tab). Nothing for 0. Screen readers get "N unread" in full;
  * the visible number is hidden from them.
  */
-export function UnreadBadge({ count, className }: { count: number; className?: string }): JSX.Element | null {
+export function UnreadBadge({ count, className, noun = 'unread' }: { count: number; className?: string; noun?: string }): JSX.Element | null {
   if (count <= 0) return null;
   return (
     <span className={className === undefined ? 'badge' : `badge ${className}`}>
       <span aria-hidden="true">{count > BADGE_MAX ? `${BADGE_MAX}+` : count}</span>
-      <span className="sr-only">{count} unread</span>
+      <span className="sr-only">{count} {noun}</span>
     </span>
   );
 }

@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { sendThroughUi, signUpThroughUi, uniqueName } from './helpers';
+import { acceptRequest, sendThroughUi, signUpThroughUi, uniqueName } from './helpers';
 import type { World } from './world';
 
 const UNREADABLE = "Orbit can't read its data in this browser";
@@ -139,7 +139,7 @@ test('a write that fails after the server accepted a message (quota, stubbed) le
   const peer = await browser.newContext();
   const peerPage = await peer.newPage();
   const bob = await signUpThroughUi(peerPage, world, uniqueName('bob'));
-  await signUpThroughUi(page, world, uniqueName('ann'));
+  const ann = await signUpThroughUi(page, world, uniqueName('ann'));
   await sendThroughUi(page, bob.username, 'before the quota');
   await expect(page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
 
@@ -167,7 +167,9 @@ test('a write that fails after the server accepted a message (quota, stubbed) le
   await expect(page.getByRole('article', { name: /^You, .*, sent$/ }).filter({ hasText: 'does not fit' })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('article').filter({ hasText: 'does not fit' })).toHaveCount(1);
 
-  await peerPage.getByRole('link', { name: /^ann/ }).click();
+  // Bob does not know ann: the message is in his request, and the conversation opens when he accepts it.
+  await acceptRequest(peerPage, ann.username);
+  await peerPage.getByRole('link', { name: new RegExp(`^${ann.username}\\b`) }).click();
   const received = peerPage.getByRole('region', { name: 'Messages' }).getByText('does not fit', { exact: true });
   await expect(received).toHaveCount(1);
   await peerPage.waitForTimeout(1000);

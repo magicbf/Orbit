@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrbitError } from '../src/errors';
 import { verifyPinnedBundle } from '../src/identity';
 import { storedIdentity } from '../src/prekeys';
-import { keys, listJson, loadAccount, loadSessions, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
+import { keys, listJson, loadAccount, loadSessions, newContact, put, readJson, type ContactRecord, type OutboxRecord } from '../src/state';
 import type { ClientEvents, StoreOp } from '../src/types';
 import type { LogEntry } from './helpers/controlled-transport';
 import { RawPeer } from './helpers/raw-peer';
@@ -26,7 +26,12 @@ beforeAll(async () => {
       signupPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      sendTargetsPerAccountPerDay: unlimited,
       linkPerAccountPerHour: unlimited,
+      deliveryTokenPerAccountPerHour: unlimited,
+      sealedSendsPerIpPerHour: unlimited,
+      sealedBundlesPerIpPerHour: unlimited,
+      sealedSendsPerRecipientPerHour: unlimited,
       bundlesPerAccountPerHour: unlimited,
       bundleTargetsPerAccountPerHour: unlimited,
       bundlesPerIpPerHour: unlimited,
@@ -173,13 +178,13 @@ const delsKey = (ops: StoreOp[], key: string): boolean => ops.some((o) => o.type
 describe('identity', () => {
   it('status', async () => {
     const { a, b, ra } = await pair();
-    expect(await a.client.identity.status(b.username)).toEqual({ state: 'unpinned', held: 0 });
+    expect(await a.client.identity.status(b.username)).toEqual({ state: 'unpinned', held: 0, verified: false, wasVerified: false });
     await a.client.send(b.username, 'hi');
     await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['hi']);
     const bKey = await keyOf(b);
-    expect(await a.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: bKey, held: 0 });
+    expect(await a.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: bKey, held: 0, verified: false, wasVerified: false });
     // The name is normalised like `send` does.
-    expect(await a.client.identity.status(b.username.toUpperCase())).toEqual({ state: 'trusted', identityKey: bKey, held: 0 });
+    expect(await a.client.identity.status(b.username.toUpperCase())).toEqual({ state: 'trusted', identityKey: bKey, held: 0, verified: false, wasVerified: false });
 
     const impostor = new RawPeer(b.username);
     await world.rawSend(b, impostor, a, 'not really b');
@@ -188,10 +193,37 @@ describe('identity', () => {
       state: 'changed',
       identityKey: bKey,
       newIdentityKey: peerKey(impostor),
-      held: 1,
+      held: 1, verified: false, wasVerified: false,
     });
     expect(ra.identityChanged).toEqual([{ username: b.username }]);
     await rejectsWith(a.client.identity.status('not a name!'), 'invalid_request');
+  });
+
+  it('status reports a request and a blocked name as such, with the pin when there is one', async () => {
+    const { a } = await pair();
+    const k = toBase64Url(randomBytes(32));
+    await a.store.batch([
+      put(keys.contact('req_one'), { ...newContact('req_one'), state: 'request', identityKey: k, requestCount: 1 }),
+      put(keys.contact('blk_one'), { ...newContact('blk_one'), state: 'blocked', identityKey: k }),
+      put(keys.contact('blk_pinless'), { ...newContact('blk_pinless'), state: 'blocked' }),
+    ]);
+    expect(await a.client.identity.status('req_one')).toEqual({ state: 'request', identityKey: k, held: 0, verified: false, wasVerified: false });
+    expect(await a.client.identity.status('blk_one')).toEqual({ state: 'blocked', identityKey: k, held: 0, verified: false, wasVerified: false });
+    expect(await a.client.identity.status('blk_pinless')).toEqual({ state: 'blocked', held: 0, verified: false, wasVerified: false });
+  });
+
+  it('accepting a changed key queues our profile key to the contact when it had been sent before', async () => {
+    const { a, b, impostor } = await changedBySend();
+    expect((await contactOf(a, b.username))!.profileKeySent).toBe(true);
+    const batches = a.store.batches.length;
+    await a.client.identity.accept(b.username);
+    const acceptBatch = a.store.batches.slice(batches).find((ops) => delsKey(ops, keys.session(b.username, impostor.deviceId)));
+    expect(acceptBatch).toBeDefined();
+    const queued = acceptBatch!
+      .filter((o) => o.type === 'put' && o.key.startsWith(keys.outboxPrefix))
+      .map((o) => JSON.parse((o as { value: string }).value) as OutboxRecord)
+      .filter((e) => e.kind === 'profile_key');
+    expect(queued.map((e) => e.to)).toEqual([b.username]);
   });
 
   it('send waits on a changed bundle', async () => {
@@ -203,7 +235,7 @@ describe('identity', () => {
       state: 'changed',
       identityKey: peerKey(impostor),
       newIdentityKey: await keyOf(b),
-      held: 0,
+      held: 0, verified: false, wasVerified: false,
     });
 
     const second = await a.client.send(b.username, 'again');
@@ -255,7 +287,7 @@ describe('identity', () => {
     await expect.poll(() => bodies(b, a.username), WAIT).toEqual(['for real b']);
     await expect.poll(async () => (await messageOf(a, b.username, id))?.status, WAIT).toBe('sent');
     expect(rb.message.map((e) => e.message.id)).toEqual([id]);
-    expect(await a.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: await keyOf(b), held: 0 });
+    expect(await a.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: await keyOf(b), held: 0, verified: false, wasVerified: false });
     const bDevice = (await loadAccount(b.store))!.deviceId!;
     const session = await loadSessions(a.store, b.username, bDevice);
     expect(toBase64Url(session!.current.remoteIdentityKey)).toBe(await keyOf(b));
@@ -275,7 +307,7 @@ describe('identity', () => {
     await a.client.identity.accept(b.username);
     expect(await bodies(a, b.username)).toEqual(['impostor first', 'one', 'two', 'three']);
     expect(await a.store.list(keys.heldPrefix(b.username))).toEqual([]);
-    expect(await a.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: await keyOf(b), held: 0 });
+    expect(await a.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: await keyOf(b), held: 0, verified: false, wasVerified: false });
     expect(ra.message.map((e) => e.message.body)).toEqual(['impostor first', 'one', 'two', 'three']);
     expect((await contactOf(a, b.username))?.heldCount).toBe(0);
   });
@@ -292,7 +324,7 @@ describe('identity', () => {
       state: 'changed',
       identityKey: peerKey(impostor),
       newIdentityKey: await keyOf(b),
-      held: 0,
+      held: 0, verified: false, wasVerified: false,
     });
     expect(await messageOf(a, b.username, id)).toMatchObject({ status: 'failed', reason: 'identity_changed' });
     expect(ra.sent.slice(sentBefore)).toEqual([{ id, conversation: b.username, status: 'failed', reason: 'identity_changed' }]);
@@ -333,11 +365,11 @@ describe('identity', () => {
   it('stranger first message pins', async () => {
     const { a, b, ra } = await pair();
     const name = `stranger_${randomBytes(6).toString('hex')}`;
-    expect(await a.client.identity.status(name)).toEqual({ state: 'unpinned', held: 0 });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'unpinned', held: 0, verified: false, wasVerified: false });
     const first = new RawPeer(name);
     await world.rawSend(b, first, a, 'hello');
     await expect.poll(() => bodies(a, name), WAIT).toEqual(['hello']);
-    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(first), held: 0 });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(first), held: 0, verified: false, wasVerified: false });
 
     const second = new RawPeer(name);
     await world.rawSend(b, second, a, 'me too');
@@ -346,7 +378,7 @@ describe('identity', () => {
       state: 'changed',
       identityKey: peerKey(first),
       newIdentityKey: peerKey(second),
-      held: 1,
+      held: 1, verified: false, wasVerified: false,
     });
     expect(ra.identityChanged).toEqual([{ username: name }]);
     expect(await bodies(a, name)).toEqual(['hello']);
@@ -409,13 +441,13 @@ describe('identity', () => {
       state: 'changed',
       identityKey: peerKey(k3),
       newIdentityKey: peerKey(k2),
-      held: 1,
+      held: 1, verified: false, wasVerified: false,
     });
     expect(ra.identityChanged).toEqual([{ username: name }, { username: name }, { username: name }]);
 
     await a.client.identity.accept(name);
     expect(await bodies(a, name)).toEqual(['k1', 'k3', 'k2']);
-    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(k2), held: 0 });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(k2), held: 0, verified: false, wasVerified: false });
   });
 
   it('a third key while changed is reported; accept with expectedKey pins only the key the user saw', async () => {
@@ -447,7 +479,7 @@ describe('identity', () => {
     const batches = a.store.batches.length;
     await rejectsWith(a.client.identity.accept(name, { expectedKey: seen! }), 'invalid_state');
     expect(a.store.batches.length).toBe(batches);
-    expect(await a.client.identity.status(name)).toEqual({ state: 'changed', identityKey: peerKey(k1), newIdentityKey: peerKey(k3), held: 3 });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'changed', identityKey: peerKey(k1), newIdentityKey: peerKey(k3), held: 3, verified: false, wasVerified: false });
     expect(await bodies(a, name)).toEqual(['k1']);
     await rejectsWith(a.client.identity.accept(name, { expectedKey: 5 as unknown as string }), 'invalid_request');
     await rejectsWith(a.client.identity.accept(name, null as unknown as { expectedKey?: string }), 'invalid_request');
@@ -455,10 +487,10 @@ describe('identity', () => {
     // The key on offer is accepted; the envelope from k2 is held again under the new pin.
     await a.client.identity.accept(name, { expectedKey: peerKey(k3) });
     expect(await bodies(a, name)).toEqual(['k1', 'k3', 'k3 again']);
-    expect(await a.client.identity.status(name)).toEqual({ state: 'changed', identityKey: peerKey(k3), newIdentityKey: peerKey(k2), held: 1 });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'changed', identityKey: peerKey(k3), newIdentityKey: peerKey(k2), held: 1, verified: false, wasVerified: false });
     expect(ra.identityChanged).toHaveLength(3);
     await a.client.identity.accept(name, { expectedKey: peerKey(k2) });
-    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(k2), held: 0 });
+    expect(await a.client.identity.status(name)).toEqual({ state: 'trusted', identityKey: peerKey(k2), held: 0, verified: false, wasVerified: false });
     expect(await bodies(a, name)).toEqual(['k1', 'k3', 'k3 again', 'k2']);
     // A trusted contact with nothing held: still `invalid_state`, with or without the option.
     await rejectsWith(a.client.identity.accept(name, { expectedKey: peerKey(k2) }), 'invalid_state');
@@ -486,6 +518,6 @@ describe('identity', () => {
     await start(again, r2);
     expect(await bodies(again, b.username)).toEqual(['impostor first', 'held']);
     expect(await again.store.list(keys.heldPrefix(b.username))).toEqual([]);
-    expect(await again.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: await keyOf(b), held: 0 });
+    expect(await again.client.identity.status(b.username)).toEqual({ state: 'trusted', identityKey: await keyOf(b), held: 0, verified: false, wasVerified: false });
   });
 });

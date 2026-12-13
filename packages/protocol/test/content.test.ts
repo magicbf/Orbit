@@ -156,3 +156,46 @@ describe('encodeContent / decodeContent', () => {
     expect(() => encodeContent({ ...wire, kind: 'backup_key', key: 'A'.repeat(42) } as MessageContent)).toThrow(RangeError);
   });
 });
+
+describe('profile_key content', () => {
+  const key = 'A'.repeat(43);
+  const wire = { v: 1, id: ID, t: 7, kind: 'profile_key', key };
+
+  it('round-trips', () => {
+    const c: MessageContent = { id: ID, t: 7, kind: 'profile_key', key };
+    expect(decodeContent(encodeContent(c))).toEqual(c);
+  });
+
+  it('rejects a body, a syncTo, a 31-byte key and a missing key', () => {
+    expect(decodeContent(padJson(wire))).not.toBeNull();
+    expect(decodeContent(padJson({ ...wire, body: 'x' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, syncTo: 'bob' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, key: 'A'.repeat(42) }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, key: undefined }))).toBeNull();
+    expect(() => encodeContent({ ...wire, key: 'A'.repeat(42) } as unknown as MessageContent)).toThrow(RangeError);
+  });
+});
+
+describe('contact_state content', () => {
+  const key = 'A'.repeat(43);
+  const wire = { v: 1, id: ID, t: 7, kind: 'contact_state', username: 'bob', identityKey: key, state: 'trusted', verified: true };
+
+  it.each(['trusted', 'blocked', 'deleted'] as const)('round-trips state %s', (state) => {
+    const c: MessageContent = { id: ID, t: 7, kind: 'contact_state', username: 'bob', identityKey: key, state, verified: false };
+    expect(decodeContent(encodeContent(c))).toEqual(c);
+  });
+
+  it('rejects invalid fields', () => {
+    expect(decodeContent(padJson(wire))).not.toBeNull();
+    expect(decodeContent(padJson({ ...wire, state: 'request' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, username: 'Bob' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, username: 'b' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, verified: 'true' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, verified: undefined }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, syncTo: 'bob' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, body: 'x' }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, key }))).toBeNull();
+    expect(decodeContent(padJson({ ...wire, identityKey: 'A'.repeat(42) }))).toBeNull();
+    expect(() => encodeContent({ ...wire, state: 'request' } as unknown as MessageContent)).toThrow(RangeError);
+  });
+});

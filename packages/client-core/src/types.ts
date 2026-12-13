@@ -19,6 +19,8 @@ export interface TransportRequest {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   token?: string;
+  /** Extra request headers (lower-case names); never `authorization`, which `token` alone sets. */
+  headers?: Record<string, string>;
   body?: unknown;
 }
 
@@ -57,12 +59,17 @@ export interface Message {
   reason?: string;
 }
 
-/** `client.identity.status`: the pinned key of a username, the new key while it is `changed`, the held envelopes. */
+/** `client.identity.status`: the pinned key of a username, the new key while it is `changed`, the held envelopes, the verification. */
 export interface IdentityStatus {
-  state: 'unpinned' | 'trusted' | 'changed';
+  /** `request`: a stranger's first message awaits a decision; `blocked`: the name is blocked (no pin is kept for a name blocked before it had one). */
+  state: 'unpinned' | 'trusted' | 'changed' | 'request' | 'blocked';
   identityKey?: string;
   newIdentityKey?: string;
   held: number;
+  /** The pinned key is the one the user verified by comparing safety codes (`trusted` only). */
+  verified: boolean;
+  /** `changed` and the key that was pinned had been verified. */
+  wasVerified: boolean;
 }
 
 export interface ClientEvents {
@@ -70,6 +77,8 @@ export interface ClientEvents {
   sent: { id: string; conversation: string; status: 'queued' | 'sent' | 'failed'; reason?: string };
   connection: { state: 'connecting' | 'online' | 'offline' };
   identityChanged: { username: string };
+  requestReceived: { username: string };
+  requestChanged: { username: string };
   undecryptable: { reason: 'unreadable' | 'unsupported' };
   signedOut: Record<string, never>;
   replaced: Record<string, never>;

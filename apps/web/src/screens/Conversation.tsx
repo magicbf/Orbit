@@ -1,6 +1,6 @@
 import { normalizeUsername } from '@orbit/protocol';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
-import { useParams } from 'react-router';
+import { Navigate, useParams } from 'react-router';
 import { describeError } from '../app/errors';
 import { useIdentity, useMessages, useSession, useSessionState } from '../app/hooks';
 import { dayKey, formatDay } from '../app/time';
@@ -10,6 +10,7 @@ import { Composer } from '../ui/Composer';
 import { ConnectionStatus } from '../ui/ConnectionStatus';
 import { DateSeparator } from '../ui/DateSeparator';
 import { IconInfo, IconLock } from '../ui/icons';
+import { Pill } from '../ui/Pill';
 import { KeyChangedBanner } from '../ui/KeyChangedBanner';
 import { MessageBubble } from '../ui/MessageBubble';
 import { KeyChangedSheet } from './KeyChangedSheet';
@@ -64,6 +65,8 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
     session.open(username);
     return () => session.open(null);
   }, [session, username]);
+
+  const blocked = identity?.state === 'blocked';
 
   const scrollToEnd = (): void => {
     const el = scroller.current;
@@ -153,6 +156,9 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
     return groups;
   }, [messages]);
 
+  // A name that is still a request is decided on its own page, not answered from here.
+  if (identity?.state === 'request') return <Navigate to={`/requests/${encodeURIComponent(username)}`} replace />;
+
   return (
     <section className="conv" aria-labelledby={titleId}>
       <header className="conv__head">
@@ -163,6 +169,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
           </Title>
           <ConnectionStatus className="conv__status" />
         </div>
+        {identity?.verified === true ? <Pill tone="success">Verified</Pill> : null}
         {onToggleDetails === undefined ? null : (
           <Button variant="ghost" icon aria-label="Contact details" aria-expanded={detailsOpen} onClick={onToggleDetails}>
             <IconInfo />
@@ -170,7 +177,7 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
         )}
       </header>
 
-      {identity?.state === 'changed' ? <KeyChangedBanner username={username} reviewRef={reviewButton} onReview={() => setReviewing(true)} /> : null}
+      {identity?.state === 'changed' ? <KeyChangedBanner username={username} wasVerified={identity.wasVerified} reviewRef={reviewButton} onReview={() => setReviewing(true)} /> : null}
       <KeyChangedSheet
         username={username}
         open={reviewing}
@@ -228,7 +235,13 @@ function ConversationView({ username, onToggleDetails, detailsOpen = false, titl
             {actionError}
           </p>
         )}
-        <Composer username={username} inputRef={input} onSending={() => (stick.current = true)} onSendFailed={() => (stick.current = false)} />
+        {blocked ? (
+          <p className="conv__notice" role="status">
+            You blocked {username}. Unblock them in Settings to write again.
+          </p>
+        ) : (
+          <Composer username={username} inputRef={input} onSending={() => (stick.current = true)} onSendFailed={() => (stick.current = false)} />
+        )}
       </div>
     </section>
   );

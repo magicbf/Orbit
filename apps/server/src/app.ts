@@ -22,8 +22,10 @@ import { registerBundleRoutes } from './routes/bundles';
 import { registerLinkRoutes } from './routes/link';
 import { registerDeviceRoutes } from './routes/devices';
 import { registerKeyRoutes } from './routes/keys';
+import { registerIdentityRoutes } from './routes/identity';
 import { registerMessageRoutes } from './routes/messages';
 import { registerRecoveryRoutes } from './routes/recovery';
+import { registerSealedRoutes } from './routes/sealed';
 import { registerSignupRoutes } from './routes/signup';
 import { registerWsRoutes } from './routes/ws';
 import { b64in } from './wire';
@@ -166,7 +168,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(cors, {
     origin: deps.config.corsOrigins,
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
-    allowedHeaders: ['Authorization', 'Content-Type'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'Orbit-Delivery-Token'],
   });
 
   // Frames are at most 8 KiB (larger ones fail at the protocol level, 1009). On shutdown every
@@ -261,7 +263,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await registerDeviceRoutes(app);
   await registerKeyRoutes(app);
   await registerBundleRoutes(app);
+  await registerIdentityRoutes(app);
   await registerMessageRoutes(app);
+  await registerSealedRoutes(app);
   await registerWsRoutes(app);
   await registerBackupRoutes(app);
   await registerAccountRoutes(app);

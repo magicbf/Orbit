@@ -6,6 +6,9 @@ export function normalizeUsername(input: unknown): string | null {
   return input.toLowerCase();
 }
 
+/** Header carrying the recipient's delivery token on sealed routes (lowercase, as Node exposes it). */
+export const DELIVERY_TOKEN_HEADER = 'orbit-delivery-token';
+
 export const LIMITS = {
   saltBytes: 16,
   keyBytes: 32,
@@ -26,6 +29,7 @@ export const LIMITS = {
   maxLinkBundleBytes: 1_048_576,
   linkTtlMs: 600_000,
   maxOpenLinkRequests: 5,
+  deliveryTokenBytes: 16,
 } as const;
 
 /** WebSocket close codes. */

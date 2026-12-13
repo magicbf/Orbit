@@ -62,6 +62,14 @@ export interface AccountRecord {
    * what sign-up and login upload; only a rotation whose upload is still open sets it to an older id.
    */
   signedPreKeyUploaded?: number;
+  /** 32 bytes, base64url: this account's profile key; absent until one is generated. */
+  profileKey?: string;
+  /** The delivery token derived from the profile key is registered with the server. */
+  deliveryTokenRegistered?: boolean;
+  /** A key rotation after a block is still to be finished. */
+  rotationPending?: boolean;
+  /** Existing contacts got the profile key once. */
+  profileKeyShared?: boolean;
 }
 
 export interface SignedPreKeyRecord {
@@ -103,7 +111,7 @@ export interface ContactRecord {
   username: string;
   /** Pinned; null until first seen. */
   identityKey: string | null;
-  state: 'trusted' | 'changed';
+  state: 'trusted' | 'changed' | 'request' | 'blocked';
   /** The new key while state is 'changed'. */
   changedKey: string | null;
   /** Cache from the last verified bundle. */
@@ -114,6 +122,16 @@ export interface ContactRecord {
   lastMessage: { at: number; id: string } | null;
   /** When `identityKey` or `state` last changed; absent reads as 0. */
   updatedAt?: number;
+  /** 32 bytes, base64url: the contact's profile key, once received. */
+  profileKey?: string;
+  /** The user compared safety codes with this contact. */
+  verified?: boolean;
+  /** The identity key that was verified. */
+  verifiedKey?: string;
+  /** How many messages arrived while the state is 'request'. */
+  requestCount?: number;
+  /** A `profile_key` with our profile key was queued to this contact. */
+  profileKeySent?: boolean;
 }
 
 export interface MessageRecord {
@@ -150,7 +168,9 @@ export interface OutboxRecord {
   at: number;
   to: string;
   /** Absent for a text message. A `backup_key` entry has no message and only own-device sync legs. */
-  kind?: 'text' | 'backup_key';
+  kind?: 'text' | 'backup_key' | 'profile_key' | 'contact_state';
+  /** Only a `contact_state` entry: the decision it hands to the own devices (nothing secret). */
+  contactState?: { username: string; identityKey: string; state: 'trusted' | 'blocked' | 'deleted'; verified: boolean };
   legs: OutboxLeg[];
   attempts: number;
   nextAttemptAt: number;

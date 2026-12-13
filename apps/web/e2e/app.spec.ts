@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import {
+  acceptRequest,
   linkThroughUi,
   dumpIndexedDb,
   sendThroughUi,
@@ -35,8 +36,8 @@ test('two users sign up in two browser contexts, exchange messages both ways and
   await expect(a.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
   await expect(a.page.locator('.bubble--out [data-mark="queued"]')).toHaveCount(0);
 
-  // Bob's list gets the conversation with an unread badge; opening it shows the text.
-  await expect(row(b.page, a.account.username)).toBeVisible();
+  // Bob does not know ann: the first message is a request. Once accepted it is a conversation in his list, unread.
+  await acceptRequest(b.page, a.account.username);
   await expect(row(b.page, a.account.username).getByText('1 unread')).toBeVisible();
   await row(b.page, a.account.username).click();
   await expect(b.page.getByRole('article', { name: new RegExp(`^${a.account.username}, `) }).getByText('hello bob')).toBeVisible();
@@ -55,7 +56,9 @@ test("history and unread survive a reload", async ({ browser, world }) => {
   const a = await newUser(browser, world, 'ann');
   const b = await newUser(browser, world, 'bob');
 
+  // The first message is a request; bob accepts it (it is then unread in his list) and the second one follows.
   await sendThroughUi(a.page, b.account.username, 'first');
+  await acceptRequest(b.page, a.account.username);
   await sendThroughUi(a.page, b.account.username, 'second');
   await expect(row(b.page, a.account.username).getByText('2 unread')).toBeVisible();
   await expect(b.page).toHaveTitle('(2) Orbit');
@@ -133,7 +136,7 @@ test('removing another device: user B logs in a second client in a separate cont
   await b.context.close();
 });
 
-test("a stranger's first message creates the conversation", async ({ browser, world }) => {
+test("a stranger's first message shows as a request; accepting it makes the conversation", async ({ browser, world }) => {
   const a = await newUser(browser, world, 'ann');
   const b = await newUser(browser, world, 'bob');
   // Bob is on another page when the first message arrives.
@@ -141,10 +144,15 @@ test("a stranger's first message creates the conversation", async ({ browser, wo
   await expect(b.page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 
   await sendThroughUi(a.page, b.account.username, 'you do not know me yet');
-  await expect(b.page).toHaveTitle('(1) Orbit');
-  await b.page.getByRole('link', { name: 'Chats' }).first().click();
-  await expect(row(b.page, a.account.username)).toBeVisible();
+  const request = b.page.getByRole('list', { name: 'Message requests' }).getByRole('link', { name: new RegExp(`^${a.account.username}\\b`) });
+  await expect(request).toContainText('you do not know me yet');
+  // A request is not a chat and does not count as unread.
+  await expect(b.page).toHaveTitle('Orbit');
+  await expect(b.page.getByRole('list', { name: 'Chats' }).getByRole('link', { name: new RegExp(`^${a.account.username}\\b`) })).toHaveCount(0);
+
+  await acceptRequest(b.page, a.account.username);
   await expect(row(b.page, a.account.username)).toContainText('you do not know me yet');
+  await expect(row(b.page, a.account.username).getByText('1 unread')).toBeVisible();
   await row(b.page, a.account.username).click();
   await expect(messages(b.page).getByText('you do not know me yet', { exact: true })).toBeVisible();
 

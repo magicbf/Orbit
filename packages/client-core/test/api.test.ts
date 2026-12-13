@@ -428,3 +428,68 @@ describe('send outcomes', () => {
     expect(await api.send('bob', req)).toEqual({ kind: 'network' });
   });
 });
+
+describe('plan 07 api calls', () => {
+  const token = new Uint8Array(16).fill(9);
+  const tokenB64 = b64(9, 16);
+  const identityBody = { identityKey: b64(3), deviceList: list };
+
+  it('putDeliveryToken PUTs the token with the bearer and resolves on 204', async () => {
+    const f = make(() => ({ status: 204, body: undefined }));
+    await expect(f.api.putDeliveryToken(token)).resolves.toBeUndefined();
+    expect(f.calls[0]).toMatchObject({ method: 'PUT', path: '/v1/account/delivery-token', token: 'tok', body: { token: tokenB64 } });
+  });
+
+  it('identity returns the validated record; 404 is not_found', async () => {
+    const f = make(() => ok(identityBody));
+    expect(await f.api.identity('bob')).toEqual(identityBody);
+    expect(f.calls[0]).toMatchObject({ method: 'GET', path: '/v1/identity/bob', token: 'tok' });
+    const g = make(() => err(404, 'not_found'));
+    await expect(g.api.identity('bob')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('sealedSend carries the delivery header and no authorization, whatever the session', async () => {
+    const f = make(() => ({ status: 204, body: undefined }));
+    expect(await f.api.sealedSend('bob', token, { deviceListVersion: 1, messages: [] })).toEqual({ kind: 'ok' });
+    const c = f.calls[0]!;
+    expect(c).toMatchObject({ method: 'POST', path: '/v1/sealed/messages/bob', headers: { 'orbit-delivery-token': tokenB64 } });
+    expect(c.token).toBeUndefined();
+    expect(Object.keys(c.headers ?? {}).map((k) => k.toLowerCase())).not.toContain('authorization');
+  });
+
+  it('sealedBundle carries the header, no authorization, and returns the bundle', async () => {
+    const f = make(() => ok(bundleBody));
+    expect(await f.api.sealedBundle('bob', token)).toEqual(bundleBody);
+    const c = f.calls[0]!;
+    expect(c).toMatchObject({ method: 'GET', path: '/v1/sealed/bundles/bob', headers: { 'orbit-delivery-token': tokenB64 } });
+    expect(c.token).toBeUndefined();
+    const g = make(() => err(404, 'not_found'));
+    await expect(g.api.sealedBundle('bob', token)).rejects.toMatchObject({ code: 'unknown_recipient' });
+  });
+
+  it('a sealed 401 bad_delivery_token is a result and never signs the session out', async () => {
+    const f = make(() => err(401, 'bad_delivery_token'));
+    expect(await f.api.sealedSend('bob', token, { deviceListVersion: 1, messages: [] })).toEqual({ kind: 'bad_delivery_token' });
+    expect(await f.api.sealedBundle('bob', token)).toEqual({ kind: 'bad_delivery_token' });
+    expect(f.unauthorized).toBe(0);
+  });
+
+  it('sealedSend maps the other answers like send', async () => {
+    const cases: [TransportResponse, SendOutcome][] = [
+      [err(409, 'stale_device_list'), { kind: 'stale' }],
+      [err(404, 'not_found'), { kind: 'not_found' }],
+      [err(429, 'rate_limited', 7), { kind: 'rate_limited', retryAfterSeconds: 7 }],
+      [err(429, 'queue_full'), { kind: 'queue_full' }],
+      [err(500, 'internal'), { kind: 'server' }],
+      [{ status: 200, body: {} }, { kind: 'server' }],
+      [err(400, 'invalid_request'), { kind: 'rejected', status: 400 }],
+    ];
+    for (const [res, want] of cases) {
+      const f = make(() => res);
+      expect(await f.api.sealedSend('bob', token, { deviceListVersion: 1, messages: [] })).toEqual(want);
+      expect(f.unauthorized).toBe(0);
+    }
+    const down = new Api({ request: async () => { throw new Error('x'); }, connect: () => { throw new Error('x'); } }, async () => null, () => {});
+    expect(await down.sealedSend('bob', token, { deviceListVersion: 1, messages: [] })).toEqual({ kind: 'network' });
+  });
+});

@@ -109,6 +109,12 @@ export const schemas = {
     additionalProperties: false,
     properties: { signedPreKey, oneTimePreKeys },
   },
+  putDeliveryToken: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['token'],
+    properties: { token: b64(LIMITS.deliveryTokenBytes) },
+  },
   putBackup: {
     type: 'object',
     additionalProperties: false,

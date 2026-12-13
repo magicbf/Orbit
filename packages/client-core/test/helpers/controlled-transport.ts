@@ -41,6 +41,10 @@ export interface LogEntry {
   method: string;
   path: string;
   body: unknown;
+  /** Whether the request carried a session token (an Authorization header). */
+  authorized: boolean;
+  /** The extra headers (lower-case names), e.g. the delivery token. */
+  headers?: Record<string, string>;
   status?: number;
   response?: unknown;
 }
@@ -67,7 +71,7 @@ export class ControlledTransport implements Transport {
   }
 
   async request(req: TransportRequest): Promise<TransportResponse> {
-    const entry: LogEntry = { method: req.method, path: req.path, body: req.body };
+    const entry: LogEntry = { method: req.method, path: req.path, body: req.body, authorized: req.token !== undefined, ...(req.headers === undefined ? {} : { headers: req.headers }) };
     this.log.push(entry);
     const record = (res: TransportResponse): TransportResponse => {
       entry.status = res.status;

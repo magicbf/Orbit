@@ -15,6 +15,8 @@ describe('TIMING', () => {
     expect(TIMING.queueFullMinWaitMs).toBe(60_000);
     expect(TIMING.staleRetries).toBe(3);
     expect(TIMING.maxHeldPerContact).toBe(10);
+    expect(TIMING.maxOpenRequests).toBe(50);
+    expect(TIMING.maxRequestMessages).toBe(20);
     expect(TIMING.reconnectBaseMs).toBe(1000);
     expect(TIMING.reconnectMaxMs).toBe(30_000);
     expect(TIMING.stableConnectionMs).toBe(10_000);
@@ -29,6 +31,6 @@ describe('TIMING', () => {
 
   it('has the close codes', () => {
     expect(TIMING.closeReplaced).toBe(4000);
-    expect(TIMING.closeSignedOut).toEqual([4001, 4002]);
+    expect(TIMING.closeSignedOut).toEqual([4001]);
   });
 });

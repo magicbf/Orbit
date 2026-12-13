@@ -94,6 +94,7 @@ function Decision({ username, onClose, onDecided }: { username: string; onClose(
           {notice}
         </p>
       )}
+      {status.wasVerified ? <p className="key-sheet__verified">You verified {username} before. Compare the new safety code after accepting.</p> : null}
       <Fingerprint label="Pinned key" identityKey={status.identityKey} />
       <Fingerprint label="New key" identityKey={offered} />
       {step.kind === 'review' ? (

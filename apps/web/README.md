@@ -25,8 +25,17 @@ Linking and recovery:
 - **Erase** warns when the server cannot be reached ("Erase anyway" or "Cancel"); the browser then stays in the device
   list until it is removed from another device. The recovery code restores the account and its contacts, not messages.
 
-Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): message requests, safety codes,
-read receipts, typing indicators, photos and files, groups, disappearing messages, push notifications, native apps,
+- **Requests.** A message from someone you have no chat with waits as a request, after the server's signed record of
+  that name has been checked. On a phone the Requests tab lists them; on a tablet or desktop a Requests section sits
+  above the chats. Open one (`/requests/:username`) to read it, then Accept, Delete or Block (asks first; the other
+  person is not told). Settings, "Blocked people" lists blocked names with Unblock. Replies to an accepted contact go
+  by the sealed route, so the server does not learn who sent them.
+- **Safety codes.** Contact details, "Verify safety code" opens "Safety code with <name>": 60 digits in 12 groups of 5 and a
+  QR code of them (shown only; there is no camera access). Compare the digits in person or on a call, then "I compared
+  the numbers" marks the contact verified ("Mark as not verified" undoes it). A "Verified" mark shows in the details and
+  the conversation header; a changed key clears it and the warning says you had verified the contact.
+
+Not included (later plans, see [the roadmap](../../docs/superpowers/roadmap.md)): read receipts, typing indicators, photos and files, groups, disappearing messages, push notifications, native apps,
 change password, an emoji picker, search inside messages, display names and avatars (initials only). Their controls are not shown at all.
 Navigation is Chats, Devices and Settings.
 

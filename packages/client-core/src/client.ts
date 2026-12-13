@@ -9,8 +9,11 @@ import { OrbitError } from './errors';
 import { Emitter } from './emitter';
 import { approveLink, listDevices, publishList, removeDevice } from './devices';
 import { conversationsOf, messagesOf, type Conversation } from './history';
+import { safetyCodeOf, setVerified } from './verify';
 import { acceptIdentity, acceptOptions, identityName, identityStatus, rejectIdentity, resumeAccepted } from './identity';
 import { LinkSession } from './link';
+import { acceptRequest, blockContact, blockedNames, deleteRequest, listRequests, unblockContact } from './requests';
+import { ensureProfileKey } from './profile';
 import { backupState, checkBackup, enableBackup, newRecoveryCode, recoverBegin, recoverFinish, restore } from './recovery';
 import { discardMessage, enqueueMessage, Outbox, retryMessage, validateSend } from './outbox';
 import { SerialQueue } from './serial-queue';
@@ -140,6 +143,42 @@ export interface OrbitClient {
     status(username: string): Promise<IdentityStatus>;
     accept(username: string, o?: { expectedKey?: string }): Promise<void>;
     reject(username: string): Promise<void>;
+  };
+  /**
+   * Message requests (spec 6.7): first messages from names that are not contacts, held until a decision.
+   * - `list`: open requests with at least one message, newest first (a request that only sent a profile key is not shown).
+   * - `accept`: the sender becomes a trusted contact (its messages become a conversation) and our profile key is queued
+   *   to it; `requestChanged` is emitted. Sending to a request accepts it first.
+   * - `delete`: forgets the request, its sessions and messages; a later message is a new request.
+   * `accept` and `delete` reject with `invalid_state` unless `username` is an open request, `invalid_request` for a bad name.
+   */
+  requests: {
+    list(): Promise<{ username: string; count: number; last: Message | null }[]>;
+    accept(username: string): Promise<void>;
+    delete(username: string): Promise<void>;
+  };
+  /**
+   * - `block`: a request, trusted or changed contact (or a name with no record) is kept as its pin only, with its sessions,
+   *   messages, held envelopes, queued sends and profile key deleted; then our profile key is rotated, so that the
+   *   blocked name cannot keep sending sealed. Blocked names are dropped on receive. `invalid_request` for the own name.
+   * - `unblock`: deletes the record of a blocked name (`invalid_state` for any other).
+   * - `blocked`: the blocked usernames.
+   * - `safetyCode`: the 60-digit safety number of this account and `username` for the pinned key (`digits`, the same on
+   *   both sides), its form in 12 groups of 5 (`formatted`), the QR payload from this side (`qr`) and the pinned
+   *   identity key they were computed for (`identityKey`, public); `invalid_state` without a pin.
+   * - `verify` / `unverify`: the user compared safety codes (or no longer says so) with a trusted contact; anything
+   *   else is `invalid_state`. Pass `expectedKey` (the `identityKey` of the code that was compared) to `verify`, so that a
+   *   key that was pinned meanwhile is not marked: a mismatch is `invalid_state` and changes nothing. Accepting a changed key clears the verification.
+   * Every accept, delete, block, unblock, verify and unverify is also sent to this account's other devices, which
+   * apply it when it names the key they hold (or hold nothing of that name). All reject with `invalid_request` for a bad name.
+   */
+  contacts: {
+    block(username: string): Promise<void>;
+    unblock(username: string): Promise<void>;
+    blocked(): Promise<string[]>;
+    safetyCode(username: string): Promise<{ digits: string; formatted: string; qr: Uint8Array; identityKey: string }>;
+    verify(username: string, o?: { expectedKey?: string }): Promise<void>;
+    unverify(username: string): Promise<void>;
   };
   /**
    * The account's own device list (the low-level operations plan 06 builds on). Every list read is verified with the
@@ -293,7 +332,17 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       core.events.emit('replaced', {});
     },
     // A live socket refutes a stored network failure: those entries go now (spec §4.9).
-    onOnline: () => outbox.online(),
+    onOnline: () => {
+      outbox.online();
+      // A registration or rotation that failed (offline start) is tried again on every connection, then the key is shared.
+      void core.queue
+        .run(async () => {
+          await initCrypto();
+          await ensureProfileKey(core);
+        })
+        .then(() => outbox.wake())
+        .catch(() => {});
+    },
   };
 
   const start = (): Promise<void> => {
@@ -310,6 +359,7 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
         await requireSignedIn(store);
         await upkeep(core, true);
         await resumeAccepted(core);
+        await ensureProfileKey(core);
         await flushBackup();
       });
       if (r.cancelled) return;
@@ -415,6 +465,66 @@ export function createClientInternals(o: ClientOptions): { client: OrbitClient; 
       reject: async (username) => {
         const u = identityName(username);
         await serial(() => rejectIdentity(core, u));
+      },
+    },
+    requests: {
+      list: () => serial(() => listRequests(core)),
+      accept: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => acceptRequest(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+      delete: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => deleteRequest(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+    },
+    contacts: {
+      block: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => blockContact(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+      unblock: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => unblockContact(core, u));
+        } finally {
+          outbox.wake();
+        }
+      },
+      blocked: () => serial(() => blockedNames(core)),
+      safetyCode: async (username) => {
+        const u = identityName(username);
+        await initCrypto();
+        return serial(() => safetyCodeOf(core, u));
+      },
+      verify: async (username, o) => {
+        const u = identityName(username);
+        const { expectedKey } = acceptOptions(o);
+        try {
+          await serial(() => setVerified(core, u, true, expectedKey));
+        } finally {
+          outbox.wake();
+        }
+      },
+      unverify: async (username) => {
+        const u = identityName(username);
+        try {
+          await serial(() => setVerified(core, u, false));
+        } finally {
+          outbox.wake();
+        }
       },
     },
     devices: {

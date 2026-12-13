@@ -1,5 +1,6 @@
 import {
   createInitiatorSession,
+  deriveDeliveryToken,
   fromBase64Url,
   initCrypto,
   randomBytes,
@@ -19,6 +20,9 @@ import { OrbitError } from './errors';
 import { nextMessageAt } from './history';
 import { verifyPinnedBundle } from './identity';
 import { storedIdentity } from './prekeys';
+import { canShareProfileKey, queueProfileKey } from './profile';
+import { acceptedRecord } from './requests';
+import { queueContactState } from './verify';
 import {
   del,
   keys,
@@ -76,7 +80,11 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
   const { store } = core;
   const account = await requireSignedIn(store);
   if (to === account.username) throw new OrbitError('invalid_request');
-  const contact = (await readJson<ContactRecord>(store, keys.contact(to))) ?? newContact(to);
+  let contact = (await readJson<ContactRecord>(store, keys.contact(to))) ?? newContact(to);
+  // Nothing is sent to a blocked name; sending to a request accepts it first.
+  if (contact.state === 'blocked') throw new OrbitError('invalid_state');
+  const accepting = contact.state === 'request';
+  if (accepting) contact = acceptedRecord(contact, core.clock.now());
   const id = toBase64Url(randomBytes(CONTENT_ID_BYTES));
   const at = nextMessageAt(contact, core.clock.now());
   const message: MessageRecord = { v: 1, id, conversation: to, direction: 'out', body: text, at, status: 'queued', reason: null };
@@ -91,11 +99,18 @@ export async function enqueueMessage(core: Core, to: string, text: string): Prom
     reason: null,
     staleStreak: 0,
   };
-  await store.batch([
-    put(keys.message(to, at, id), message),
-    put(keys.outbox(at, id), entry),
-    put(keys.contact(to), { ...contact, lastMessage: { at, id } } satisfies ContactRecord),
-  ]);
+  const ops: StoreOp[] = [put(keys.message(to, at, id), message), put(keys.outbox(at, id), entry)];
+  // The first message to someone who does not hold our profile key yet is preceded by it (spec 6.5), once its token is
+  // registered; before that the key is held back and queued when the registration succeeds (`ensureProfileKey`).
+  const shareKey = contact.profileKeySent !== true && canShareProfileKey(account);
+  if (shareKey) queueProfileKey(core, to, ops, at - 1);
+  ops.push(put(keys.contact(to), { ...contact, lastMessage: { at, id }, ...(shareKey ? { profileKeySent: true } : {}) } satisfies ContactRecord));
+  if (accepting) {
+    ops.push(...(await backupDirtyOps(core)));
+    await queueContactState(core, account, to, contact.identityKey, 'trusted', false, ops);
+  }
+  await store.batch(ops);
+  if (accepting) core.events.emit('requestChanged', { username: to });
   return { id };
 }
 
@@ -137,10 +152,14 @@ type Step =
   | { kind: 'next' }
   /** Nothing more for this entry now; later entries for `target` must wait too. */
   | { kind: 'wait'; target: string }
-  | { kind: 'fetch'; target: string }
+  | { kind: 'fetch'; target: string; route: Route }
   /** The own device list is needed to know whether a sync copy goes anywhere. */
   | { kind: 'devices'; target: string }
-  | { kind: 'post'; target: string; leg: number; sync: boolean; request: SendMessagesRequest };
+  | { kind: 'post'; target: string; leg: number; sync: boolean; request: SendMessagesRequest; route: Route };
+
+/** How a leg's requests go: with the session token, or sealed (the contact's delivery token only). */
+type Route = { kind: 'auth' } | { kind: 'sealed'; token: Bytes };
+const AUTH: Route = { kind: 'auth' };
 
 interface Input {
   /** A `GET /v1/bundles/:target` body to verify and use. */
@@ -360,11 +379,13 @@ export class Outbox {
     let input: Input = {};
     let stale = 0;
     let target: string | undefined;
+    // A sealed answer of bad_delivery_token ends sealed attempts for the rest of this step.
+    let authOnly = false;
     for (let n = 0; n < MAX_STEPS; n++) {
       if (!this.running) return undefined;
       const current = input;
       input = {};
-      const step = await queue.run(() => this.prepare(key, blocked, current, phase));
+      const step = await queue.run(() => this.prepare(key, blocked, current, phase, authOnly));
       if (step.kind !== 'gone' && step.kind !== 'next') target = step.target;
       // Stopped meanwhile: no request starts (stored envelopes are sent by the next run).
       if (!this.running && (step.kind === 'fetch' || step.kind === 'devices' || step.kind === 'post')) return undefined;
@@ -378,7 +399,16 @@ export class Outbox {
           return undefined;
         case 'fetch':
           try {
-            input = { bundle: await api.bundle(step.target) };
+            const got = step.route.kind === 'sealed' ? await api.sealedBundle(step.target, step.route.token) : await api.bundle(step.target);
+            if ('kind' in got) {
+              if (got.kind === 'bad_delivery_token' && step.route.kind === 'sealed') {
+                await this.tokenRefused(step.target);
+                authOnly = true;
+                continue;
+              }
+              return this.failed(key, step.target, blocked, got.kind === 'rejected' ? got : { kind: 'server' });
+            }
+            input = { bundle: got };
           } catch (e) {
             return this.failed(key, step.target, blocked, fetchOutcome(e));
           }
@@ -391,7 +421,14 @@ export class Outbox {
           }
           continue;
         case 'post': {
-          const outcome = await api.send(step.target, step.request);
+          const outcome =
+            step.route.kind === 'sealed' ? await api.sealedSend(step.target, step.route.token, step.request) : await api.send(step.target, step.request);
+          if (outcome.kind === 'bad_delivery_token') {
+            // The stored envelopes do not depend on the route: the same step goes on the authenticated route.
+            await this.tokenRefused(step.target);
+            authOnly = true;
+            continue;
+          }
           if (outcome.kind === 'stale' && stale + 1 < TIMING.staleRetries) {
             stale += 1;
             input = { refetch: true };
@@ -417,6 +454,24 @@ export class Outbox {
     if (target !== undefined) blocked.add(target);
     this.retrySoon();
     return undefined;
+  }
+
+  /**
+   * A sealed request was refused for its delivery token: the contact's profile key is deleted (it no longer opens
+   * his door). Nothing else is dropped.
+   */
+  private async tokenRefused(target: string): Promise<void> {
+    const { queue, store } = this.core;
+    try {
+      await queue.run(async () => {
+        const contact = await readJson<ContactRecord>(store, keys.contact(target));
+        if (contact?.profileKey === undefined) return;
+        const { profileKey: _gone, ...rest } = contact;
+        await store.batch([put(keys.contact(target), rest satisfies ContactRecord)]);
+      });
+    } catch {
+      // Not recorded: this attempt still goes authenticated, and a later one finds the refusal again.
+    }
   }
 
   /**
@@ -447,7 +502,7 @@ export class Outbox {
   }
 
   /** Inside the queue: decides the next step and, before a POST, stores the envelopes it needs. */
-  private async prepare(key: string, blocked: Set<string>, input: Input, phase: Phase): Promise<Step> {
+  private async prepare(key: string, blocked: Set<string>, input: Input, phase: Phase, authOnly: boolean): Promise<Step> {
     const { store } = this.core;
     await initCrypto();
     const account = await requireSignedIn(store);
@@ -460,9 +515,9 @@ export class Outbox {
       return { kind: 'gone' };
     }
     const target = leg.target;
-    // A backup_key entry has no message.
-    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined && entry.kind !== 'backup_key') {
+    // A backup_key or profile_key entry has no message.
+    const message = messageless(entry) ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && !messageless(entry)) {
       // The message is gone (`discardMessage` deletes both together); its entry has nothing left to send.
       await store.batch([del(key)]);
       return { kind: 'gone' };
@@ -482,7 +537,7 @@ export class Outbox {
       return { kind: 'wait', target };
     }
     try {
-      return await this.prepareLeg(account, key, entry, index, leg, message, input);
+      return await this.prepareLeg(account, key, entry, index, leg, message, input, authOnly);
     } catch {
       // A bad bundle, a damaged session or a failed write: this entry waits like after a server error.
       try {
@@ -502,6 +557,7 @@ export class Outbox {
     leg: OutboxLeg,
     message: MessageRecord | undefined,
     input: Input,
+    authOnly: boolean,
   ): Promise<Step> {
     const { store } = this.core;
     const target = leg.target;
@@ -509,9 +565,12 @@ export class Outbox {
     const self = account.deviceId;
     // No key to send (it was cleared since the entry was queued): nothing goes anywhere.
     if (entry.kind === 'backup_key' && account.backupKey === undefined) return this.dropLeg(key, entry, index);
+    if (entry.kind === 'profile_key' && account.profileKey === undefined) return this.dropLeg(key, entry, index);
+    if (entry.kind === 'contact_state' && entry.contactState === undefined) return this.dropLeg(key, entry, index);
     const ours = storedIdentity(account.identityPrivateKey);
     const stored = await readJson<ContactRecord>(store, keys.contact(target));
     let contact = stored ?? newContact(target);
+    const route = routeFor(stored, sync, authOnly);
 
     // The own account's key is known; a contact's is the pin (absent before the first bundle).
     const pinned: Bytes | undefined = sync
@@ -546,7 +605,7 @@ export class Outbox {
       if (input.devices === undefined) return { kind: 'devices', target };
       const list = await readOwnList(this.core, account, ours, input.devices);
       if (list.ids.every((id) => id === self)) return this.dropLeg(key, entry, index);
-      return { kind: 'fetch', target };
+      return { kind: 'fetch', target, route };
     }
 
     const set = sync ? others(contact, self) : contact.deviceIds;
@@ -561,7 +620,7 @@ export class Outbox {
     if (input.bundle === undefined) {
       const recipientKnown = sync || contact.identityKey !== null;
       if (input.refetch === true || set.length === 0 || !recipientKnown || need.some((id) => !sessions.has(id))) {
-        return { kind: 'fetch', target };
+        return { kind: 'fetch', target, route };
       }
     } else {
       for (const id of need) {
@@ -585,13 +644,17 @@ export class Outbox {
       const plaintext =
         entry.kind === 'backup_key'
           ? encodeContent({ id: entry.id, t: entry.at, kind: 'backup_key', key: account.backupKey as string })
-          : encodeContent({
-              id: entry.id,
-              t: entry.at,
-              kind: 'text',
-              body: (message as MessageRecord).body,
-              ...(sync ? { syncTo: leg.syncTo } : {}),
-            });
+          : entry.kind === 'profile_key'
+            ? encodeContent({ id: entry.id, t: entry.at, kind: 'profile_key', key: account.profileKey as string })
+            : entry.kind === 'contact_state'
+              ? encodeContent({ id: entry.id, t: entry.at, kind: 'contact_state', ...(entry.contactState as NonNullable<OutboxRecord['contactState']>) })
+              : encodeContent({
+                id: entry.id,
+                t: entry.at,
+                kind: 'text',
+                body: (message as MessageRecord).body,
+                ...(sync ? { syncTo: leg.syncTo } : {}),
+              });
       for (const id of need) {
         const s = sessions.get(id) as DeviceSessions;
         const r = sessionEncrypt(s.current, plaintext);
@@ -617,6 +680,7 @@ export class Outbox {
       target,
       leg: index,
       sync,
+      route,
       request: { deviceListVersion: nextLeg.version, messages: envelopes.map((e) => ({ ...e })) },
     };
   }
@@ -695,7 +759,8 @@ export class Outbox {
     const legs: OutboxLeg[] = entry.legs.map((l, i) => (i === step.leg ? { ...l, envelopes: [], done: true } : l));
     const ops: StoreOp[] = [];
     let sent = false;
-    if (!sync) {
+    // A profile_key goes to its recipient only: no copy for the own devices.
+    if (!sync && entry.kind !== 'profile_key') {
       // Whether the account has another device is settled by the sync leg itself (spec §4.7, own devices).
       legs.push({ target: account.username, syncTo: entry.to, version: 0, envelopes: [], done: false });
       if (message !== undefined && message.status !== 'sent') {
@@ -719,15 +784,15 @@ export class Outbox {
     const leg = entry.legs[index];
     if (leg === undefined || leg.target !== target) return;
     const sync = leg.syncTo !== undefined;
-    const message = entry.kind === 'backup_key' ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
-    if (message === undefined && entry.kind !== 'backup_key') return;
+    const message = messageless(entry) ? undefined : await readJson<MessageRecord>(store, keys.message(entry.to, entry.at, entry.id));
+    if (message === undefined && !messageless(entry)) return;
     if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
-      if (sync) {
+      // A sync copy, or an entry without a message (nothing to mark failed), is dropped.
+      if (sync || message === undefined) {
         await this.dropLeg(key, entry, index);
         return;
       }
       const reason = outcome.kind === 'not_found' ? 'unknown_recipient' : 'rejected';
-      if (message === undefined) return;
       // Kept with its stored envelopes, so that `retryMessage` can send them again.
       await store.batch([
         put(key, { ...entry, reason } satisfies OutboxRecord),
@@ -788,6 +853,22 @@ export async function discardMessage(core: Core, id: string): Promise<void> {
     ops.push(put(keys.contact(entry.to), { ...contact, lastMessage: last === undefined ? null : { at: last.at, id: last.id } } satisfies ContactRecord));
   }
   await store.batch(ops);
+}
+
+/** Entries that carry no message record: their content is made from the account when the envelopes are. */
+function messageless(entry: OutboxRecord): boolean {
+  return entry.kind === 'backup_key' || entry.kind === 'profile_key' || entry.kind === 'contact_state';
+}
+
+/**
+ * Sealed when the contact record holds the contact's profile key; otherwise (or while a refused sealed attempt is
+ * being retried) authenticated. Own-device sync legs stay authenticated: a sealed send names no sender, so the server
+ * requires an envelope for every device of the target, the sending device included.
+ */
+function routeFor(contact: ContactRecord | undefined, sync: boolean, authOnly: boolean): Route {
+  const key = contact?.profileKey;
+  if (authOnly || sync || key === undefined) return AUTH;
+  return { kind: 'sealed', token: deriveDeliveryToken(fromBase64Url(key)) };
 }
 
 /** The account's other deliverable devices, from the own-username contact cache. */

@@ -8,6 +8,7 @@ import { AppearanceControls } from '../ui/AppearanceControls';
 import { Button } from '../ui/Button';
 import { StorageUnreadableError } from '../storage/errors';
 import { BackupSection } from './BackupSection';
+import { BlockedSection } from './BlockedSection';
 import { EraseDialog } from '../ui/EraseDialog';
 
 /**
@@ -95,6 +96,8 @@ export function Settings(): JSX.Element {
       </section>
 
       <BackupSection />
+
+      <BlockedSection />
 
       <section className="settings__group settings__group--danger" aria-labelledby={`${titleId}-danger`}>
         <h2 id={`${titleId}-danger`}>Danger zone</h2>

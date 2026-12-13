@@ -17,6 +17,21 @@ const bubbles = (): HTMLElement[] => within(scroller()).queryAllByRole('article'
 const texts = (): string[] => bubbles().map((b) => b.querySelector('.bubble__text')?.textContent ?? '');
 
 describe('conversation', () => {
+  it('a name that is a message request is redirected to its request page', async () => {
+    const w = await boot(({ client }) => client.receiveRequest('bob', 'hello, may I?'));
+    await showConversation(w);
+    expect(screen.getByTestId('where').textContent).toBe('/requests/bob');
+    expect(screen.queryByRole('textbox', { name: 'Message bob' })).toBeNull();
+  });
+
+  it('a blocked name has no composer', async () => {
+    const w = await boot(({ client }) => client.seedBlocked('bob'));
+    await showConversation(w);
+    expect(screen.getByTestId('where').textContent).toBe('/chats/bob');
+    expect(screen.queryByRole('textbox', { name: 'Message bob' })).toBeNull();
+    expect(screen.getByText(/You blocked bob/)).toBeInTheDocument();
+  });
+
   it('renders history oldest first with day separators', async () => {
     const w = await boot(({ client, at }) => {
       at(NOW - 2 * DAY);

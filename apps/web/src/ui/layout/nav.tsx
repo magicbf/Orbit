@@ -1,12 +1,24 @@
 import type { JSX } from 'react';
 import { Link, useLocation } from 'react-router';
-import { useUnreadTotal } from '../../app/hooks';
+import { useRequests, useUnreadTotal } from '../../app/hooks';
 import { UnreadBadge } from '../UnreadBadge';
-import { IconChats, IconDevices, IconSettings, type IconProps } from '../icons';
+import { IconChats, IconDevices, IconRequests, IconSettings, type IconProps } from '../icons';
 
-/** The beta's three destinations (spec §4.6), in order. A conversation (`/chats/:username`) belongs to Chats. */
+/**
+ * The destinations (spec §4.6), in order. A conversation (`/chats/:username`) belongs to Chats; a request
+ * (`/requests/:username`) to Requests. Requests is `phoneOnly`: the rail shows the other three, and a wide layout lists
+ * requests in a section above the chats instead.
+ */
 export const NAV_ITEMS = [
   { key: 'chats', label: 'Chats', to: '/', Icon: IconChats, matches: (p: string) => p === '/' || p.startsWith('/chats/') },
+  {
+    key: 'requests',
+    label: 'Requests',
+    to: '/requests',
+    Icon: IconRequests,
+    phoneOnly: true,
+    matches: (p: string) => p === '/requests' || p.startsWith('/requests/'),
+  },
   { key: 'devices', label: 'Devices', to: '/devices', Icon: IconDevices, matches: (p: string) => p === '/devices' },
   { key: 'settings', label: 'Settings', to: '/settings', Icon: IconSettings, matches: (p: string) => p === '/settings' },
 ] as const satisfies readonly {
@@ -14,6 +26,7 @@ export const NAV_ITEMS = [
   label: string;
   to: string;
   Icon: (p: IconProps) => JSX.Element;
+  phoneOnly?: boolean;
   matches: (path: string) => boolean;
 }[];
 
@@ -33,6 +46,7 @@ export function NavLinkItem({
   const { pathname } = useLocation();
   const current = item.matches(pathname);
   const unread = useUnreadTotal();
+  const waiting = useRequests().requests.length;
   return (
     <Link
       to={item.to}
@@ -43,6 +57,7 @@ export function NavLinkItem({
       <item.Icon size={23} />
       <span className={labelClass}>{item.label}</span>
       {item.key === 'chats' ? <UnreadBadge count={unread} className="badge--nav" /> : null}
+      {item.key === 'requests' ? <UnreadBadge count={waiting} className="badge--nav" noun="waiting" /> : null}
     </Link>
   );
 }

@@ -31,7 +31,7 @@ export function createFetchTransport(baseUrl: string, opts: FetchTransportOption
 
   async function request(req: TransportRequest): Promise<TransportResponse> {
     const fetchImpl = opts.fetch ?? globalThis.fetch;
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...req.headers };
     if (req.token !== undefined) headers['authorization'] = `Bearer ${req.token}`;
     const init: RequestInit = { method: req.method, headers };
     if (req.body !== undefined) {

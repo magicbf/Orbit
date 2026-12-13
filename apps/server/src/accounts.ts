@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { CryptoError, randomBytes, sha256, toBase64Url, type Bytes } from '@orbit/crypto';
 import { LIMITS, type OneTimePreKeyWire, type SignedPreKeyWire } from '@orbit/protocol';
 import type { AppContext } from './context';
@@ -273,4 +274,11 @@ export async function createDevice(
     );
   }
   return { deviceId, token: toBase64Url(token) };
+}
+
+/** Whether `token` hashes to the stored delivery-token hash; constant time, `false` when none is stored. */
+export function deliveryTokenMatches(stored: Buffer | null, token: Bytes): boolean {
+  const hash = Buffer.from(sha256(token));
+  if (stored === null || stored.length !== hash.length) return false;
+  return timingSafeEqual(stored, hash);
 }

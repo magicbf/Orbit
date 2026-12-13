@@ -33,7 +33,12 @@ export interface Config {
     bundlesPerIpPerHour: number;
     sendsPerAccountPerMinute: number;
     sendRecipientsPerAccountPerHour: number;
+    sendTargetsPerAccountPerDay: number;
     linkPerAccountPerHour: number;
+    deliveryTokenPerAccountPerHour: number;
+    sealedSendsPerIpPerHour: number;
+    sealedBundlesPerIpPerHour: number;
+    sealedSendsPerRecipientPerHour: number;
   };
   /** Most envelopes queued for one device; a send that would exceed it is `queue_full`. */
   queueMaxPerDevice: number;
@@ -143,7 +148,12 @@ export function loadConfig(env: Env): Config {
         1,
         INT_MAX,
       ),
+      sendTargetsPerAccountPerDay: intVar(env, 'ORBIT_LIMIT_SEND_TARGETS_PER_ACCOUNT_PER_DAY', 20, 1, INT_MAX),
       linkPerAccountPerHour: intVar(env, 'ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR', 30, 1, INT_MAX),
+      deliveryTokenPerAccountPerHour: intVar(env, 'ORBIT_LIMIT_DELIVERY_TOKEN_PER_ACCOUNT_PER_HOUR', 10, 1, INT_MAX),
+      sealedSendsPerIpPerHour: intVar(env, 'ORBIT_LIMIT_SEALED_SENDS_PER_IP_PER_HOUR', 600, 1, INT_MAX),
+      sealedBundlesPerIpPerHour: intVar(env, 'ORBIT_LIMIT_SEALED_BUNDLES_PER_IP_PER_HOUR', 120, 1, INT_MAX),
+      sealedSendsPerRecipientPerHour: intVar(env, 'ORBIT_LIMIT_SEALED_SENDS_PER_RECIPIENT_PER_HOUR', 1000, 1, INT_MAX),
     },
     queueMaxPerDevice: intVar(env, 'ORBIT_QUEUE_MAX_PER_DEVICE', 5000, 1, INT_MAX),
     ws: {

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { fromBase64Url, toBase64Url, type PreKeyBundle } from '@orbit/crypto';
+import { fromBase64Url, openSealedSender, toBase64Url, type PreKeyBundle } from '@orbit/crypto';
+import { normalizeUsername } from '@orbit/protocol';
 import { Writable } from 'node:stream';
 import { buildApp } from '@orbit/server/app';
 import { createInlineHasher } from '@orbit/server/hasher';
@@ -10,13 +11,14 @@ import { createClientInternals, type OrbitClient } from '../../src/client';
 import type { Core } from '../../src/core';
 import { createFetchTransport } from '../../src/fetch-transport';
 import { MemoryStore } from '../../src/memory-store';
-import type { Outbox } from '../../src/outbox';
+import { validateSend, type Outbox } from '../../src/outbox';
 import { processEnvelope, type ReceiveOutcome } from '../../src/receive';
-import { keys, loadAccount, put, type AccountRecord } from '../../src/state';
+import { keys, loadAccount, newContact, put, readJson, type AccountRecord, type ContactRecord } from '../../src/state';
 import { ControlledTransport } from './controlled-transport';
 import { CrashStore } from './crash-store';
 import { FakeClock } from './fake-clock';
-import type { RawPeer, SendOptions } from './raw-peer';
+import { storedIdentity } from '../../src/prekeys';
+import { senderKeyOf, type RawPeer, type SendOptions } from './raw-peer';
 import { totpCode } from './totp';
 
 type Config = ReturnType<typeof testConfig>;
@@ -34,6 +36,8 @@ export interface TestClient {
   client: OrbitClient;
   core: Core;
   outbox: Outbox;
+  /** `client.send` queues the profile key first (the real behaviour); off by default so that older tests count only texts. */
+  shareProfileKey: boolean;
 }
 
 export interface World {
@@ -47,7 +51,7 @@ export interface World {
   /** Advances the server clock by 30 s, then returns the code for that instant. */
   nextTotp(secret: string): string;
   /** A client with a fresh store, transport and clock, and a generated username and password. Not signed up. */
-  newClient(name?: string): TestClient;
+  newClient(name?: string, o?: { shareProfileKey?: boolean }): TestClient;
   /** `signUpBegin`, a fresh code, `signUpConfirm`; records `totpSecret`. */
   signUp(c: TestClient): Promise<{ recoveryCode: string }>;
   /**
@@ -72,6 +76,33 @@ export interface World {
   queued(c: TestClient): Promise<number[]>;
   /** Closes the sockets opened through the world, the app and the database. Idempotent. */
   close(): Promise<void>;
+}
+
+/**
+ * `send` that first records that the recipient holds our profile key, so that the send queues the text alone: most
+ * tests are about the text path and count its requests (test/profile.test.ts covers the key).
+ */
+function withoutProfileKey(client: OrbitClient, store: CrashStore): OrbitClient {
+  // Written under the crash store, so that the seed is neither a batch of the test's log nor a crash point.
+  return {
+    ...client,
+    send: async (username, text) => {
+      let to: string | null = null;
+      try {
+        to = validateSend(username, text).to;
+      } catch {
+        // invalid: the real send rejects it
+      }
+      const own = (await loadAccount(store))?.username;
+      if (to !== null && to !== own) {
+        const stored = await readJson<ContactRecord>(store, keys.contact(to));
+        if (stored?.profileKeySent !== true) {
+          await store.seed(keys.contact(to), JSON.stringify({ ...(stored ?? newContact(to)), profileKeySent: true }));
+        }
+      }
+      return client.send(username, text);
+    },
+  };
 }
 
 /** A fresh server (own database, fake clock, captured log) listening on a free port. */
@@ -127,7 +158,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
       serverClock.advance(30_000);
       return totpCode(secret, serverClock.now());
     },
-    newClient(name = 'user') {
+    newClient(name = 'user', o = {}) {
       const store = new CrashStore(new MemoryStore());
       const transport = world.makeTransport();
       const clock = new FakeClock();
@@ -139,9 +170,10 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
         username: `${name.toLowerCase()}_${randomBytes(6).toString('hex')}`,
         password: `pw-${randomBytes(12).toString('hex')}`,
         totpSecret: null,
-        client,
+        client: o.shareProfileKey === true ? client : withoutProfileKey(client, store),
         core,
         outbox,
+        shareProfileKey: o.shareProfileKey === true,
       };
     },
     async signUp(c) {
@@ -166,7 +198,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
       const transport = world.makeTransport();
       const clock = new FakeClock();
       const { client, core, outbox } = createClientInternals({ store, transport, clock });
-      return { ...base, store, transport, clock, client, core, outbox };
+      return { ...base, store, transport, clock, client: base.shareProfileKey ? client : withoutProfileKey(client, store), core, outbox };
     },
     async rawSend(from, peer, to, text, o = {}) {
       const token = (await loadAccount(from.store))?.token;
@@ -199,6 +231,7 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
             : { oneTimePreKeyId: device.oneTimePreKey.id, oneTimePreKey: fromBase64Url(device.oneTimePreKey.publicKey) }),
         };
       }
+      await knowName(to, peer.username, peer.stranger, peer.identity.signing.publicKey);
       const built = needsSession ? peer.first(bundle!, text, o) : peer.next(text, o);
       const res = await from.transport.request({
         method: 'POST',
@@ -231,7 +264,32 @@ export async function createWorld(overrides: Partial<Config> = {}): Promise<Worl
   return world;
 }
 
-/** Runs `processEnvelope` for `c` inside its queue, as the connection manager does. */
-export function receive(c: TestClient, envelope: Uint8Array, opts?: { heldKey?: string }): Promise<ReceiveOutcome> {
-  return c.core.queue.run(() => processEnvelope(c.core, envelope, opts));
+/**
+ * Records `name` as a known (trusted) contact of `c` unless it has a record or is a real stranger. With `key` the
+ * contact is pinned to it, as a contact that was heard from before is; without, it has no pin (and the request check
+ * applies to its first envelope, as to any name with no pin).
+ */
+export async function knowName(c: TestClient, name: string, stranger: boolean, key?: Uint8Array): Promise<void> {
+  if (stranger || name === c.username) return;
+  if ((await readJson<ContactRecord>(c.store, keys.contact(name))) !== undefined) return;
+  const record = newContact(name);
+  await c.store.seed(keys.contact(name), JSON.stringify(key === undefined ? record : { ...record, identityKey: toBase64Url(key) }));
+}
+
+/**
+ * Runs `processEnvelope` for `c` inside its queue, as the connection manager does. A hand-driven `RawPeer` that is not
+ * `stranger` is a known contact: its name is recorded first, so that the request check does not apply to it.
+ */
+export async function receive(c: TestClient, envelope: Uint8Array, opts?: { heldKey?: string; stranger?: boolean }): Promise<ReceiveOutcome> {
+  const { stranger = false, ...rest } = opts ?? {};
+  const account = await loadAccount(c.store);
+  if (account !== undefined && !stranger) {
+    try {
+      const name = normalizeUsername(openSealedSender(storedIdentity(account.identityPrivateKey), envelope).senderUsername);
+      if (name !== null) await knowName(c, name, false, senderKeyOf(envelope));
+    } catch {
+      // unreadable: the receive path drops it
+    }
+  }
+  return c.core.queue.run(() => processEnvelope(c.core, envelope, rest));
 }

@@ -1084,14 +1084,43 @@ html[data-hidden] .splash__mark {
   overflow-wrap: anywhere;
 }
 
-.contact__state,
-.contact__beta {
+.contact__state {
   margin: 0;
 }
 
-.contact__beta {
-  color: var(--text-2);
-  font-size: 0.875rem;
+.key-sheet__verified {
+  margin: 0 0 var(--space-3);
+  font-weight: 600;
+}
+
+.safety {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.safety > p {
+  margin: 0;
+}
+
+.safety__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.125rem;
+  letter-spacing: 0.05em;
+  color: var(--text);
+}
+
+.safety__error {
+  margin: 0;
+  color: var(--danger);
+  font-weight: 600;
 }
 
 /* ---- link this browser ----------------------------------------------------------------------- */
@@ -1121,4 +1150,117 @@ html[data-hidden] .splash__mark {
 
 .link-browser__error {
   color: var(--danger);
+}
+
+/* ---- message requests and blocked people ------------------------------------------------------- */
+
+.requests-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.requests-section__title {
+  margin: 0;
+  padding: 0 var(--space-4);
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.requests__empty {
+  color: var(--text-2);
+}
+
+.request-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.request-view__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.request-view__title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 1.25rem;
+  text-overflow: ellipsis;
+}
+
+.request-view__messages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.request-view__message {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 36rem;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+
+/* The whole text is shown, long words wrap, the sender's line breaks stay. */
+.request-view__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.request-view__time {
+  color: var(--text-2);
+  font-size: 0.75rem;
+}
+
+.request-view__hint {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.request-view__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.blocked-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.blocked-list__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.blocked-list__name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
 }

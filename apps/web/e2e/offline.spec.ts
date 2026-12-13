@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { sendThroughUi, signUpThroughUi, uniqueName } from './helpers';
+import { acceptRequest, sendThroughUi, signUpThroughUi, uniqueName } from './helpers';
 import type { World } from './world';
 
 async function newUser(browser: Browser, world: World, prefix: string): Promise<{ page: Page; context: BrowserContext; username: string }> {
@@ -34,6 +34,7 @@ test('a message sent while offline shows queued, survives a reload, and is deliv
   const b = await newUser(browser, world, 'bob');
   await sendThroughUi(a.page, b.username, 'online one');
   await expect(a.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await acceptRequest(b.page, a.username);
   await shellCached(a.page);
 
   await a.context.setOffline(true);

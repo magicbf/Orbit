@@ -11,8 +11,8 @@ const INK = '#1E1638';
 const PAPER = '#FFFFFF';
 
 export interface QrCodeProps {
-  /** The text to encode (byte mode, UTF-8). */
-  text: string;
+  /** The text to encode (byte mode, UTF-8), or raw bytes. */
+  text: string | Uint8Array;
   /** The accessible name; the text itself is not exposed (it may hold a secret). */
   label: string;
   /** Width and height in CSS pixels (default 200); CSS may scale it down to fit. */

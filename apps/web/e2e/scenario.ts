@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { expect } from './fixtures';
-import { sendThroughUi, signUpThroughUi, uniqueName, watchConsole, type Account } from './helpers';
+import { acceptRequest, sendThroughUi, signUpThroughUi, uniqueName, watchConsole, type Account } from './helpers';
 import type { World } from './world';
 
 export interface Peer {
@@ -54,6 +54,7 @@ export async function buildScenario(browser: Browser, world: World): Promise<Sce
 
   await sendThroughUi(alice.page, bob.account.username, 'Hello Bob, this is the first message.');
   await expect(alice.page.locator('.bubble--out [data-mark="sent"]')).toHaveCount(1);
+  await acceptRequest(bob.page, alice.account.username);
   await sendThroughUi(bob.page, alice.account.username, 'Hi Alice. Reply with the answer.');
   await expect(alice.page.getByRole('region', { name: 'Messages' }).getByText('Hi Alice. Reply with the answer.')).toBeVisible();
   await sendThroughUi(alice.page, bob.account.username, `Unbroken: ${UNBROKEN_WORD}`);
@@ -63,7 +64,9 @@ export async function buildScenario(browser: Browser, world: World): Promise<Sce
   await expect(alice.page.getByRole('region', { name: 'Messages' }).getByText(`Unbroken back: ${UNBROKEN_WORD}`)).toBeVisible();
 
   await sendThroughUi(longName.page, alice.account.username, LONG_PREVIEW);
+  await acceptRequest(alice.page, longName.account.username);
   await sendThroughUi(rtl.page, alice.account.username, RTL_PREVIEW);
+  await acceptRequest(alice.page, rtl.account.username);
   await alice.page.getByRole('link', { name: 'Chats' }).first().click().catch(() => {});
 
   return {

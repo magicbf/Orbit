@@ -241,8 +241,8 @@ describe('ControlledTransport (fake inner)', () => {
     t.onRequest(() => true, 'fail-before');
     await expect(t.request(get('/q'))).rejects.toThrow();
     expect(t.log).toEqual([
-      { method: 'POST', path: '/p', body: { a: 1 }, status: 200, response: { echo: '/p' } },
-      { method: 'GET', path: '/q', body: undefined },
+      { method: 'POST', path: '/p', body: { a: 1 }, authorized: false, status: 200, response: { echo: '/p' } },
+      { method: 'GET', path: '/q', body: undefined, authorized: false },
     ]);
   });
 });

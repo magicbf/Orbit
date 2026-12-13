@@ -7,7 +7,7 @@ inner message format and the rules for receiving, sending, pinning identities an
 Where this document and the code disagree, the code wins and this document has a bug.
 
 Contents: 1 Conventions · 2 Labels · 3 Constants · 4 Wire formats · 5 Public API · 6 Errors · 7 Known limitations ·
-8 HTTP API (plan 02) · 9 Message relay (plan 03) · 10 Client behaviour (plan 04)
+8 HTTP API (plan 02) · 9 Message relay (plan 03) · 10 Client behaviour (plans 04 to 07)
 
 ## 1. Conventions
 
@@ -543,12 +543,12 @@ signs and hashes. This section gives the HTTP rules around them.
 | Body limits | 64 KiB (65 536 bytes) by default. 6 MiB (6 291 456 bytes) for `PUT /v1/backup`, `PUT /v1/recovery` and `POST /v1/recovery/finish`, because a backup of up to 4 MiB (5 592 406 base64url characters) travels in them, and for `POST /v1/messages/:username` (§9.3). Over the limit is `413 too_large`. |
 | Client address | The socket address, or, when `ORBIT_TRUST_PROXY` is a hop count N (1 to 8), the `X-Forwarded-For` entry N hops from the right: the socket address and the N−1 rightmost entries are trusted proxies. N is the number of reverse proxies in front of the server that append to the header; the proxy nearest the client must overwrite or append. Entries further left are chosen by the client and never used. Limits use a prefix: the first three octets of an IPv4 address (an IPv4-mapped IPv6 address counts as IPv4), the first three 16-bit groups of an IPv6 address. |
 | Time | Milliseconds since the epoch from the server clock. |
-| CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type`. |
+| CORS | Only the origins in `ORBIT_CORS_ORIGINS` (default none); methods `GET, POST, PUT, DELETE`; headers `Authorization, Content-Type, Orbit-Delivery-Token`. |
 | Logs | One line per request: `requestId`, method, route template, status, latency. Never an address, username, token, header, query string or body. |
 
 ### 8.2 Routes
 
-18 routes (plan 03 adds three, §9.1). "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
+18 routes (plan 03 adds three, §9.1; plan 07 adds four, §8.2.1). "Bearer" means a device token is required. Request and response types are the `@orbit/protocol` names.
 Errors lists the codes the route can answer beyond the ones every route can: `invalid_request` for a body that
 fails validation, `too_large` over the body limit, and `internal` for a server fault (garbage input never causes
 one). A route marked hashing can also answer `busy` (§8.7), and a route marked limited can answer `rate_limited`.
@@ -577,6 +577,30 @@ one). A route marked hashing can also answer `busy` (§8.7), and a route marked 
 | `GET /v1/link/requests` | Bearer, listed device | none | `200 LinkRequestsResponse` (`requests: [{deviceId, publicKey, mac, createdAt}]`) | `invalid_credentials`, `forbidden` 403 (caller is not in the device list) |
 | `PUT /v1/link/requests/:deviceId/bundle` | Bearer, listed device | `PutLinkBundleRequest` (`bundle`, at most 1 MiB) | `204` | `invalid_credentials`, `forbidden` 403, `not_found` 404 (no unexpired request for that device), `too_large` 413 |
 | `GET /v1/link/bundle` | Bearer, the requesting device | none | `200 LinkBundleResponse` (`bundle`) | `invalid_credentials`, `not_found` 404 (no unexpired request, or no bundle yet) |
+
+#### 8.2.1 Plan 07 routes: delivery token, sealed routes, identity
+
+| Method and path | Auth | Request | Response | Errors |
+|---|---|---|---|---|
+| `PUT /v1/account/delivery-token` | Bearer | `PutDeliveryTokenRequest` (`token`: unpadded base64url of 16 bytes) | `204`; stores `SHA-256(token)` and replaces any earlier one at once | `invalid_credentials`, `rate_limited` (10 an hour per account) |
+| `POST /v1/sealed/messages/:username` | header `Orbit-Delivery-Token`, no `Authorization` | `SendMessagesRequest`, as `POST /v1/messages/:username` | `204` | `invalid_request` 400 (also any `Authorization` header), `bad_delivery_token` 401, `too_large` 413, `stale_device_list` 409, `queue_full` 429, `rate_limited` 429 |
+| `GET /v1/sealed/bundles/:username` | header `Orbit-Delivery-Token`, no `Authorization` | none | `200 BundleResponse`, consuming one-time prekeys as `GET /v1/bundles/:username` does | `invalid_request` 400, `bad_delivery_token` 401, `rate_limited` 429 |
+| `GET /v1/identity/:username` | Bearer | none | `200 IdentityResponse` (`identityKey`, `deviceList`): the key and signed list a bundle carries, with no prekey taken | `not_found` 404 (unknown, pending, retired or invalid name), `rate_limited` 429 |
+
+- The delivery token is derived by the client from its profile key (§4.11) and travels only in the
+  `Orbit-Delivery-Token` header, never in a URL. The server stores only its SHA-256 and never a sender for any send.
+  Deleting the account or a recovery reset clears the stored hash.
+- A sealed route refuses any request that carries an `Authorization` header with `400 invalid_request`, so a client
+  bug cannot link the two. A wrong, missing or malformed token, an unknown or invalid username and an account without
+  a token all answer the same `401 bad_delivery_token`; the hash is compared in constant time and the work is the same
+  whether or not the name exists.
+- Sealed limits key on the client address prefix and on the recipient account, never on a sender (§8.7). A wrong token
+  costs 10 units of the route's per-IP limit.
+- `GET /v1/identity/:username` charges the same buckets as `GET /v1/bundles/:username` (per account, per distinct
+  target, per IP prefix), so it cannot enumerate faster than bundle fetches; it is the check a client makes on a
+  stranger's first message. The client verifies the list as it verifies a bundle's (§10.3 steps 1 and 2).
+- The authenticated `POST /v1/messages/:username` also enforces a daily limit of distinct recipients (§8.7). A send
+  that would be a 21st distinct recipient in 24 hours is `429 rate_limited` with `Retry-After`.
 
 Notes on single routes:
 
@@ -635,6 +659,7 @@ Statuses are `ERROR_STATUS` in `packages/protocol/src/errors.ts`.
 | `bad_signature` | 422 | A prekey or device-list signature does not verify. |
 | `too_large` | 413 | Body over the limit. |
 | `rate_limited` | 429 | A limiter tripped. `Retry-After` is set. |
+| `bad_delivery_token` | 401 | Plan 07: a sealed route's token is wrong, missing or malformed, the name is unknown or invalid, or the account has no token. One answer for all of them (§8.2.1). |
 | `not_found` | 404 | Plan 03: no active account has this name (§9). Unknown, pending, retired and invalid names are the same answer. |
 | `queue_full` | 429 | Plan 03: a target device already holds the per-device maximum of queued envelopes (§9.3). No `Retry-After`. |
 | `busy` | 503 | The password-hashing queue is full, or its workers cannot start. |
@@ -747,6 +772,11 @@ Other stored values:
 | Password hashing | Pool of `worker_threads` (default the available parallelism capped at 4, at least 1), queue of 64. A full queue, or workers that cannot start, is `503 busy`. |
 | Pending account lifetime | 3 600 000 ms |
 | Link requests | 600 000 ms lifetime; at most 5 open per account (replacing a device's own request does not count, nor does the request of a device the signed list already names, which is also left out of `GET /v1/link/requests`) and 30 posted per rolling hour per account (`ORBIT_LIMIT_LINK_PER_ACCOUNT_PER_HOUR`), both `429 rate_limited` with `Retry-After`. Bundle at most 1 048 576 bytes. |
+| Delivery token registration | 10 an hour per account (`ORBIT_LIMIT_DELIVERY_TOKEN_PER_ACCOUNT_PER_HOUR`) |
+| Sealed sends | 600 an hour per IP prefix (`ORBIT_LIMIT_SEALED_SENDS_PER_IP_PER_HOUR`); 1 000 an hour per recipient account (`ORBIT_LIMIT_SEALED_SENDS_PER_RECIPIENT_PER_HOUR`). A wrong token costs 10 units of the per-IP limit. |
+| Sealed bundle fetches | 120 an hour per IP prefix (`ORBIT_LIMIT_SEALED_BUNDLES_PER_IP_PER_HOUR`); a wrong token costs 10 units |
+| Identity lookups | Share the bundle fetch limits above (60 an hour and 30 distinct names an hour per account, 300 an hour per IP prefix) |
+| First-contact sends | 20 distinct recipient names in 24 hours per sender account on `POST /v1/messages/:username` (`ORBIT_LIMIT_SEND_TARGETS_PER_ACCOUNT_PER_DAY`), counted like the hourly distinct-recipient limit (a recipient already counted is free; a refused one records nothing). Sealed sends are not subject to it. |
 | Sign-up challenge | lifetime 300 000 ms, difficulty 20 bits |
 
 ### 8.8 Device list semantics
@@ -1026,7 +1056,7 @@ deleted); `DELETE /v1/account` closes every socket of the account. The last two 
 | Envelope lifetime | 30 days (2 592 000 000 ms) from receipt on the server clock |
 | Queue per device | 5 000 envelopes (`ORBIT_QUEUE_MAX_PER_DEVICE`), then `429 queue_full` |
 | Bundle fetches | 60 an hour per caller account (`ORBIT_LIMIT_BUNDLES_PER_ACCOUNT_PER_HOUR`); 30 distinct target names an hour per caller account (`ORBIT_LIMIT_BUNDLE_TARGETS_PER_ACCOUNT_PER_HOUR`); 300 an hour per IP prefix (`ORBIT_LIMIT_BUNDLES_PER_IP_PER_HOUR`) |
-| Sends | 120 a minute per sender account (`ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE`); 50 distinct recipient names an hour per sender account (`ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR`) |
+| Sends | 120 a minute per sender account (`ORBIT_LIMIT_SENDS_PER_ACCOUNT_PER_MINUTE`); 50 distinct recipient names an hour per sender account (`ORBIT_LIMIT_SEND_RECIPIENTS_PER_ACCOUNT_PER_HOUR`); 20 distinct recipient names in 24 hours per sender account (`ORBIT_LIMIT_SEND_TARGETS_PER_ACCOUNT_PER_DAY`, plan 07, §8.7) |
 | WebSocket unacknowledged window | 100 (`ORBIT_WS_ACK_WINDOW`, 1 to 1000) |
 | WebSocket auth timeout | 5 000 ms (`ORBIT_WS_AUTH_TIMEOUT_MS`) |
 | WebSocket ping interval | 30 000 ms (`ORBIT_WS_PING_INTERVAL_MS`) |
@@ -1075,9 +1105,18 @@ envelopes or bodies, and close reasons are fixed words.
 
 ### 9.10 Known limitations (plan 03)
 
-1. **Authenticated sends reveal the sender to the server** until plan 07 adds the sealed-sender endpoint. The
-   envelope itself does not name the sender and the server stores no sender, but the request is made with the sender's
-   token and the limiters key on the sender's account.
+1. **Authenticated sends reveal the sender to the server; closed for contacts by plan 07.** A send to a contact whose
+   profile key the sender holds goes to `POST /v1/sealed/messages/:username` (§8.2.1) with no credentials, and the
+   server stores no sender and keys no limiter on one. Authenticated sends remain, by design, for a first contact (a
+   recipient whose profile key the sender does not hold) and as the fallback when a sealed send is refused with
+   `401 bad_delivery_token`; those reveal the sender to the server, which bounds them with the daily distinct-recipient
+   limit (§8.7).
+   **Network correlation is not closed.** The server still sees the client address and the timing of every request. A
+   sync leg (the copy for the sender's own other devices: the text copy, `profile_key`, `contact_state` and
+   `backup_key`) goes on the authenticated route, because the sealed route cannot know which device sends and so
+   demands an envelope for every listed device. The server therefore sees an authenticated request from the sending
+   device right after a sealed send, from the same address: it learns the account and the device, and can link the
+   sealed send to them. Plan 07 adds no batching or jitter, and the server keeps no IP logs.
 2. **A retried send can duplicate an envelope.** There are no idempotency keys; the ratchet rejects the copy.
 3. **Bundle fetch tells an authenticated caller whether a username exists** (`200` or `404`), as does a send. Both
    are rate limited (§9.7), which bounds enumeration but does not prevent it.
@@ -1126,6 +1165,17 @@ The plaintext of the ratchet message inside a sealed-sender envelope is a padded
 | `syncTo` | Optional. A normalised (lowercase) valid username. Present only on a sync copy to the sender's own other device, and names the conversation the message belongs to (§10.2). |
 
 Fields are written in the order `v`, `id`, `t`, `kind`, `body`, `syncTo` and checked without coercion.
+
+Three more kinds carry no message text (`packages/protocol/src/content.ts`); they have no `body` and no `syncTo`:
+
+| `kind` | Fields | Meaning |
+|---|---|---|
+| `backup_key` | `key`: 32 bytes, unpadded base64url | An own device's new backup key (§10.7). Accepted only from an own listed device. |
+| `profile_key` | `key`: 32 bytes, unpadded base64url | The sender's profile key (§10.10). From a contact it is stored on the contact record; from an own listed device it replaces the account's key (a rotation). |
+| `contact_state` | `username` (normalised), `identityKey` (32 bytes, base64url), `state` (`trusted`, `blocked` or `deleted`), `verified` (boolean) | A decision about one contact for one identity key, for the sender's own other devices (§10.13). |
+
+None of the three is shown as a message or conversation; a `profile_key` from a name in `request` state is stored but
+does not accept the request.
 
 **Padding.** The JSON text is encoded as UTF-8, then one `0x80` byte, then `0x00` bytes up to the next multiple of 256
 bytes (`CONTENT.padBucket`). The shortest result that fits is always produced, so the encoded length is
@@ -1263,15 +1313,15 @@ earlier accept left open (on a `trusted` contact that still has held envelopes; 
 the pinned key). `identity.status` is a local read; its `newIdentityKey` is `changedKey`. Apps should pass the
 `newIdentityKey` they showed the user as `expectedKey`; without it, `accept` pins whatever key is on offer when it runs.
 
-**The stranger limitation.** The sender name inside a sealed envelope is not authenticated (§7), and the server offers
-no way to check it without consuming a prekey. A first message from a username with no pin therefore pins whatever
-key it presents (trust on first use, with no out-of-band verification in this plan). Plan 07 puts strangers into
-message requests that are checked before they are accepted. The same holds for the first bundle of a contact the user
-starts: it is pinned as served, which a hostile server could abuse on first contact.
+**The stranger limitation, closed by the request check (§10.11).** The sender name inside a sealed envelope is not
+authenticated (§7). A first message from a username with no record is therefore not pinned at once: the client checks
+the claimed name against the server's signed record (`GET /v1/identity/:username`, §8.2.1) and keeps the message as a
+request until the user decides. The first bundle of a contact the user starts is still pinned as served, which a
+hostile server could abuse on first contact; safety codes (§10.12) close that gap for contacts the user verifies.
 
 On the server as it stands, no route changes an identity key, so an honest server never produces a change. The feature
 protects against a hostile server, a forged claim and an identity reset (a later plan; recovery R2 keeps the same identity). It is stricter than the
-parent design, which blocks only verified contacts, because no verified state exists yet.
+parent design, which blocks only verified contacts. A verified contact whose key changes is no longer verified once the new key is accepted (§10.12).
 
 ### 10.5 Outbox states and timings
 
@@ -1334,11 +1384,12 @@ cancelled by `stop()`.
 | Close | Handling |
 |---|---|
 | 4000 replaced | Stop, no reconnect, emit `replaced`. A later `start()` connects again. |
-| 4001 revoked, 4002 unauthorized | Stop, no reconnect, forget the session locally (§10.7), emit `signedOut`. |
+| 4001 revoked | Stop, no reconnect, forget the session locally (§10.7), emit `signedOut`. |
+| 4002 unauthorized | State `offline`, reconnect with backoff, and send one authenticated request (`GET /v1/keys/count`): the server also answers 4002 to an auth frame that came too late, which says nothing about the token. Only a `401` to that request signs out, as below. |
 | 4003, 4004, 1006, 1009, 1011, any other code, a failed connect, a missing `ready` | State `offline`, reconnect with backoff. |
 
 A `401` to any request that carries the token is treated like 4001: `signedOut`, once per revoked token. A `401` that a
-login or logout in progress meets belongs to that call and is not a revocation; a 4001 or 4002 during such a call
+login or logout in progress meets belongs to that call and is not a revocation; a 4001 during such a call
 still stops the run (§10.9, item 16).
 
 **Reconnect backoff:** 1, 2, 4, 8, 16, then 30 s (`reconnectBaseMs`, `reconnectMaxMs`), each multiplied by a random
@@ -1434,7 +1485,7 @@ consumed the authenticator code, so any failure other than `invalid_credentials`
 recovery and the next attempt starts at `recoverBegin`. Neither call needs the old password; the recovery code is never
 stored.
 
-**Backup upkeep (v2).** The backup plaintext is `{v:2, identityPrivateKey, contacts:[{username, identityKey, updatedAt}],
+**Backup upkeep (v2, extended by v3 in §10.15).** The backup plaintext is `{v:2, identityPrivateKey, contacts:[{username, identityKey, updatedAt}],
 ownListVersion, seq}` inside the unchanged box (§7); `{v:1}` still decodes (to no contacts, mark 0 and no `seq`).
 `seq` is required and equals the version the server stores the box under (the base version + 1: 1 at sign-up). The
 box is sealed under a fixed associated datum, so the version label of `GET /v1/backup` is the server's word; `seq`
@@ -1508,15 +1559,15 @@ tests and examples only.
 
 | Key | Holds |
 |---|---|
-| `account` | Username, device id, token, identity private key, setup step, next prekey ids, signed-prekey upload state, `leftoverDeviceId`, and: `backupVersion` (the backup high-water mark: the highest version read or written), `backupKey` (optional: 32 bytes under which the backup is sealed), `ownListVersion` (optional: the own-list high-water mark), `backupDirty` (optional: a pin or the mark changed since the last upload), `backupKeyOutdated` (optional: the stored key no longer opens the server's backup). |
+| `account` | Username, device id, token, identity private key, setup step, next prekey ids, signed-prekey upload state, `leftoverDeviceId`, and: `backupVersion` (the backup high-water mark: the highest version read or written), `backupKey` (optional: 32 bytes under which the backup is sealed), `ownListVersion` (optional: the own-list high-water mark), `backupDirty` (optional: something the backup carries changed since the last upload), `backupKeyOutdated` (optional: the stored key no longer opens the server's backup), and the plan 07 fields `profileKey` (the account's profile key), `deliveryTokenRegistered`, `rotationPending` and `profileKeyShared` (§10.10). |
 | `awaiting-identity` | Username, device id and token of a device signed in without the identity; exists only while no `account` record does. Never holds the link code or the link private key (memory only). |
 | `pending-signup` | Username, salt, identity private key, encrypted backup and the `backupKey` of an unconfirmed sign-up. |
 | `prekey/signed/<id>`, `prekey/otp/<id>` | Signed prekeys (current and retired, with `retiredAt`) and unspent one-time prekeys, with their private keys. |
-| `contact/<username>` | The pin, state, cached list version and device ids, held counters, last message, `updatedAt` (when the pin or state last changed; absent reads as 0) (§10.3, §10.4). |
+| `contact/<username>` | The pin, state (`trusted`, `changed`, `request` or `blocked`), cached list version and device ids, held counters, last message, `updatedAt` (when the pin or state last changed; absent reads as 0) (§10.3, §10.4), and from plan 07 the contact's `profileKey`, `profileKeySent`, `requestCount`, `verified` and `verifiedKey` (§10.10 to §10.12). A `blocked` record holds the pin only. |
 | `session/<username>/<device id>` | A `SessionRecord` (§10.2). |
 | `message/<conversation>/<at>-<id>` | The message: text, direction, status, reason. |
 | `seen/<sender>/<id>` | Receive-side dedup marker with its time. |
-| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason, and `kind` (`text`, the default, or `backup_key`: the delivery of the backup key to the own other devices, which has no message and does not hold the key: it is read from the account record when sent). |
+| `outbox/<at>-<id>` | The entry: legs, stored envelopes, attempts, next attempt, reason, and `kind` (`text`, the default, `backup_key`: the delivery of the backup key to the own other devices, which has no message and does not hold the key: it is read from the account record when sent; `profile_key`, likewise read from the account record; or `contact_state`, which holds the decision it carries: it has no secret). The route of a leg (sealed or authenticated) is decided at send time and not stored. |
 | `held/<username>/<n>` | A held sealed envelope (§10.4). |
 
 A record that does not parse, or a session that does not deserialize, is `invalid_state`; error values never carry
@@ -1524,8 +1575,8 @@ stored content.
 
 ### 10.9 Known limitations (plan 04)
 
-1. **A stranger's claimed username is not verified.** A first message pins whatever key it presents (§10.4). Plan 07
-   closes this with message requests.
+1. **A stranger's claimed username is not verified.** Closed by plan 07: a first message from an unknown name is checked
+   against the server's signed record and held as a request (§10.11).
 2. **Identity change is exercised only by tests and a hostile server**, because the honest server never changes an
    identity key (§10.4) and no flow of plan 06 replaces it: recovery R2 keeps the same identity.
 3. **A brand-new device joins by linking or by the recovery code** (§10.7). Closed. Linking needs an approving device
@@ -1561,7 +1612,7 @@ stored content.
     pending identity is recovered by `login` (§10.7). An orphan device from a lost `login` reply is never named in the
     device list, so the server's sweep removes it 60 minutes after creation (§8.9, §10.7); it counts toward the
     64-device limit until then. Only one `leftoverDeviceId` is remembered.
-16. **A 4001 or 4002 that arrives while a `login` or `logout` call is unsettled** stops the connection and ends the
+16. **A 4001 that arrives while a `login` or `logout` call is unsettled** stops the connection and ends the
     run without `signedOut` and without the local sign-out (the call owns the outcome). The stored token stays until
     the next request meets its `401`: a later `start()` runs again, is refused and then signs out.
 17. **Padding is not enforced to be minimal** and a byte-order mark is accepted (§10.1). Both are harmless to security.
@@ -1590,3 +1641,148 @@ stored content.
 24. **A failed `restore` or `recoverFinish` store write after a successful server step is not resumable.** `recoverFinish`
     holds its state in memory, so a crash after the server accepted the reset leaves the account recoverable only by
     running R2 again with the recovery code.
+
+### 10.10 Profile keys and send routing (plan 07)
+
+Each account has one **profile key**: 32 random bytes (`generateProfileKey`) kept in the account record. Its **delivery
+token** is `deriveDeliveryToken(profileKey)`; the server holds only the token's hash (§8.2.1). Neither is ever logged,
+put into an error or a URL, or kept anywhere but the account and contact records and the wire.
+
+- **Generating and registering.** `start()` and every successful (re)connection run `ensureProfileKey` inside the
+  queue (a pending rotation is finished first, §10.12): generate the key if there is none, register its token
+  (`PUT /v1/account/delivery-token`) while `deliveryTokenRegistered` is not true (a failure leaves it false and the next
+  start or connection tries again), then queue a `profile_key` to every `trusted` contact that was not sent one
+  (`profileKeySent`). A key that had been shared before and is registered again (a restored device) is also queued as a
+  `profile_key` for the account's other devices, so that they all end on the registered key.
+  The key is held back until its token is registered (and while a rotation is pending): a chat begun or a request
+  accepted before that does not mark `profileKeySent`, so the contact gets the key after the registration, and never
+  holds a key whose token the server would refuse.
+- **Who gets the key.** A `profile_key` entry goes to: the first message of a chat the user starts (queued just before
+  the text, once per contact: `profileKeySent`); the sender of an accepted request; a contact whose changed key the
+  user accepted (when it had been sent one before); every trusted contact after a rotation (§10.12); and every trusted
+  contact not yet sent one at the next start or connection. A copy for the account's other devices goes with a
+  rotation and with the registration of a key that had been shared.
+- **Linking.** The link payload carries the approver's profile key when it is registered and no rotation is pending; the
+  new device stores it without registering or sharing it again (`deliveryTokenRegistered` and `profileKeyShared` true).
+  Two existing devices that upgrade at the same time may each register their own key; the last registration wins and
+  the contacts that hold the other key fall back to the authenticated route once.
+- **Routing.** A recipient whose profile key is held gets the sealed routes with their token
+  (`GET /v1/sealed/bundles/:username`, `POST /v1/sealed/messages/:username`, no `Authorization`); any other recipient
+  gets the authenticated routes. A `401 bad_delivery_token` on a sealed leg means the recipient rotated, blocked the
+  sender or deleted the account: the client drops the contact's profile key (only after that answer, never after a
+  network failure or another `401`) and the same entry goes out on the authenticated route. There is no loop: without
+  a key every later send is authenticated until a new `profile_key` arrives. A sealed answer that is not
+  `bad_delivery_token` never signs the client out.
+- **Own-device sync legs** (the text copy, `profile_key`, `contact_state`, `backup_key`) always use the authenticated
+  routes (§9.10 item 1).
+- **Own-device `profile_key`.** It replaces the account's key only when it comes from a device in the verified own
+  device list; the receiving device registers nothing.
+- Sending to a name that is blocked here is `invalid_state`.
+
+### 10.11 The request check and requests (plan 07)
+
+An envelope that decrypts under a session with a name that has no contact record is a stranger's. Decryption writes
+nothing until the whole receive batch is written, so a check that cannot finish leaves the store as it was.
+
+1. **Check.** `GET /v1/identity/:claimed`; the list must verify under the key it carries and name the sending device
+   id, and the key must be the session's remote identity key. A mismatch, an unlisted device or `404 not_found` makes
+   the envelope **forged**: acknowledged and dropped, no event. Only `not_found` counts as forged on the lookup itself.
+   A network failure, `429`, `5xx` or a malformed reply leaves the envelope **unacknowledged** (not stored, not
+   shown). The rest of that claimed name's envelopes are skipped in this connection, and once the queue has drained
+   the client forces one reconnection, so the check is retried at the next connection.
+2. **Request.** On success one batch writes the contact in state `request` with the pin, the session and the message.
+   A request holds at most 20 messages (`TIMING.maxRequestMessages`) and at most 50 requests that hold a message are
+   open (`TIMING.maxOpenRequests`); further envelopes are acknowledged and dropped. A request that holds only a profile
+   key is not shown and does not count; the request records are bounded by the same number as a whole, and the oldest
+   one without a message (its sessions with it) makes room for a new stranger. `requests.list()` lists the requests
+   that hold at least one message. Events: `requestReceived` for a new request, `requestChanged` when one is decided.
+   A contact record with **no pin** (a chat started on another own device, or here before the first bundle) goes through
+   the same check on its first envelope: forged, it is dropped; ok, the pin is taken and the list recorded, and the
+   state is kept (`trusted`).
+3. **A request seen under another key** is checked again: forged, it is dropped; ok, the request is replaced (the old
+   messages go with it). A request never becomes `changed`.
+4. **Decisions.** `requests.accept` makes the contact `trusted`, keeps the messages as a conversation, queues the
+   profile key and a `contact_state`. Sending to a request accepts it first. `requests.delete` removes the record, its
+   messages, held envelopes and seen markers and keeps the sessions: a later message from the same ratchet decrypts and
+   is a new request. `contacts.block` deletes the sessions too (§10.12). A blocked name's envelopes are acknowledged
+   and dropped without decrypting; a blocked name never creates a request.
+
+### 10.12 Blocking, rotation and verification (plan 07)
+
+- **Block** works on a request, a trusted or changed contact and on a name with no record. One batch keeps the pin only
+  (`state: 'blocked'`), deletes the sessions, messages, held envelopes, seen markers and the queued sends to that name,
+  queues a `contact_state`, and starts a **rotation** by writing a new profile key with `rotationPending` and
+  `deliveryTokenRegistered: false` into the account record, so that no crash can leave a blocked name with the old
+  token valid. `finishRotation` then registers the new token (the old one stops at once) and in one batch queues a
+  `profile_key` to every trusted contact with a pin and one for the account's other devices, and clears the flag. A
+  failed registration leaves the rotation pending for the next `start()`; until it succeeds the old token works.
+  Contacts that have not received the new key get `401 bad_delivery_token` on a sealed send and fall back to the
+  authenticated route (§10.10). `contacts.unblock` deletes the blocked record (`invalid_state` for any other state).
+- **Safety codes.** `contacts.safetyCode(username)` returns the 60-digit number (the same on both sides), its 12 groups
+  of 5, the QR payload from this side and the pinned `identityKey` it was computed for (public); `invalid_state` without a
+  pin. The digits are not logged. `identity.status` reports `request` and `blocked` names as such (with the pin when
+  there is one).
+- **Verification.** `contacts.verify` / `unverify` need a `trusted` contact. `verify` takes the `expectedKey` of the code
+  that was compared, and `invalid_state` when the pin is another key now. `verify` sets `verified` and
+  `verifiedKey` to the pin; a contact counts as verified only while `verifiedKey` is the pin. Accepting a changed key
+  clears the verification on every own device (the `contact_state` of the accept carries `verified: false`), and
+  `identity.status` still says the contact had been verified (`wasVerified`).
+
+### 10.13 Decision sync to the own devices (plan 07)
+
+Accept, delete, block, unblock, verify, unverify and accepting a changed key queue one outbox entry of kind
+`contact_state` for the account's other devices (a sync leg on the authenticated route). Its `at` is later than every
+queued `contact_state`, so decisions reach the other devices in the order they were made. A receiving device accepts it
+only from a device in the verified own device list and applies it when its `identityKey` is the local pin (or the new
+key of a `changed` contact, for an accept) or there is no local record (then the record is created in that state, with
+the pin) or the local record has no pin yet (then the pin is taken from the decision, the local history and counters stay,
+and a block deletes them as a block does); a decision for another key changes nothing. A copy of a sent text to a name
+that is blocked on the receiving device is acknowledged and dropped. It queues nothing in reply and never rotates the profile key (the
+deciding device did, and shares the new key). The last decision to arrive wins.
+
+### 10.14 Events (plan 07)
+
+`requestReceived { username }` and `requestChanged { username }` (§10.11); `identityChanged` as before. No event
+carries a key, a token or a safety number.
+
+### 10.15 Backup v3 (plan 07)
+
+The plaintext is `{v:3, identityPrivateKey, contacts, ownListVersion, seq, profileKey?}` inside the unchanged box. A
+contact is `{username, identityKey, updatedAt, state?, verified?, verifiedKey?, profileKey?}`: `state` is `blocked`
+for a blocked contact (which carries nothing but its pin) and absent for `trusted`; `verified` needs `verifiedKey`;
+`profileKey` is the contact's key. `profileKey` at the top is the account's own key, left out while a rotation is
+pending. Requests are never backed up; a `changed` contact is its old pin as `trusted`. v1 and v2 still decode, with the
+new fields absent. The link payload's `contacts` have the same shape.
+
+- **Merge** (upload of a running device): local wins, state, verification and profile key included. A contact only in
+  the backup is added, except a `blocked` one (an unblock must not return with the next upload; blocks reach the other
+  devices as `contact_state`). A local request counts as absent: the backup's entry for the same key replaces it, one
+  for another key, or a blocked one, leaves it. The own profile key is this device's, else the backup's.
+- **Restore** (R1, R2, link): contacts are `trusted` or `blocked` under their pins; `verified` is kept only when
+  `verifiedKey` equals the pin the restore ends with; a blocked contact keeps the pin only. A restored own profile key
+  is stored with `deliveryTokenRegistered = false`, so that `start()` registers it again (a restored or reset account
+  has no token on the server), and `profileKeyShared = true`: the contacts hold the key already, so nothing is shared
+  again, and the restored trusted contacts count as sent (`profileKeySent`). A link payload's key is registered and is
+  stored as such.
+- **Pending.** The backup is marked pending (and the debounced upload scheduled) by a change of what it carries: a pin,
+  a state, a verification, a contact's or the own profile key, and a rotation finishing.
+
+### 10.16 Known limitations (plan 07)
+
+1. **Network correlation** (§9.10 item 1): a sealed send is followed by an authenticated sync leg from the same
+   device and address.
+2. **A stranger's first messages are authenticated sends** and show the sender to the server; the daily distinct
+   recipient limit bounds them (§8.7). The request check relies on the same server: it shows that the claimed name
+   holds the key that decrypted, not that the person is who they say (safety codes do).
+3. **A blocked name can still send authenticated messages.** They are acknowledged and dropped without decrypting, so
+   the sender learns nothing, but the server still stores and delivers them.
+4. **A failed lookup holds a stranger's message** until the next connection (§10.11). The client forces one
+   reconnection after the queue drains; an unreachable server keeps the message unacknowledged for up to 30 days
+   (§9.4).
+5. **Requests are not synced as such.** Each device builds its own list from the envelopes it receives; a decision on
+   one device reaches the others as `contact_state`.
+6. **Two devices that register a profile key at the same time** leave contacts holding the loser's key to fall back to
+   the authenticated route once (§10.10).
+7. **The backup upload of a running device does not carry a blocked name it does not hold.** A block that never
+   reached a device by `contact_state` is dropped from the backup when that device uploads; a restore carries the
+   blocks the backup holds.

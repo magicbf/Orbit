@@ -6,7 +6,9 @@ import { ConversationRow } from '../ui/ConversationRow';
 import { IconPlus, IconSearch } from '../ui/icons';
 import { Logo } from '../ui/brand/Logo';
 import { ConnectionStatus } from '../ui/ConnectionStatus';
+import { useLayout } from '../ui/layout/useLayout';
 import { NewChat } from './NewChat';
+import { RequestsSection } from './Requests';
 
 type Filter = 'all' | 'unread';
 
@@ -27,6 +29,8 @@ export function ChatList({ titleLevel = 1 }: { titleLevel?: 1 | 2 } = {}): JSX.E
   const plus = useRef<HTMLButtonElement>(null);
   const wasCreating = useRef(false);
   const titleId = useId();
+  // A phone has the Requests tab; elsewhere the requests sit above the chats.
+  const wide = useLayout() !== 'phone';
   const emptyId = useId();
 
   // Focus goes back to the "+" button once the dialog is gone, unless the dialog's own restore did it already or the page
@@ -87,6 +91,8 @@ export function ChatList({ titleLevel = 1 }: { titleLevel?: 1 | 2 } = {}): JSX.E
         <ConnectionStatus />
         {conversations.length === 0 ? null : tools}
       </div>
+
+      {wide ? <RequestsSection /> : null}
 
       {conversations.length === 0 ? (
         <section className="chat-list__empty" aria-labelledby={emptyId}>

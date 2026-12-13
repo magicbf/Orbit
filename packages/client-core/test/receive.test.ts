@@ -29,7 +29,7 @@ import {
 } from '../src/state';
 import type { ClientEvents, Message, StoreOp } from '../src/types';
 import { newMessageId, padJson, RawPeer } from './helpers/raw-peer';
-import { createWorld, receive, type TestClient, type World } from './helpers/world';
+import { createWorld, knowName, receive, type TestClient, type World } from './helpers/world';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -213,6 +213,7 @@ describe('receive', () => {
     ev.clear();
     const peer = new RawPeer(peerName());
     const { envelope } = peer.first(await peer.bundleOf(c.store), 'retry me');
+    await knowName(c, peer.username, false, peer.identity.signing.publicKey);
     const snapshot = await c.store.snapshot();
     c.store.failBatch((ops) => ops.some((op) => op.key.startsWith(keys.messagePrefix(peer.username))));
 
@@ -331,7 +332,7 @@ describe('receive', () => {
       ev.clear();
       const snapshot = await c.store.snapshot();
       const batches = c.store.batches.length;
-      expect(await receive(c, envelope), k.name).toBe('dropped');
+      expect(await receive(c, envelope, { stranger: true }), k.name).toBe('dropped');
       expect(ev.undecryptable, k.name).toEqual([{ reason: k.reason }]);
       expect(ev.message, k.name).toEqual([]);
       expect(ev.identityChanged, k.name).toEqual([]);
@@ -433,7 +434,7 @@ describe('receive', () => {
     const foreign = stranger.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'backup_key', key: toBase64Url(randomBytes(32)) }), {
       bundle: await stranger.bundleOf(c.store),
     });
-    expect(await receive(c, foreign)).toBe('dropped');
+    expect(await receive(c, foreign, { stranger: true })).toBe('dropped');
     expect(await c.store.snapshot()).toEqual(snapshot);
     expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
     // A device that holds the identity but is not on the own list is dropped as well.
@@ -452,6 +453,28 @@ describe('receive', () => {
     expect(await receive(c, forged)).toBe('dropped');
     expect(await c.store.snapshot()).toEqual(snapshot);
     expect((await loadAccount(c.store))!.backupKey).toBe(key);
+  });
+
+  it('profile_key from an own device replaces the account key only when that device is listed', async () => {
+    const before = (await loadAccount(c.store))!;
+    // A device that holds the identity but is not on the own list changes nothing.
+    const unlisted = await RawPeer.ownDevice(c.store, 9);
+    ev.clear();
+    const dropped = unlisted.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'profile_key', key: toBase64Url(randomBytes(32)) }), {
+      bundle: await unlisted.bundleOf(c.store),
+    });
+    const snapshot = await c.store.snapshot();
+    expect(await receive(c, dropped)).toBe('dropped');
+    expect(await c.store.snapshot()).toEqual(snapshot);
+    expect(ev.undecryptable).toEqual([{ reason: 'unsupported' }]);
+    expect((await loadAccount(c.store))!.profileKey).toBe(before.profileKey);
+
+    const second = await world.addDevice(c);
+    const own = await RawPeer.ownDevice(c.store, (await loadAccount(second.store))!.deviceId!);
+    const key = toBase64Url(randomBytes(32));
+    const listed = own.raw(encodeContent({ id: newMessageId(), t: 1, kind: 'profile_key', key }), { bundle: await own.bundleOf(c.store) });
+    expect(await receive(c, listed)).toBe('stored');
+    expect(await loadAccount(c.store)).toMatchObject({ profileKey: key, deliveryTokenRegistered: true, profileKeyShared: true });
   });
 
   it('identity change is held', async () => {
@@ -511,7 +534,7 @@ describe('receive', () => {
     const env = peer.first(await peer.bundleOf(c.store), 'kept').envelope;
     const heldKey = keys.held(peer.username, 0);
     await c.store.batch([
-      put(keys.contact(peer.username), { ...newContact(peer.username), heldCount: 1, nextHeld: 1 } satisfies ContactRecord),
+      put(keys.contact(peer.username), { ...newContact(peer.username), identityKey: toBase64Url(peer.identity.signing.publicKey), heldCount: 1, nextHeld: 1 } satisfies ContactRecord),
       put(heldKey, { envelope: toBase64Url(env), at: c.clock.now() } satisfies HeldRecord),
     ]);
     const before = c.store.batches.length;

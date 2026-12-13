@@ -46,7 +46,12 @@ beforeAll(async () => {
       bundlesPerIpPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      sendTargetsPerAccountPerDay: unlimited,
       linkPerAccountPerHour: unlimited,
+      deliveryTokenPerAccountPerHour: unlimited,
+      sealedSendsPerIpPerHour: unlimited,
+      sealedBundlesPerIpPerHour: unlimited,
+      sealedSendsPerRecipientPerHour: unlimited,
     },
     ws: base.ws,
   });
@@ -440,5 +445,58 @@ describe('hostile server: plan 06 api calls', () => {
     const notFound = (): TransportResponse => ({ status: 404, body: { error: 'not_found' } });
     expect(await api(notFound).linkBundle()).toBeNull();
     await rejectsWith(api(notFound).putLinkBundle(2, new Uint8Array(3)), 'link_not_found', 'putLinkBundle');
+  });
+});
+
+describe('hostile server: plan 07 identity and sealed bundle replies', () => {
+  const b = (n: number, len = 32): string => toBase64Url(new Uint8Array(len).fill(n));
+  const list = { username: 'bob', version: 3, deviceIds: [1, 2], signature: b(7, 64) };
+  const good = { identityKey: b(3), deviceList: list };
+  const mk = (body: unknown): Api =>
+    new Api(
+      { request: async () => ({ status: 200, body }), connect: () => { throw new Error('unused'); } },
+      async () => 'tok',
+      () => {},
+    );
+  const token = new Uint8Array(16).fill(1);
+
+  it('accepts the well-formed reply', async () => {
+    await expect(mk(good).identity('bob')).resolves.toEqual(good);
+  });
+
+  it('rejects wrong key length, a list for another name, extra fields and garbage', async () => {
+    const bads: [string, unknown][] = [
+      ['short key', { ...good, identityKey: b(3, 31) }],
+      ['long key', { ...good, identityKey: b(3, 33) }],
+      ['key not a string', { ...good, identityKey: 7 }],
+      ['list for another name', { ...good, deviceList: { ...list, username: 'mallory' } }],
+      ['extra field', { ...good, extra: 1 }],
+      ['extra list field', { ...good, deviceList: { ...list, extra: 1 } }],
+      ['no list', { identityKey: b(3) }],
+      ['null list', { ...good, deviceList: null }],
+      ['bad list signature', { ...good, deviceList: { ...list, signature: 'a b' } }],
+      ['bad device id', { ...good, deviceList: { ...list, deviceIds: [-1] } }],
+      ['null', null],
+      ['array', []],
+      ['string', 'x'],
+      ['empty', {}],
+    ];
+    for (const [label, body] of bads) await rejectsWith(mk(body).identity('bob'), 'bad_response', label);
+  });
+
+  it('a garbage error status is bad_response', async () => {
+    const api = new Api(
+      { request: async () => ({ status: 500, body: { error: 'nonsense' } }), connect: () => { throw new Error('unused'); } },
+      async () => 'tok',
+      () => {},
+    );
+    await rejectsWith(api.identity('bob'), 'bad_response', 'identity');
+    await rejectsWith(api.sealedBundle('bob', token), 'bad_response', 'sealedBundle');
+    await rejectsWith(api.putDeliveryToken(token), 'bad_response', 'putDeliveryToken');
+  });
+
+  it('a sealed bundle reply is validated like a bundle', async () => {
+    await rejectsWith(mk({ identityKey: b(3), deviceList: list, devices: 'x' }).sealedBundle('bob', token), 'bad_response', 'devices');
+    await rejectsWith(mk(null).sealedBundle('bob', token), 'bad_response', 'null');
   });
 });

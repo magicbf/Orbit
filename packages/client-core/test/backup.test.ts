@@ -24,7 +24,7 @@ function contact(username: string, identityKey: string | null, updatedAt = 5): C
 }
 
 function content(over: Partial<BackupContent> = {}): BackupContent {
-  return { v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: 1, ...over };
+  return { v: 3, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: 1, ...over };
 }
 
 async function code(p: Promise<unknown>): Promise<string | undefined> {
@@ -53,21 +53,40 @@ async function pin(c: TestClient, username: string, identityKey: string): Promis
   await c.store.batch([put(keys.contact(username), contact(username, identityKey)), put(keys.account, { ...a, backupDirty: true })]);
 }
 
+function v3(over: Record<string, unknown>): Uint8Array {
+  return utf8(JSON.stringify({ v: 3, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: 1, ...over }));
+}
+
 describe('codec', () => {
-  it('round-trips v2', () => {
-    const c = content({ contacts: [{ username: 'alice_1', identityKey: key(), updatedAt: 9 }], ownListVersion: 4 });
+  it('round-trips v3 with decisions, verification and profile keys', () => {
+    const k = key();
+    const c = content({
+      contacts: [
+        { username: 'alice_1', identityKey: k, updatedAt: 9, state: 'trusted', verified: true, verifiedKey: k, profileKey: key() },
+        { username: 'bob_1', identityKey: key(), updatedAt: 3, state: 'blocked' },
+        { username: 'cy_1', identityKey: key(), updatedAt: 4 },
+      ],
+      ownListVersion: 4,
+      profileKey: key(),
+    });
     expect(decodeBackup(encodeBackup(c))).toEqual(c);
+  });
+
+  it('decodes a v2 box with the new fields absent', () => {
+    const k = key();
+    const plain = utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [{ username: 'alice_1', identityKey: k, updatedAt: 9 }], ownListVersion: 4, seq: 3 }));
+    expect(decodeBackup(plain)).toEqual({ v: 3, identityPrivateKey: IDENTITY, contacts: [{ username: 'alice_1', identityKey: k, updatedAt: 9 }], ownListVersion: 4, seq: 3 });
   });
 
   it('decodes v1 with no contacts', () => {
     const plain = utf8(JSON.stringify({ v: 1, identityPrivateKey: IDENTITY }));
-    expect(decodeBackup(plain)).toEqual({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: null });
+    expect(decodeBackup(plain)).toEqual({ v: 3, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0, seq: null });
   });
 
   it.each([
     ['not json', utf8('{')],
     ['not an object', utf8('[]')],
-    ['unknown version', utf8(JSON.stringify({ v: 3, identityPrivateKey: IDENTITY }))],
+    ['unknown version', utf8(JSON.stringify({ v: 4, identityPrivateKey: IDENTITY }))],
     ['no identity', utf8(JSON.stringify({ v: 2, contacts: [], ownListVersion: 0 }))],
     ['short identity', utf8(JSON.stringify({ v: 2, identityPrivateKey: key(), contacts: [], ownListVersion: 0 }))],
     ['no seq', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [], ownListVersion: 0 }))],
@@ -76,6 +95,11 @@ describe('codec', () => {
     ['bad contact key', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [{ username: 'bob_1', identityKey: 'x', updatedAt: 1 }], ownListVersion: 0 }))],
     ['bad username', utf8(JSON.stringify({ v: 2, identityPrivateKey: IDENTITY, contacts: [{ username: 'Bob!', identityKey: key(), updatedAt: 1 }], ownListVersion: 0 }))],
     ['invalid utf-8', Uint8Array.of(0xff, 0xfe)],
+    ['unknown contact state', v3({ contacts: [{ username: 'bob_1', identityKey: key(), updatedAt: 1, state: 'request' }] })],
+    ['verified without a key', v3({ contacts: [{ username: 'bob_1', identityKey: key(), updatedAt: 1, verified: true }] })],
+    ['short verified key', v3({ contacts: [{ username: 'bob_1', identityKey: key(), updatedAt: 1, verified: true, verifiedKey: 'x' }] })],
+    ['short contact profile key', v3({ contacts: [{ username: 'bob_1', identityKey: key(), updatedAt: 1, profileKey: 'x' }] })],
+    ['short own profile key', v3({ profileKey: 'x' })],
   ])('rejects %s as bad_response', async (_name, plain) => {
     expect(await code(Promise.resolve().then(() => decodeBackup(plain)))).toBe('bad_response');
   });
@@ -113,15 +137,90 @@ describe('merge', () => {
   });
 });
 
+describe('merge, v3', () => {
+  it('leaves requests out and writes a blocked contact with its pin only', () => {
+    const k = key();
+    const kb = key();
+    const blocked: ContactRecord = { ...contact('bob_1', kb), state: 'blocked', profileKey: key(), verified: true, verifiedKey: kb };
+    const request: ContactRecord = { ...contact('rq_1', key()), state: 'request', requestCount: 2 };
+    const r = mergeBackup({ contacts: [contact('al_1', k), blocked, request], ownListVersion: 0 }, content());
+    expect(r.content.contacts).toEqual([
+      { username: 'al_1', identityKey: k, updatedAt: 5 },
+      { username: 'bob_1', identityKey: kb, updatedAt: 5, state: 'blocked' },
+    ]);
+  });
+
+  it('writes the profile key and the verification of a contact only while the verified key is the pin', () => {
+    const k = key();
+    const pk = key();
+    const good: ContactRecord = { ...contact('al_1', k), profileKey: pk, verified: true, verifiedKey: k };
+    const stale: ContactRecord = { ...contact('bo_1', k), verified: true, verifiedKey: key() };
+    const r = mergeBackup({ contacts: [good, stale], ownListVersion: 0 }, content());
+    expect(r.content.contacts).toEqual([
+      { username: 'al_1', identityKey: k, updatedAt: 5, profileKey: pk, verified: true, verifiedKey: k },
+      { username: 'bo_1', identityKey: k, updatedAt: 5 },
+    ]);
+  });
+
+  it('keeps the local state of a contact over the backup\'s and carries the own profile key (local first)', () => {
+    const k = key();
+    const remote = content({
+      profileKey: key(),
+      contacts: [{ username: 'bob_1', identityKey: k, updatedAt: 1, state: 'trusted' }],
+    });
+    const local = key();
+    const r = mergeBackup({ contacts: [{ ...contact('bob_1', k), state: 'blocked' }], ownListVersion: 0, profileKey: local }, remote);
+    expect(r.contactsToAdd).toEqual([]);
+    expect(r.content.contacts[0]).toMatchObject({ state: 'blocked' });
+    expect(r.content.profileKey).toBe(local);
+    expect(mergeBackup({ contacts: [], ownListVersion: 0 }, remote).content.profileKey).toBe(remote.profileKey);
+  });
+
+  it('a blocked entry only in the backup is carried by a restore but not by an upload (an unblock stays)', () => {
+    const remote = content({ contacts: [{ username: 'bob_1', identityKey: key(), updatedAt: 1, state: 'blocked' }] });
+    expect(mergeBackup({ contacts: [], ownListVersion: 0 }, remote).content.contacts.map((c) => c.username)).toEqual(['bob_1']);
+    const up = mergeBackup({ contacts: [], ownListVersion: 0 }, remote, { carryBlocked: false });
+    expect(up.content.contacts).toEqual([]);
+    expect(up.contactsToAdd).toEqual([]);
+  });
+
+  it('a local request counts as absent: the backup\'s entry for the name is taken', () => {
+    const k = key();
+    const r = mergeBackup({ contacts: [{ ...contact('bob_1', k), state: 'request' }], ownListVersion: 0 }, content({ contacts: [{ username: 'bob_1', identityKey: k, updatedAt: 1 }] }));
+    expect(r.contactsToAdd.map((c) => c.username)).toEqual(['bob_1']);
+  });
+
+  it('restores blocked with the pin only, trusted with the verification of an unchanged pin only', () => {
+    const k = key();
+    const [a, b, c] = restoredContacts(
+      content({
+        contacts: [
+          { username: 'a_1', identityKey: k, updatedAt: 1, state: 'trusted', verified: true, verifiedKey: k, profileKey: key() },
+          { username: 'b_1', identityKey: key(), updatedAt: 1, state: 'blocked', profileKey: key() },
+          { username: 'c_1', identityKey: k, updatedAt: 1, verified: true, verifiedKey: key() },
+        ],
+      }),
+      50,
+    );
+    expect(a).toMatchObject({ state: 'trusted', verified: true, verifiedKey: k });
+    expect(a!.profileKey).toBeDefined();
+    expect(b).toMatchObject({ state: 'blocked' });
+    expect(b!.profileKey).toBeUndefined();
+    expect(c).toMatchObject({ state: 'trusted' });
+    expect(c!.verified).toBeUndefined();
+    expect(c!.verifiedKey).toBeUndefined();
+  });
+});
+
 describe('against the server', () => {
-  it('sign-up stores the backup key and a v2 backup', async () => {
+  it('sign-up stores the backup key and a v3 backup', async () => {
     const c = world.newClient('bk');
     const { recoveryCode } = await world.signUp(c);
     const a = await account(c);
     expect(a.backupKey).toBe(toBase64Url(deriveRecoveryKeys(recoveryCode).backupKey));
     const got = await c.core.api.getBackup();
     const decoded = decodeBackup(decryptBackup(deriveRecoveryKeys(recoveryCode).backupKey, got.backup));
-    expect(decoded).toEqual({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 });
+    expect(decoded).toEqual({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 1, seq: 1 });
   });
 
   it('uploads this device\'s contacts and clears the dirty mark', async () => {
@@ -243,7 +342,7 @@ describe('against the server', () => {
     const a = await account(c);
     const box = encryptBackup(
       fromBase64Url(a.backupKey!),
-      encodeBackup({ v: 2, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 9, seq: 2 }),
+      encodeBackup({ v: 3, identityPrivateKey: a.identityPrivateKey, contacts: [], ownListVersion: 9, seq: 2 }),
     );
     await c.core.api.putBackup(box, 1);
     await c.store.batch([put(keys.account, { ...a, backupDirty: true })]);
@@ -262,7 +361,7 @@ describe('against the server', () => {
     expect((await c.core.api.getBackup()).version).toBe(1);
   });
 
-  it('a backup written by sign-up before v2 (v1 plaintext) is merged and upgraded', async () => {
+  it('a backup written by sign-up before v2 (v1 plaintext) is merged and upgraded to v3', async () => {
     const c = world.newClient('v1');
     await world.signUp(c);
     const a = await account(c);
@@ -270,7 +369,7 @@ describe('against the server', () => {
     await c.core.api.putBackup(v1, 1);
     await c.store.batch([put(keys.account, { ...a, backupVersion: 2 })]);
     expect(await c.core.queue.run(() => uploadBackup(c.core))).toBe('uploaded');
-    expect((await serverBackup(c)).content.v).toBe(2);
+    expect((await serverBackup(c)).content.v).toBe(3);
   });
 
   it('start() uploads a pending backup', async () => {
@@ -292,13 +391,17 @@ describe('against the server', () => {
     await world.signUp(c);
     await c.client.start();
     try {
+      // start() marks the backup for the profile key it generates and uploads it.
+      await expect.poll(async () => (await account(c)).backupDirty, { timeout: 15_000, interval: 20 }).toBe(false);
+      const base = (await serverBackup(c)).version;
       await pin(c, 'gus_1', key());
       c.core.backupChanged?.();
       await c.clock.advance(1_999);
-      expect((await serverBackup(c)).version).toBe(1);
+      expect((await serverBackup(c)).version).toBe(base);
       await c.clock.advance(1);
       await c.core.queue.idle();
       expect((await serverBackup(c)).content.contacts.map((x) => x.username)).toEqual(['gus_1']);
+      expect((await serverBackup(c)).version).toBe(base + 1);
     } finally {
       await c.client.stop();
     }
@@ -310,5 +413,62 @@ describe('against the server', () => {
     await c.store.batch([put(keys.account, { ...(await account(c)), backupDirty: false })]);
     await markOwnList(c.core, 5);
     expect(await account(c)).toMatchObject({ ownListVersion: 5, backupDirty: true });
+  });
+
+  it('uploads decisions, never a request, and marks the backup for every change a contact backup carries', async () => {
+    const c = world.newClient('v3');
+    await world.signUp(c);
+    const kc = key();
+    const kb = key();
+    const kr = key();
+    const clean = async (): Promise<void> => {
+      await c.store.batch([put(keys.account, { ...(await account(c)), backupDirty: false })]);
+    };
+    await c.store.batch([
+      put(keys.contact('carol_1'), contact('carol_1', kc)),
+      put(keys.contact('req_1'), { ...contact('req_1', kr), state: 'request', requestCount: 1 }),
+    ]);
+    // Verification marks the backup.
+    await clean();
+    await c.client.contacts.verify('carol_1');
+    expect((await account(c)).backupDirty).toBe(true);
+    // Blocking a request: it enters the backup as blocked, with its pin only.
+    await c.client.contacts.block('req_1');
+    await c.store.batch([put(keys.contact('bob_1'), contact('bob_1', kb))]);
+    await c.client.contacts.block('bob_1');
+    expect(await c.core.queue.run(() => uploadBackup(c.core))).toBe('uploaded');
+    const got = (await serverBackup(c)).content;
+    expect(got.contacts).toMatchObject([
+      { username: 'bob_1', identityKey: kb, state: 'blocked' },
+      { username: 'carol_1', identityKey: kc, verified: true, verifiedKey: kc },
+      { username: 'req_1', identityKey: kr, state: 'blocked' },
+    ]);
+    expect(got.contacts[0]!.verified).toBeUndefined();
+    // Unblocking leaves the backup; a blank request is never in it.
+    await clean();
+    await c.client.contacts.unblock('bob_1');
+    expect((await account(c)).backupDirty).toBe(true);
+    await c.core.queue.run(() => uploadBackup(c.core));
+    expect((await serverBackup(c)).content.contacts.map((x) => x.username)).toEqual(['carol_1', 'req_1']);
+  });
+
+  it('carries the own profile key: generating it marks the backup, and start() uploads it', async () => {
+    const c = world.newClient('pk', { shareProfileKey: true });
+    await world.signUp(c);
+    await c.client.start();
+    try {
+      await expect.poll(async () => (await account(c)).deliveryTokenRegistered, { timeout: 15_000, interval: 20 }).toBe(true);
+      await expect.poll(async () => (await serverBackup(c)).content.profileKey, { timeout: 15_000, interval: 20 }).toBe((await account(c)).profileKey);
+    } finally {
+      await c.client.stop();
+    }
+  });
+
+  it('leaves the own profile key out while a rotation is pending', async () => {
+    const c = world.newClient('rp');
+    await world.signUp(c);
+    await c.store.batch([put(keys.account, { ...(await account(c)), profileKey: key(), rotationPending: true, backupDirty: true })]);
+    await c.core.queue.run(() => uploadBackup(c.core));
+    expect((await serverBackup(c)).content.profileKey).toBeUndefined();
   });
 });

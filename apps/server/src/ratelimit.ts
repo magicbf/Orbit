@@ -105,7 +105,8 @@ export class SlidingWindowCounter {
 
   constructor(private readonly opts: SlidingWindowOptions) {}
 
-  add(key: string): void {
+  /** Records `weight` events (default 1) at once; a heavier charge fills the window faster. */
+  add(key: string, weight = 1): void {
     const now = this.opts.now();
     let list = this.live(key, now);
     if (!list) {
@@ -113,8 +114,8 @@ export class SlidingWindowCounter {
       list = [];
       this.hits.set(key, list);
     }
-    list.push(now);
-    if (list.length > this.opts.max) list.shift();
+    for (let i = 0; i < weight; i++) list.push(now);
+    if (list.length > this.opts.max) list.splice(0, list.length - this.opts.max);
   }
 
   count(key: string): number {

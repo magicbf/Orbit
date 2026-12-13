@@ -18,6 +18,7 @@ import { createTestDatabase, type TestDatabase } from './helpers/testdb';
 const STEP_MS = 30_000;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const b = toBase64Url;
 
 /** Sign-ups from one address are limited; these tests make many accounts. */
@@ -532,7 +533,7 @@ describe('POST /v1/messages/:username', () => {
     });
 
     it('limits one account to 50 distinct recipients an hour; a recipient already seen is not new', async () => {
-      const { c, clock, ta } = await pair();
+      const { c, clock, ta } = await pair(config({ limits: { ...testConfig().limits, sendTargetsPerAccountPerDay: 1000 } }));
       expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
       for (let i = 0; i < 49; i++) expect((await c.post(`/v1/messages/name_${i}`, msgs(0, []), ta)).status).toBe(404);
       // Known recipients, in any case, are free.
@@ -544,6 +545,31 @@ describe('POST /v1/messages/:username', () => {
       expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1);
       clock.advance(HOUR_MS + 1);
       expect((await c.post('/v1/messages/name_49', msgs(0, []), ta)).status).toBe(404);
+    });
+
+    it('limits one account to 20 distinct recipients in 24 hours; a recipient already counted is not new', async () => {
+      const { c, clock, ta } = await pair();
+      expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
+      for (let i = 0; i < 19; i++) expect((await c.post(`/v1/messages/name_${i}`, msgs(0, []), ta)).status).toBe(404);
+      const res = await c.post('/v1/messages/name_19', msgs(0, []), ta);
+      expect(res.status).toBe(429);
+      expect(res.body).toEqual({ error: 'rate_limited' });
+      expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      // The first recipient is already counted: a further send to it passes, in any case.
+      expect((await c.post('/v1/messages/BOB_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(204);
+      // Past the hourly window the daily one still holds.
+      clock.advance(2 * HOUR_MS);
+      expect((await c.post('/v1/messages/name_19', msgs(0, []), ta)).status).toBe(429);
+      clock.advance(DAY_MS);
+      expect((await c.post('/v1/messages/name_19', msgs(0, []), ta)).status).toBe(404);
+    });
+
+    it('stores nothing when the daily recipient limit refuses a real recipient', async () => {
+      const { c, ta, notifier } = await pair(config({ limits: { ...testConfig().limits, sendTargetsPerAccountPerDay: 1 } }));
+      expect((await c.post('/v1/messages/other_61', msgs(0, []), ta)).status).toBe(404);
+      expect((await c.post('/v1/messages/bob_61', msgs(2, [[1, env()], [2, env()]]), ta)).status).toBe(429);
+      expect(await count()).toBe(0);
+      expect(notifier.calls).toEqual([]);
     });
 
     it('stores nothing when the distinct-recipient limit refuses a real recipient', async () => {

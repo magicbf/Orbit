@@ -27,7 +27,12 @@ beforeAll(async () => {
       signupPerHour: unlimited,
       sendsPerAccountPerMinute: unlimited,
       sendRecipientsPerAccountPerHour: unlimited,
+      sendTargetsPerAccountPerDay: unlimited,
       linkPerAccountPerHour: unlimited,
+      deliveryTokenPerAccountPerHour: unlimited,
+      sealedSendsPerIpPerHour: unlimited,
+      sealedBundlesPerIpPerHour: unlimited,
+      sealedSendsPerRecipientPerHour: unlimited,
       bundlesPerAccountPerHour: unlimited,
       bundleTargetsPerAccountPerHour: unlimited,
       bundlesPerIpPerHour: unlimited,
@@ -519,6 +524,9 @@ describe('connection', () => {
     // At start() and once after the backlog.
     await expect.poll(counts, WAIT).toBe(2);
     await c.core.queue.idle();
+    // The profile key that start() generated made the backup pending: let its debounce run out.
+    await c.clock.advance(TIMING.backupDebounceMs);
+    await c.core.queue.idle();
     // Online: the upkeep timer is the only timer.
     expect(c.clock.pendingTimers()).toBe(1);
 
@@ -527,7 +535,7 @@ describe('connection', () => {
       `DELETE FROM one_time_prekeys WHERE account_id = (SELECT id FROM accounts WHERE username = $1) AND id > 5`,
       [c.username],
     );
-    await c.clock.advance(TIMING.upkeepIntervalMs - 1);
+    await c.clock.advance(TIMING.upkeepIntervalMs - TIMING.backupDebounceMs - 1);
     await settle();
     expect(counts()).toBe(2);
     await c.clock.advance(1);

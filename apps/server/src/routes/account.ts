@@ -3,11 +3,12 @@ import {
   LIMITS,
   schemas,
   type DeleteAccountRequest,
+  type PutDeliveryTokenRequest,
   type PutPasswordRequest,
   type PutRecoveryRequest,
   type VersionResponse,
 } from '@orbit/protocol';
-import type { Bytes } from '@orbit/crypto';
+import { sha256, type Bytes } from '@orbit/crypto';
 import { consumeTotp, decodeBackup, lockCaller } from '../accounts';
 import { requireDevice } from '../app';
 import { withTx } from '../db';
@@ -137,6 +138,28 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
           return { version: row.backup_version };
         });
       });
+    },
+  );
+
+  app.put<{ Body: PutDeliveryTokenRequest }>(
+    '/v1/account/delivery-token',
+    { schema: { body: schemas.putDeliveryToken }, onRequest: requireDevice },
+    async (req, reply) => {
+      const token = b64in(req.body.token, LIMITS.deliveryTokenBytes);
+      const { accountId } = req.device;
+      await withTx(ctx.pool, async (tx) => {
+        await lockCaller(tx, req.device);
+        if (ctx.deliveryTokenLimiter.isLimited(accountId)) {
+          throw new ApiError('rate_limited', ctx.deliveryTokenLimiter.retryAfterSeconds(accountId));
+        }
+        // Only the hash is stored; a new token replaces the old one for every sender.
+        await tx.query(`UPDATE accounts SET delivery_token_hash = $2 WHERE id = $1 AND state = 'active'`, [
+          accountId,
+          Buffer.from(sha256(token)),
+        ]);
+        ctx.deliveryTokenLimiter.add(accountId);
+      });
+      return reply.code(204).send();
     },
   );
 

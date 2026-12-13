@@ -43,6 +43,16 @@ export function useUnreadTotal(): number {
   return useSyncExternalStore(session?.subscribe ?? noSubscribe, () => session?.getSnapshot().unreadTotal ?? 0);
 }
 
+const verificationListeners = new Set<(username: string) => void>();
+
+/**
+ * Tells every `useIdentity` of `username` to read again. client-core emits no event for `verify` and `unverify`, so
+ * the screen that called them says so: the pill in the details and in the conversation header then agree.
+ */
+export function notifyVerificationChanged(username: string): void {
+  for (const listener of verificationListeners) listener(username);
+}
+
 export interface IdentityView {
   /** null until the first read. */
   status: IdentityStatus | null;
@@ -78,11 +88,104 @@ export function useIdentity(username: string): IdentityView {
     const off = session.client.on('identityChanged', (e) => {
       if (e.username === username) void refresh();
     });
+    // A request decided here or on another device (accept, delete, block) changes what the name is.
+    const offRequest = session.client.on('requestChanged', (e) => {
+      if (e.username === username) void refresh();
+    });
+    const onVerification = (name: string): void => {
+      if (name === username) void refresh();
+    };
+    verificationListeners.add(onVerification);
     return () => {
       alive.current = false;
       off();
+      offRequest();
+      verificationListeners.delete(onVerification);
     };
   }, [session, username, refresh]);
 
   return useMemo(() => ({ status, refresh }), [status, refresh]);
+}
+
+export interface RequestEntry {
+  username: string;
+  /** Messages waiting from this name. */
+  count: number;
+  last: Message | null;
+}
+
+export interface RequestsView {
+  /** Open message requests, newest first. */
+  requests: readonly RequestEntry[];
+  /** The first read has finished (or failed). */
+  loaded: boolean;
+}
+
+const NO_REQUESTS: RequestsView = { requests: [], loaded: false };
+
+/**
+ * The open message requests (`requests.list`): read on mount and again on `requestReceived` and `requestChanged`.
+ * Tolerates a missing session (navigation chrome in previews and layout tests): no requests there.
+ */
+export function useRequests(): RequestsView {
+  const session = useContext(SessionContext);
+  const [view, setView] = useState<RequestsView>(NO_REQUESTS);
+  useEffect(() => {
+    if (session === null) return;
+    let alive = true;
+    let latest = 0;
+    const read = (): void => {
+      const n = ++latest;
+      session.client.requests.list().then(
+        (requests) => {
+          if (alive && n === latest) setView({ requests, loaded: true });
+        },
+        () => {
+          // A failed read keeps what was shown; the next event reads again.
+          if (alive && n === latest) setView((v) => (v.loaded ? v : { requests: [], loaded: true }));
+        },
+      );
+    };
+    read();
+    const offs = [session.client.on('requestReceived', read), session.client.on('requestChanged', read)];
+    return () => {
+      alive = false;
+      for (const off of offs) off();
+    };
+  }, [session]);
+  return session === null ? NO_REQUESTS : view;
+}
+
+export interface BlockedView {
+  /** Blocked usernames, as the client lists them. */
+  names: readonly string[];
+  /** Reads the list again (after an unblock). */
+  refresh(): Promise<void>;
+}
+
+/** The blocked usernames (`contacts.blocked`): read on mount and again on `requestChanged` (a block of a request). */
+export function useBlocked(): BlockedView {
+  const session = useSession();
+  const [names, setNames] = useState<readonly string[]>([]);
+  const alive = useRef(true);
+  const latest = useRef(0);
+  const refresh = useCallback(async (): Promise<void> => {
+    const n = ++latest.current;
+    try {
+      const next = await session.client.contacts.blocked();
+      if (alive.current && n === latest.current) setNames(next);
+    } catch {
+      // The list shown stays; the next event or action reads again.
+    }
+  }, [session]);
+  useEffect(() => {
+    alive.current = true;
+    void refresh();
+    const off = session.client.on('requestChanged', () => void refresh());
+    return () => {
+      alive.current = false;
+      off();
+    };
+  }, [session, refresh]);
+  return useMemo(() => ({ names, refresh }), [names, refresh]);
 }

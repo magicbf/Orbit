@@ -47,6 +47,15 @@ export type FakeMethod =
   | 'identity.status'
   | 'identity.accept'
   | 'identity.reject'
+  | 'contacts.safetyCode'
+  | 'contacts.verify'
+  | 'contacts.unverify'
+  | 'requests.list'
+  | 'requests.accept'
+  | 'requests.delete'
+  | 'contacts.block'
+  | 'contacts.unblock'
+  | 'contacts.blocked'
   | 'devices.list'
   | 'devices.publishList'
   | 'devices.remove'
@@ -90,6 +99,24 @@ interface Contact {
   state: 'trusted' | 'changed';
   changedKey: string | null;
   held: Held[];
+  /** The pinned key that was verified (verify.ts `verifiedKey`); only counts while it is still the pinned key. */
+  verifiedKey?: string | null;
+}
+
+/** verify.ts `isVerified`. */
+function isVerifiedContact(c: Contact): boolean {
+  return c.verifiedKey != null && c.verifiedKey === c.identityKey;
+}
+
+/** A deterministic 60-digit safety number for a name (groups of five, 12 groups). */
+function fakeSafetyDigits(username: string): string {
+  let h = 7;
+  let out = '';
+  for (let i = 0; out.length < 60; i += 1) {
+    h = (h * 31 + (username.charCodeAt(i % username.length) || 1) + i) % 1000003;
+    out += String(h % 100000).padStart(5, '0');
+  }
+  return out.slice(0, 60);
 }
 
 interface Account {
@@ -178,7 +205,10 @@ export class FakeClient implements OrbitClient {
   private devicesOnServer: { id: number; createdAt: number }[] = [];
   private deviceList: { version: number; deviceIds: number[] } | null = null;
 
-  private contacts = new Map<string, Contact>();
+  private known = new Map<string, Contact>();
+  /** Open message requests: per name, the messages waiting for a decision, ascending by cursor (not in `history`). */
+  private requestBox = new Map<string, Message[]>();
+  private blockedNames = new Set<string>();
   /** Per conversation, ascending by cursor. */
   private history = new Map<string, Message[]>();
   private seen = new Set<string>();
@@ -305,7 +335,7 @@ export class FakeClient implements OrbitClient {
    */
   deliver(id?: string): void {
     for (const [conversation, list] of this.history) {
-      const contact = this.contacts.get(conversation);
+      const contact = this.known.get(conversation);
       for (const m of list) {
         if (id !== undefined && m.id !== id) continue;
         if (m.direction !== 'out' || m.status !== 'queued') continue;
@@ -330,6 +360,31 @@ export class FakeClient implements OrbitClient {
   }
 
   /**
+   * A first (or further) message from a stranger `username`: it waits in the request box, not in a conversation, and
+   * `requestReceived` (first message of that name) or `requestChanged` fires after the `message` event (receive.ts).
+   * Messages from a blocked name are dropped. Returns the stored message, or null when dropped.
+   */
+  receiveRequest(username: string, text: string): Message | null {
+    const u = normalizeUsername(username);
+    if (u === null) throw new Error(`FakeClient.receiveRequest: invalid username ${username}`);
+    if (this.blockedNames.has(u)) return null;
+    const list = this.requestBox.get(u) ?? [];
+    const id = this.newId();
+    const at = Math.max(this.now(), (list.at(-1)?.at ?? -1) + 1);
+    const m: Message = { id, conversation: u, direction: 'in', body: text, at, cursor: cursorOf(at, id), status: 'received' };
+    this.requestBox.set(u, [...list, m]);
+    this.seen.add(id);
+    this.emit('message', { message: m });
+    this.emit(list.length === 0 ? 'requestReceived' : 'requestChanged', { username: u });
+    return m;
+  }
+
+  /** Names blocked by `contacts.block` or seeded here (test control; emits nothing). */
+  seedBlocked(...usernames: string[]): void {
+    for (const name of usernames) this.blockedNames.add(nameOrInvalid(name));
+  }
+
+  /**
    * Stores messages without any event, as if they were in the history before this run. `in` messages pin a key if
    * none is pinned. Returns the stored messages.
    */
@@ -346,7 +401,7 @@ export class FakeClient implements OrbitClient {
   }
 
   /** Sets a contact's pin as `identity.status` will report it; emits nothing (tests emit what they need). */
-  setIdentity(username: string, status: IdentityStatus): void {
+  setIdentity(username: string, status: Omit<IdentityStatus, 'verified' | 'wasVerified'> & Partial<Pick<IdentityStatus, 'verified' | 'wasVerified'>>): void {
     const u = normalizeUsername(username);
     if (u === null) throw new Error(`FakeClient.setIdentity: invalid username ${username}`);
     const contact = this.contact(u);
@@ -354,6 +409,7 @@ export class FakeClient implements OrbitClient {
     contact.state = status.state === 'changed' ? 'changed' : 'trusted';
     contact.changedKey = status.state === 'changed' ? (status.newIdentityKey ?? this.newKey()) : null;
     const from = contact.changedKey ?? contact.identityKey ?? this.newKey();
+    contact.verifiedKey = status.verified === true || status.wasVerified === true ? contact.identityKey : null;
     contact.held = Array.from({ length: status.held }, (_, i) => ({ id: this.newId(), key: from, body: `held ${i + 1}` }));
   }
 
@@ -373,7 +429,7 @@ export class FakeClient implements OrbitClient {
   /** The server revoked this device: local sign-out, stop, then `signedOut` (client.ts `signedOut`). */
   revoke(): void {
     if (this.stored !== null) this.stored = { ...this.stored, deviceId: null };
-    for (const c of this.contacts.values()) c.held = [];
+    for (const c of this.known.values()) c.held = [];
     this.halt();
     this.emit('signedOut', {});
   }
@@ -473,14 +529,14 @@ export class FakeClient implements OrbitClient {
       if (o?.wipe === true) {
         this.stored = null;
         this.pending = null;
-        this.contacts = new Map();
+        this.known = new Map();
         this.history = new Map();
         this.seen = new Set();
         return { server: this.takeLogoutServer() };
       }
       if (this.stored !== null) this.stored = { username: this.stored.username, deviceId: null };
       // Held envelopes go with the local session (account.ts `signOutLocally`); contacts and history stay.
-      for (const c of this.contacts.values()) c.held = [];
+      for (const c of this.known.values()) c.held = [];
       return { server: this.takeLogoutServer() };
     },
     // client-core `recovery.ts`: `restore` is for the awaiting state; `recoverBegin` and `recoverFinish` for a browser
@@ -584,6 +640,7 @@ export class FakeClient implements OrbitClient {
     this.call('send', [username, text]);
     // outbox.ts `validateSend`, then `enqueueMessage`: validation, then the account, then not to oneself.
     const to = nameOrInvalid(username);
+    if (this.blockedNames.has(to)) throw new OrbitError('invalid_state');
     if (typeof text !== 'string' || text.length < 1 || text.length > TIMING.maxTextUnits || !isWellFormed(text)) {
       throw new OrbitError('invalid_request');
     }
@@ -638,7 +695,7 @@ export class FakeClient implements OrbitClient {
     for (const [username, list] of this.history) {
       const last = list.at(-1);
       if (last === undefined) continue;
-      out.push({ username, last, identity: this.contacts.get(username)?.state ?? 'trusted' });
+      out.push({ username, last, identity: this.known.get(username)?.state ?? 'trusted' });
     }
     out.sort((a, b) => b.last!.at - a.last!.at || (a.username < b.username ? -1 : 1));
     return out;
@@ -652,7 +709,8 @@ export class FakeClient implements OrbitClient {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new OrbitError('invalid_request');
     const before = o?.before;
     if (before !== undefined && typeof before !== 'string') throw new OrbitError('invalid_request');
-    let list = this.history.get(u) ?? [];
+    // A request's messages are readable too (client.ts `messages`).
+    let list = this.requestBox.get(u) ?? this.history.get(u) ?? [];
     if (before !== undefined) list = list.filter((m) => m.cursor < before);
     return list.slice(-limit);
   }
@@ -662,9 +720,19 @@ export class FakeClient implements OrbitClient {
       this.call('identity.status', [username]);
       // identity.ts `identityStatus`.
       const u = nameOrInvalid(username);
-      const c = this.contacts.get(u);
-      if (c === undefined || c.identityKey === null) return { state: 'unpinned', held: 0 };
-      const status: IdentityStatus = { state: c.state, identityKey: c.identityKey, held: c.held.length };
+      const c = this.known.get(u);
+      // identity.ts `identityStatus`: a blocked name and a request are reported as such.
+      if (this.blockedNames.has(u)) return { state: 'blocked', ...(c?.identityKey == null ? {} : { identityKey: c.identityKey }), held: 0, verified: false, wasVerified: false };
+      if (this.requestBox.has(u)) return { state: 'request', ...(c?.identityKey == null ? {} : { identityKey: c.identityKey }), held: 0, verified: false, wasVerified: false };
+      if (c === undefined || c.identityKey === null) return { state: 'unpinned', held: 0, verified: false, wasVerified: false };
+      const changed = c.state === 'changed';
+      const status: IdentityStatus = {
+        state: c.state,
+        identityKey: c.identityKey,
+        held: c.held.length,
+        verified: !changed && isVerifiedContact(c),
+        wasVerified: changed && isVerifiedContact(c),
+      };
       if (c.state === 'changed' && c.changedKey !== null) status.newIdentityKey = c.changedKey;
       return status;
     },
@@ -674,7 +742,7 @@ export class FakeClient implements OrbitClient {
       const u = nameOrInvalid(username);
       const expectedKey = acceptOptions(o);
       this.requireSignedIn();
-      const c = this.contacts.get(u);
+      const c = this.known.get(u);
       if (c === undefined) throw new OrbitError('invalid_state');
       if (expectedKey !== undefined) {
         // A key that replaced the one the user saw is never pinned: `invalid_state`, nothing changes.
@@ -683,6 +751,7 @@ export class FakeClient implements OrbitClient {
       }
       if (c.state === 'changed' && c.changedKey !== null) {
         c.identityKey = c.changedKey;
+        c.verifiedKey = null;
         c.state = 'trusted';
         c.changedKey = null;
         // Queued messages waiting on the user go again (`sent` queued without a reason); failed ones stay failed.
@@ -703,7 +772,7 @@ export class FakeClient implements OrbitClient {
       // identity.ts `rejectIdentity`: held messages go, queued ones fail with `identity_changed`; still `changed`.
       const u = nameOrInvalid(username);
       this.requireSignedIn();
-      const c = this.contacts.get(u);
+      const c = this.known.get(u);
       if (c === undefined || c.state !== 'changed') throw new OrbitError('invalid_state');
       c.held = [];
       for (const m of this.history.get(u) ?? []) {
@@ -758,6 +827,77 @@ export class FakeClient implements OrbitClient {
       if (next === undefined) throw new OrbitError('link_not_found');
       if ('fail' in next) throw new OrbitError(next.fail);
       return { deviceId: next.deviceId };
+    },
+  };
+
+  /** Message requests (client-core `requests.ts`): an in-memory box driven by `receiveRequest`. */
+  readonly requests: OrbitClient['requests'] = {
+    list: async () => {
+      this.call('requests.list', []);
+      const out = [...this.requestBox].map(([username, list]) => ({ username, count: list.length, last: list.at(-1) ?? null }));
+      out.sort((a, b) => b.last!.at - a.last!.at || (a.username < b.username ? -1 : 1));
+      return out;
+    },
+    accept: async (username) => {
+      this.call('requests.accept', [username]);
+      const u = nameOrInvalid(username);
+      const list = this.requestBox.get(u);
+      if (list === undefined) throw new OrbitError('invalid_state');
+      // The sender becomes a trusted contact and its messages a conversation.
+      this.requestBox.delete(u);
+      const c = this.contact(u);
+      if (c.identityKey === null) c.identityKey = this.newKey();
+      this.history.set(u, [...(this.history.get(u) ?? []), ...list].sort((a, b) => (a.cursor < b.cursor ? -1 : 1)));
+      this.emit('requestChanged', { username: u });
+    },
+    delete: async (username) => {
+      this.call('requests.delete', [username]);
+      const u = nameOrInvalid(username);
+      if (!this.requestBox.delete(u)) throw new OrbitError('invalid_state');
+      this.emit('requestChanged', { username: u });
+    },
+  };
+
+  readonly contacts: OrbitClient['contacts'] = {
+    block: async (username) => {
+      this.call('contacts.block', [username]);
+      const u = nameOrInvalid(username);
+      if (u === this.stored?.username) throw new OrbitError('invalid_request');
+      this.requestBox.delete(u);
+      this.history.delete(u);
+      this.known.delete(u);
+      this.blockedNames.add(u);
+      this.emit('requestChanged', { username: u });
+    },
+    unblock: async (username) => {
+      this.call('contacts.unblock', [username]);
+      const u = nameOrInvalid(username);
+      if (!this.blockedNames.delete(u)) throw new OrbitError('invalid_state');
+    },
+    blocked: async () => {
+      this.call('contacts.blocked', []);
+      return [...this.blockedNames].sort();
+    },
+    safetyCode: async (username) => {
+      this.call('contacts.safetyCode', [username]);
+      const u = nameOrInvalid(username);
+      this.requireSignedIn();
+      const key = this.known.get(u)?.identityKey;
+      if (key == null) throw new OrbitError('invalid_state');
+      const digits = fakeSafetyDigits(u);
+      const formatted = digits.match(/.{5}/g)!.join(' ');
+      return { digits, formatted, qr: new TextEncoder().encode(`fake-safety-${u}`), identityKey: key };
+    },
+    verify: async (username, o) => {
+      this.call('contacts.verify', o === undefined ? [username] : [username, o]);
+      // verify.ts `setVerified`: with `expectedKey` the pin must still be that key.
+      const expectedKey = acceptOptions(o);
+      if (expectedKey !== undefined && this.known.get(nameOrInvalid(username))?.identityKey !== expectedKey) throw new OrbitError('invalid_state');
+      this.setVerifiedFlag(username, true);
+    },
+    unverify: async (username) => {
+      this.call('contacts.unverify', [username]);
+      this.setVerifiedFlag(username, false);
     },
   };
 
@@ -857,16 +997,25 @@ export class FakeClient implements OrbitClient {
     return `m${String(this.seq).padStart(6, '0')}`;
   }
 
+  /** verify.ts `setVerified`: only a trusted contact with a pinned key; no event (client-core emits none). */
+  private setVerifiedFlag(username: string, verified: boolean): void {
+    const u = nameOrInvalid(username);
+    this.requireSignedIn();
+    const c = this.known.get(u);
+    if (c === undefined || c.identityKey === null || c.state !== 'trusted') throw new OrbitError('invalid_state');
+    c.verifiedKey = verified ? c.identityKey : null;
+  }
+
   private newKey(): string {
     this.keySeq += 1;
     return fakeIdentityKey(this.keySeq);
   }
 
   private contact(u: string): Contact {
-    let c = this.contacts.get(u);
+    let c = this.known.get(u);
     if (c === undefined) {
       c = { identityKey: null, state: 'trusted', changedKey: null, held: [] };
-      this.contacts.set(u, c);
+      this.known.set(u, c);
     }
     return c;
   }
