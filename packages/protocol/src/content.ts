@@ -39,7 +39,41 @@ export interface ContactStateContent {
   verified: boolean;
 }
 
-export type MessageContent = TextContent | BackupKeyContent | ProfileKeyContent | ContactStateContent;
+/** Names messages the sender has read. `conversation` is set only on own-device sync. */
+export interface ReadContent {
+  id: string;
+  t: number;
+  kind: 'read';
+  ids: string[];
+  conversation?: string;
+}
+
+export interface TypingContent {
+  id: string;
+  t: number;
+  kind: 'typing';
+}
+
+/** Tells the sender's other devices the privacy switches. */
+export interface SettingsContent {
+  id: string;
+  t: number;
+  kind: 'settings';
+  readReceipts: boolean;
+  typing: boolean;
+}
+
+export type MessageContent =
+  | TextContent
+  | BackupKeyContent
+  | ProfileKeyContent
+  | ContactStateContent
+  | ReadContent
+  | TypingContent
+  | SettingsContent;
+
+const MAX_READ_IDS = 100;
+const NEW_FIELDS = ['ids', 'conversation', 'readReceipts', 'typing'] as const;
 
 const CONTACT_STATES: readonly unknown[] = ['trusted', 'blocked', 'deleted'];
 
@@ -75,9 +109,36 @@ function problem(c: {
   identityKey?: unknown;
   state?: unknown;
   verified?: unknown;
+  ids?: unknown;
+  conversation?: unknown;
+  readReceipts?: unknown;
+  typing?: unknown;
 }): string | null {
   if (typeof c.id !== 'string' || c.id.length !== CONTENT.idLength || !ID_PATTERN.test(c.id)) return 'id';
   if (typeof c.t !== 'number' || !Number.isSafeInteger(c.t) || c.t < 0) return 't';
+  if (c.kind === 'read' || c.kind === 'typing' || c.kind === 'settings') {
+    const own: Record<string, readonly string[]> = {
+      read: ['ids', 'conversation'],
+      typing: [],
+      settings: ['readReceipts', 'typing'],
+    };
+    for (const k of ['body', 'syncTo', 'key', 'username', 'identityKey', 'state', 'verified', 'ids', 'conversation', 'readReceipts', 'typing'] as const) {
+      if (c[k] !== undefined && !own[c.kind]!.includes(k)) return 'extra';
+    }
+    if (c.kind === 'read') {
+      if (!Array.isArray(c.ids) || c.ids.length < 1 || c.ids.length > MAX_READ_IDS) return 'ids';
+      for (const i of c.ids as unknown[]) {
+        if (typeof i !== 'string' || i.length !== CONTENT.idLength || !ID_PATTERN.test(i)) return 'ids';
+      }
+      if (c.conversation !== undefined && (typeof c.conversation !== 'string' || normalizeUsername(c.conversation) !== c.conversation)) {
+        return 'conversation';
+      }
+    } else if (c.kind === 'settings') {
+      if (typeof c.readReceipts !== 'boolean') return 'readReceipts';
+      if (typeof c.typing !== 'boolean') return 'typing';
+    }
+    return null;
+  }
   if (c.kind === 'backup_key' || c.kind === 'profile_key') {
     if (typeof c.key !== 'string' || !KEY_PATTERN.test(c.key)) return 'key';
     if (c.body !== undefined) return 'body';
@@ -85,6 +146,7 @@ function problem(c: {
     if (c.username !== undefined || c.identityKey !== undefined || c.state !== undefined || c.verified !== undefined) {
       return 'extra';
     }
+    if (NEW_FIELDS.some((k) => c[k] !== undefined)) return 'extra';
     return null;
   }
   if (c.kind === 'contact_state') {
@@ -95,10 +157,12 @@ function problem(c: {
     if (c.body !== undefined) return 'body';
     if (c.syncTo !== undefined) return 'syncTo';
     if (c.key !== undefined) return 'key';
+    if (NEW_FIELDS.some((k) => c[k] !== undefined)) return 'extra';
     return null;
   }
   if (c.kind !== 'text') return 'kind';
   if (c.key !== undefined) return 'key';
+  if (NEW_FIELDS.some((k) => c[k] !== undefined)) return 'extra';
   if (c.username !== undefined || c.identityKey !== undefined || c.state !== undefined || c.verified !== undefined) {
     return 'extra';
   }
@@ -118,6 +182,14 @@ export function encodeContent(c: MessageContent): Uint8Array {
   const wire: Record<string, unknown> = { v: CONTENT.version, id: c.id, t: c.t, kind: c.kind };
   if (c.kind === 'backup_key' || c.kind === 'profile_key') {
     wire.key = c.key;
+  } else if (c.kind === 'read') {
+    wire.ids = c.ids;
+    if (c.conversation !== undefined) wire.conversation = c.conversation;
+  } else if (c.kind === 'settings') {
+    wire.readReceipts = c.readReceipts;
+    wire.typing = c.typing;
+  } else if (c.kind === 'typing') {
+    // no fields
   } else if (c.kind === 'contact_state') {
     wire.username = c.username;
     wire.identityKey = c.identityKey;
@@ -150,12 +222,28 @@ export function decodeContent(bytes: Uint8Array): MessageContent | null {
     if (problem({
         id: o.id, t: o.t, kind: o.kind, body: o.body, syncTo: o.syncTo, key: o.key,
         username: o.username, identityKey: o.identityKey, state: o.state, verified: o.verified,
+        ids: o.ids, conversation: o.conversation, readReceipts: o.readReceipts, typing: o.typing,
       }) !== null
     ) {
       return null;
     }
     if (o.kind === 'backup_key' || o.kind === 'profile_key') {
       return { id: o.id as string, t: o.t as number, kind: o.kind, key: o.key as string };
+    }
+    if (o.kind === 'read') {
+      const out: ReadContent = { id: o.id as string, t: o.t as number, kind: 'read', ids: [...(o.ids as string[])] };
+      if (o.conversation !== undefined) out.conversation = o.conversation as string;
+      return out;
+    }
+    if (o.kind === 'typing') return { id: o.id as string, t: o.t as number, kind: 'typing' };
+    if (o.kind === 'settings') {
+      return {
+        id: o.id as string,
+        t: o.t as number,
+        kind: 'settings',
+        readReceipts: o.readReceipts as boolean,
+        typing: o.typing as boolean,
+      };
     }
     if (o.kind === 'contact_state') {
       return {

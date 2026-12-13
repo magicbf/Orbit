@@ -88,6 +88,7 @@ describe('LIMITS', () => {
       maxMessagesPerSend: 64,
       maxAckIds: 100,
       envelopeTtlMs: 2592000000,
+      ephemeralTtlMs: 10000,
       maxLinkBundleBytes: 1048576,
       linkTtlMs: 600000,
       maxOpenLinkRequests: 5,

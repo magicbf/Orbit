@@ -80,6 +80,7 @@ export interface BundleResponse {
 export interface SendMessagesRequest {
   deviceListVersion: number;
   messages: { deviceId: number; envelope: string }[];
+  ephemeral?: true;
 }
 export type WsClientFrame = { type: 'auth'; token: string } | { type: 'ack'; ids: number[] };
 export type WsServerFrame =

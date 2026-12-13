@@ -199,3 +199,49 @@ describe('contact_state content', () => {
     expect(() => encodeContent({ ...wire, state: 'request' } as unknown as MessageContent)).toThrow(RangeError);
   });
 });
+
+describe('read, typing and settings content', () => {
+  const ID2 = 'AAAAAAAAAAAAAAAAAAAAAQ';
+  const read = { v: 1, id: ID, t: 7, kind: 'read', ids: [ID2] };
+  const typing = { v: 1, id: ID, t: 7, kind: 'typing' };
+  const settings = { v: 1, id: ID, t: 7, kind: 'settings', readReceipts: true, typing: false };
+
+  it('round-trips each kind', () => {
+    const cs: MessageContent[] = [
+      { id: ID, t: 7, kind: 'read', ids: [ID2] },
+      { id: ID, t: 7, kind: 'read', ids: [ID2, ID], conversation: 'bob' },
+      { id: ID, t: 7, kind: 'typing' },
+      { id: ID, t: 7, kind: 'settings', readReceipts: false, typing: true },
+    ];
+    for (const c of cs) expect(decodeContent(encodeContent(c))).toEqual(c);
+  });
+
+  it('rejects invalid read fields', () => {
+    expect(decodeContent(padJson(read))).not.toBeNull();
+    expect(decodeContent(padJson({ ...read, ids: [] }))).toBeNull();
+    expect(decodeContent(padJson({ ...read, ids: Array(101).fill(ID2) }))).toBeNull();
+    expect(decodeContent(padJson({ ...read, ids: Array(100).fill(ID2) }))).not.toBeNull();
+    expect(decodeContent(padJson({ ...read, ids: ['short'] }))).toBeNull();
+    expect(decodeContent(padJson({ ...read, ids: [5] }))).toBeNull();
+    expect(decodeContent(padJson({ ...read, ids: undefined }))).toBeNull();
+    expect(decodeContent(padJson({ ...read, conversation: 'Bob' }))).toBeNull();
+    expect(decodeContent(padJson({ ...read, body: 'x' }))).toBeNull();
+    expect(() => encodeContent({ ...read, ids: [] } as unknown as MessageContent)).toThrow(RangeError);
+  });
+
+  it('rejects invalid settings fields', () => {
+    expect(decodeContent(padJson(settings))).not.toBeNull();
+    expect(decodeContent(padJson({ ...settings, readReceipts: 'yes' }))).toBeNull();
+    expect(decodeContent(padJson({ ...settings, typing: undefined }))).toBeNull();
+    expect(decodeContent(padJson({ ...settings, ids: [ID2] }))).toBeNull();
+  });
+
+  it('rejects extra fields on typing and new fields on old kinds', () => {
+    expect(decodeContent(padJson(typing))).not.toBeNull();
+    expect(decodeContent(padJson({ ...typing, typing: true }))).toBeNull();
+    expect(decodeContent(padJson({ ...typing, body: 'x' }))).toBeNull();
+    expect(decodeContent(padJson({ ...validObject(), ids: [ID2] }))).toBeNull();
+    expect(decodeContent(padJson({ ...validObject(), typing: true }))).toBeNull();
+    expect(() => encodeContent({ ...typing, extra: 1, readReceipts: true } as unknown as MessageContent)).toThrow(RangeError);
+  });
+});
