@@ -33,5 +33,6 @@ ENV NODE_ENV=production \
 WORKDIR /app/apps/server
 EXPOSE 3000
 
-# deploy/start.sh makes the photo folder writable and runs the server as the unprivileged `node` user.
+# Runs as the unprivileged `node` user (numeric, so hosts that enforce non-root can verify it).
+USER 1000:1000
 CMD ["/app/deploy/start.sh"]
