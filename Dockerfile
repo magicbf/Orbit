@@ -14,14 +14,19 @@ ARG NODE_EXTRA_CA_CERTS=""
 WORKDIR /app
 COPY . .
 
+# Files keep the permissions they had in the host's checkout, which may be private to its owner; the
+# image is made readable by any user, since some hosts run containers as an arbitrary non-root user.
 # The web app is built for the same origin as the API (empty VITE_ORBIT_API), so the image does not
 # depend on the domain it runs under.
 RUN corepack enable \
  && corepack prepare pnpm@10.28.0 --activate \
  && pnpm install --frozen-lockfile \
  && pnpm --filter @orbit/web build \
+ && chmod -R a+rX /app \
+ && chmod a+rx /app/deploy/start.sh \
  && mkdir -p /data/blobs \
- && chown -R node:node /data
+ && chown -R node:node /data \
+ && chmod -R a+rwX /data
 
 ENV NODE_ENV=production \
     PORT=3000 \
@@ -33,5 +38,6 @@ ENV NODE_ENV=production \
 WORKDIR /app/apps/server
 EXPOSE 3000
 
-# deploy/start.sh makes the photo folder writable and runs the server as the unprivileged `node` user.
+# Runs as the unprivileged `node` user (numeric, so hosts that enforce non-root can verify it).
+USER 1000:1000
 CMD ["/app/deploy/start.sh"]

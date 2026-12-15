@@ -95,6 +95,9 @@ front. Set `ORBIT_TRUST_PROXY=2` under Premenné prostredia and rebuild.
 | `the photo folder /data/blobs is not writable` | the Docker volume is missing or read-only: add the `/data` volume in step 3 |
 | `setpriv: ... Operation not permitted` | the host forbids switching users: ask their support, or report it here |
 
+If the host's panel does not show the container's own output, open `orbit-errors.log` in the `/data` volume: each
+start adds a `container started` line, followed by the reason if the server stopped.
+
 If the app loads but messages only arrive after a reload, the host does not pass WebSocket connections through to the
 container: ask their support to enable WebSockets for the Docker app.
 
